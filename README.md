@@ -8,6 +8,8 @@ That is our working interpretation of the two architecture sketches. The first d
 
 ## Start here
 
+**[Technical architecture handout](output/pdf/enterprise-gateway-engineering.pdf)** · [Network, identity, API Center and evidence diagrams](diagrams/target-state/README.md) · [API Center implementation and tests](plans.md#azure-api-center-implementation)
+
 [One-page architect status](ARCHITECT-STATUS.md) · [Implementation plan and checkboxes](plans.md) · [All 23 upgrade decisions](PLATFORM-UPGRADES.md) · [Local proof](docs/local-proof.md)
 
 Run these commands from the repository root with Python 3.11 or newer. They need no Azure account, external services or paid infrastructure.

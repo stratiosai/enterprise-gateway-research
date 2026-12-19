@@ -4,6 +4,8 @@
 
 [Architect status](ARCHITECT-STATUS.md) · [23 upgrade decisions](PLATFORM-UPGRADES.md) · [Current platform](docs/baseline.md) · [Automation map](#automation-map) · [Evidence gates](#acceptance-contracts) · [Administrator handoffs](#administrator-handoffs) · [Runbook](#runbook)
 
+[Engineering diagrams and connection details](diagrams/target-state/README.md) · [Azure API Center implementation](#azure-api-center-implementation)
+
 ### What the platform offers teams
 
 | Team | What they supply | What they receive |
@@ -20,9 +22,12 @@
 ```mermaid
 flowchart LR
   P["Team repository"] --> C["Manifest validation and scoped OIDC pipeline"]
-  C --> I["API Center and approved inventory"]
+  C -.->|Approved metadata| I["Azure API Center"]
   C --> G["Central APIM Standard v2"]
   C --> F["Certified team gateway"]
+  G -.->|Inventory sync| I
+  F -.->|Linked APIM or approved adapter| I
+  I -.->|Find approved URL and owner| DEV["Developer or agent builder"]
   U["Foundry, Studio, desktop or app"] --> E["Enterprise DNS and regional WAF"]
   E --> W["Team web app"]
   E --> G
@@ -43,7 +48,7 @@ flowchart LR
   X["Managed endpoint and Defender for Cloud Apps"] -.-> B
 ```
 
-Solid arrows show publication or requests. Dashed arrows show identity and evidence. The edge selects one appropriate gateway. Direct web routes retain application sign-in. A model invocation may use a service identity while protected data access must honor the effective data principal. An incident displayed by Defender can be Sentinel-sourced. Agent registration and consent do not prove traffic traversed a gateway.
+Solid arrows show deployment or requests. Dashed arrows show identity, discovery and evidence. Azure API Center provides the inventory. Discovery returns an approved endpoint and owner. The client obtains a token and calls the edge independently. The edge selects one appropriate gateway. Direct web routes retain application sign-in. A model invocation may use a service identity while protected data access must honor the effective data principal. An incident displayed by Defender can be Sentinel-sourced. Agent registration and consent do not prove traffic traversed a gateway.
 
 ### Starting evidence and constraints
 
@@ -135,7 +140,31 @@ Start at the first unchecked, executable task below. Build and demonstrate the s
 - [ ] M03.07 Reconcile names, approved endpoint URL, schema version, owner, support and deprecation in [Azure API Center](https://learn.microsoft.com/en-us/azure/api-center/register-discover-mcp-server) via ARM or a supported script. Verify discovery from the developer perspective, actual client routing, updated version and withdrawn routes independently. Link to the scoped dashboard and team onboarding instructions.
 - [ ] M03.08 Publish, upgrade, rollback and withdraw a second team's read-only endpoint using the pipeline. Time the handoffs. Require explicit review only for expanded authority, data class, new destinations or risk. Compare with manual onboarding.
 
-**Done when** a team can onboard and roll back under scoped access, the catalog matches the deployed URL and owner, and a conflicting or unsafe submission leaves all existing routes intact.
+#### Azure API Center implementation
+
+**Decision for Q08** — Use Azure API Center as the shared inventory for approved APIs and remote MCP servers across central and certified team gateways. Product teams own the declared service and support metadata in Git. Gateway owners control the effective route. The catalog lets a developer find the correct service and ask for access. It is outside the HTTPS request path. Neither a catalog role nor an agent registration authorizes a tool invocation.
+
+**Delivery order** — Build after the M01 protected read. Start with one approved APIM and one synthetic remote MCP server in the lab. Demonstrate discovery before onboarding a second team. Repeat on the separately operated gateway in M08. Do not introduce a second APIM hop to populate the catalog.
+
+| Source of truth | Implementation contract | Example for the protected read |
+|---|---|---|
+| Product Git manifest | Stable service key, accountable owner, contact, classification, grant process, approved URL, schema digest and lifecycle | `catalog/tools` • `example-product-team` • `read_record` |
+| Gateway operator | Actual subscription, APIM resource ID, API ID, deployment, environment, policy revision, private origin and drift status | `POST https://tools.example.invalid/catalog/mcp` via the approved WAF |
+| API Center | [Asset, version, definition, environment and deployment](https://learn.microsoft.com/en-us/azure/api-center/key-concepts). Map generated source IDs to the Git key. Preserve each distinct deployment. | Remote MCP server, reviewed tool contract, SCR environment, approved consumer URL |
+| Entra and backend | Authorized clients, scopes, roles, consent, active blocks and record ACLs | Reader group can discover. An authorized client still needs `tools.invoke` and delegated `records.read` for user data. |
+
+- [ ] M03.09 Platform owner inventories existing API centers, portal owners, audiences, environment isolation, eligible region, service tier, source limits, billing and provider registration. Choose a restricted inventory for raw imports when sources include unpublished APIs or origin hosts. Reuse only a center whose readers may see its full inventory. Keep DEV/SCR and production visibility separate where required.
+- [ ] M03.10 Add `infra/modules/api-center/` and separate catalog state for `Microsoft.ApiCenter/services`, managed identity, metadata schema, environments, approved role assignments and protected outputs. Pin supported provider and ARM versions. Import reusable resources. Use AzAPI or a version-pinned `az apic` script for gaps. Guard shared centers and integrations against accidental replacement. Test repeat apply with zero changes and prove the catalog principal cannot edit gateway policy.
+- [ ] M03.11 Configure [one-way APIM inventory sync](https://learn.microsoft.com/en-us/azure/api-center/synchronize-api-management-apis) per eligible source in the same Entra directory, using full resource IDs across subscriptions. Assign the API Center managed identity **API Management Service Reader** only at each approved APIM scope. Review metadata and specification exposure before linking, including service-level MCP servers. Import definitions only after scrubbing example bodies, secrets and private URLs. Use `az apic integration create apim` or an approved [AzAPI source resource](https://learn.microsoft.com/en-us/azure/templates/microsoft.apicenter/2024-06-01-preview/services/workspaces/apisources) after version review. Keep the effective integration ID and last sync result.
+- [ ] M03.12 Implement `scripts/catalog.py plan|sync|diff|verify|retire` with an explicit tenant, subscription, center, environment and run. Compare Git, APIM readback and paged API Center inventory by immutable source ID and deployment. Enrich supported fields only. For a non-APIM gateway or when sync exposes a private origin, publish a curated [remote MCP asset](https://learn.microsoft.com/en-us/azure/api-center/register-discover-mcp-server) in the developer-facing inventory. Use one writer per field and deployment. Never advertise the direct APIM host, a private backend, an unsigned schema or a disabled route. Flag missing, duplicate, stale and unexpected deployments.
+- [ ] M03.13 Entra custodian completes H1 for the [API Center portal](https://learn.microsoft.com/en-us/azure/api-center/set-up-api-center-portal). Require Entra sign-in, register the exact portal redirect URI and assign **Azure API Center Data Reader** to a test group at the center. Disable anonymous catalog access. Test an anonymous visitor, excluded user, catalog-only reader and authorized invoker separately. A reachable sign-in page is expected. Keep confidential metadata out of a broadly readable center. Retain approval and remove temporary assignments after testing.
+- [ ] M03.14 Run a consumer journey from a clean client. Search by service or tool, identify owner and support, obtain the approved URL, attempt a tool with discovery rights only and observe refusal. Obtain a separately approved token, invoke and join to a fresh APIM decision. Change the reviewed version, test rollback and record catalog convergence. Exercise an inventory outage while an existing authorized client calls its known URL. Pause new discovery publication until reconciliation succeeds.
+- [ ] M03.15 Exercise suspension, retirement and orphan cleanup. Enforce deny at APIM and backend first, replay an active session and verify zero upstream effects. Remove the service route through the owning pipeline, withdraw its advertised deployment and poll for convergence. Microsoft documents sync delays up to 24 hours. Record pending state and alert on a breached deadline. Do not unlink an APIM source to remove one API. Removing that integration deletes its synchronized inventory, environment and deployments. Preserve historical evidence and test that unrelated routes stay discoverable.
+- [ ] M03.16 Validate the [Foundry private tool catalog preview](https://learn.microsoft.com/en-us/azure/foundry/agents/how-to/private-tool-catalog) separately with the Foundry owner. If approved, link only the curated API Center, find the intended remote MCP server in a pilot project and verify an actual user call through the approved hostname. Check whether a disallowed asset is visible. Record version and reachability. If unavailable, use the approved URL from the portal and document preview deferral. Keep Agent 365 inventory and consent, Studio connections and desktop client registration independent.
+
+**Owner fallback** — At Stryker the Azure owner can collect permitted ARM readbacks. Request the portal application, delegated permissions and consent from the Entra custodian. Each federated owner grants scoped read access or returns a redacted export. Where catalog automation is unavailable, the API Center operator uses **Integrations → New integration → Azure API Management**, selects the source and environment, reviews the definition option and verifies imported records. For a curated MCP entry use **Register an asset → MCP server → Remote**, choose the environment, set the approved WAF URL and validate discovery as a test reader. Store the approval, source IDs, timestamp, inventory diff and restricted readback. Leave the gate open if the access or evidence is unavailable.
+
+**Done when** a second team can onboard and roll back under scoped access, a reader finds the correct URL and owner, discovery alone fails to authorize a tool, release and withdrawal converge, and no unauthorized origin or stale deployment remains visible. Store Q08 evidence in the appropriate lane. Repeat against the second subscription for Q20.
 
 ### M04 — Private ingress, egress and streaming
 
@@ -205,6 +234,7 @@ Start at the first unchecked, executable task below. Build and demonstrate the s
 - [ ] M08.06 Repeat the protected-record test separately across both gateways with identical role and different entitlements. Execute two simultaneous calls, an app-only case, an unauthorized vendor path test within scope, a duplicate-write retry and an emergency block. These do not pad the primary count.
 - [ ] M08.07 Give the independent reviewer a request reference and user alias. Recover gateway, policy, reason, subject, context confidence and business effect. Verify approved investigation across workspaces with no raw content relocation. Measure reconstruction time and missing sources. Publish an exceptions register for unavailable device or native telemetry.
 - [ ] M08.08 Add an evidence normalizer per source that derives receipts from raw control outcomes, records unmatched data and outputs a signed cross-source index and one-page report. Produce separate lab and corporate columns. Require evidence references for every positive claim and refusal. Restrict outbound export by policy.
+- [ ] M08.09 Repeat M03 discovery, negative authorization and retirement against two APIM instances in different subscriptions. Correlate two distinct source IDs to the gateway operators and advertised deployments. Remove one test deployment, verify the other remains discoverable and callable by its authorized user, and retain the before/after inventory and request traces. For an unsupported gateway prove the curated adapter supplies equivalent metadata and lifecycle evidence.
 
 **Done when** both operators demonstrate the same contract, all 18 decisions are reconciled, and all required agent, device, backend and incident evidence for the supported scenarios is independently reviewed. Any missing required surface remains blocked.
 
@@ -255,7 +285,7 @@ Start at the first unchecked, executable task below. Build and demonstrate the s
 | Scenario to deliver under `scripts/scenario.py` | Upgrades supported | Proposed deployment, stimulus and evidence producer |
 |---|---|---|
 | `protected-read` | Q02, Q22 | `infra/lab/protected/`, `infra/identity/`, test user sign-ins and workload credentials. Record ACLs, downstream subject, business response and vendor entitlement control. |
-| `governance` | Q03, Q05, Q08, Q10 | `scripts/publish.py` submits an approved manifest, malformed inheritance, cross-team edit and changed tool schema. Read back active policy, API Center and denied changes. Withdraw the disposable endpoint. |
+| `governance` | Q03, Q05, Q08, Q10 | `scripts/publish.py` submits an approved manifest, malformed inheritance, cross-team edit and changed tool schema. `scripts/catalog.py` reconciles Azure API Center, runs a reader-only denial and checks version, rollback and withdrawal against source and edge. |
 | `write-lifecycle` | Q09, Q15 | `scripts/lifecycle.py` plus a synthetic write service. Compare duplicate, changed and expired approvals, one committed transaction and departure effects. |
 | `agent-audit` | Q06, Q16, Q19 | `scripts/tenant_preflight.py`, `scripts/agents.py` and H1–H8. Create test-only connections, invoke real clients, collect regional and tenant records, inspect source gaps and perform a restricted-reader test. |
 | `revocation` | Q13, Q23 | `scripts/suspend.py` and `scripts/guard_policy.py` exercise a security-owned deny, concurrent publish, rollback and controlled restore. Read back managed and custom policy and measure the last success. |
@@ -281,7 +311,7 @@ Run `python3 scripts/verify.py` to check the structure of this plan. Each Q row 
 | Q05 | M03 | Governance | Reject missing inheritance in CI. Detect controlled drift and check effective policy after correction. | `unsafe_rejected>=1 drifts_detected>=1 unresolved=0` |
 | Q06 | M06 | Traceability | Reconcile agent, gateway and backend for an allowed and a denied call. Inspect one ambiguous negative control. | `attributed_allows>=1 attributed_denials>=1 false_joins=0 required_gaps=0` |
 | Q07 | M04 | Exposure | Probe approved private, partner and public routes and a disallowed direct origin using authorized test targets. | `profiles=3 origin_refused>=1 bypasses=0` |
-| Q08 | M03 | Discovery | Discover one approved URL and owner, invoke it, update and withdraw it. Verify inventory convergence. | `discovered>=1 invoked>=1 retired>=1 stale_entries=0` |
+| Q08 | M03 | Azure API Center | Discover the approved URL and owner. Deny an excluded reader and a catalog-only tool call. Invoke with separate authorization, update and retire. Compare Git, APIM and catalog. | `discovered>=1 excluded_denied>=1 catalog_only_denied>=1 invoked>=1 version_updated>=1 retired>=1 stale_entries=0 origin_leaks=0` |
 | Q09 | M02 | Write approval | Execute once, retry, mutate arguments and expire approval. Inspect business transaction count. | `commits=1 replay_safe=1 mutation_denied=1 expired_denied=1` |
 | Q10 | M03 | Vendor drift | Introduce an unknown tool and a changed schema in a fixture. Check CI and live policy. | `new_tools_blocked>=1 schema_changes_blocked>=1 unreviewed_calls=0` |
 | Q11 | M09 | Fair use | Load one of two products, including retries during failover. Reconcile meter and ledger. | `products>=2 throttles>=1 peer_slo_met=1 overspend=0` |
@@ -293,7 +323,7 @@ Run `python3 scripts/verify.py` to check the structure of this plan. Each Q row 
 | Q17 | M09 | Client migration | Compare URL, audience and calls before, during and after reversal with the same client setup. | `stages=3 client_changes=0 regressions=0` |
 | Q18 | M09 | Rebuild decision | Compare three options against observed barriers, cost and SLOs. Attach dated architect decision. | `options=3 measured_baseline=1 decision_recorded=1` |
 | Q19 | M06 | Tenant readiness | Read back permissions, licenses and live receipts from all required H1–H8 integrations. | `handoffs=8 required_missing=0 unapproved_grants=0` |
-| Q20 | M08 | Federated evidence | Reconcile 18 unique client cases, backend counters, a linked Sentinel incident and Defender source. | `subscriptions=2 clients=3 unique_cases=18 allows=12 denies=6 denied_forwards=0 incident_linked=1` |
+| Q20 | M08 | Federated evidence | Reconcile 18 unique client cases, two catalog sources, independent withdrawal, backend counters, a linked Sentinel incident and Defender source. | `subscriptions=2 catalog_sources=2 independent_retirement=1 clients=3 unique_cases=18 allows=12 denies=6 denied_forwards=0 incident_linked=1` |
 | Q21 | M09 | Rollback | Measure recovery, duplicate transactions and preservation of emergency policy after reversal. | `rollback_ok=1 rto_met=1 rpo_met=1 duplicate_commits=0 blocks_lost=0` |
 | Q22 | M02 | Nonhuman identity | Prove workload-only grant, denied user action and separate vendor entitlement comparison. | `workload_allow=1 user_access_denied=1 vendor_acl_verified=1` |
 | Q23 | M07 | Emergency priority | Exercise conflict, redeploy, rollback and independent restoration with live denial checks. | `conflict_stopped=1 deny_preserved=1 rollback_denied=1 authorized_restore=1` |

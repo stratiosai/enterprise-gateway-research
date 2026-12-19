@@ -13,7 +13,7 @@
 | 5 · Governance | Enforce inherited policy, restricted origins and drift detection in CI. |
 | 6 · Observability | Join Agent 365 and Purview events to APIM decisions and backend effects. |
 | 7 · Entry routes | Separate partner and public listeners. Use private DNS for internal traffic. |
-| 8 · Discovery | Publish approved routes, owners and versions in Azure API Center. |
+| 8 · Discovery | [Azure API Center](plans.md#azure-api-center-implementation) lists approved routes, versions and owners. |
 | 9 · Human approval | Bind sensitive writes to one user, exact arguments, expiry and one use. |
 | 10 · Vendor changes | Pin tool names and schemas. Quarantine additions until reviewed. |
 | 11 · Cost | Attribute retries to products. Cap tokens and concurrency by product and region. |
