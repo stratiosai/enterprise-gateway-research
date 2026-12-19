@@ -6,6 +6,16 @@ That is our working interpretation of the two architecture sketches. The first d
 
 **Status** · Discovery · 19 December 2026 · No design approved or cloud deployment verified.
 
+## Architecture review
+
+**Proposed direction** · Offer a centrally operated enterprise gateway by default. Delegate publishing to product teams. Let independently operated gateways qualify through equivalent controls and audit evidence.
+
+[Three-page diagram handout](output/pdf/enterprise-gateway-review.pdf) · [Six decisions and twelve further questions](docs/architecture-review.md) · [Draft publishing standard](docs/publishing-standard.md) · [Observable-MCP findings and Agent 365 coverage](docs/observable-mcp.md)
+
+![Enterprise gateway and federated delivery](diagrams/01-enterprise-gateway.png)
+
+The first two [diagrams](diagrams/) are proposals. The third summarizes a separate three-client lab. See the [image generation prompts](diagrams/prompts.md).
+
 ## The first conversation
 
 Ask the architect **“If a second team can publish a service safely using the existing gateway pattern, what would still require us to build a new platform?”**

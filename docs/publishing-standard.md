@@ -1,0 +1,53 @@
+# Draft publishing standard for central and federated teams
+
+**For review.** These are proposed acceptance criteria for the pilot. They are not approved company policy. Federation means the team can own releases. Operating an independent gateway is a separate decision.
+
+## Choose a publishing path
+
+1. Use the centrally operated gateway for APIs, models and MCP by default. Route web pages to the application through the approved edge. Document how web sessions are authenticated and how the application calls protected APIs.
+2. If a team needs independent releases, evaluate a scoped API workspace or an automated publishing pipeline. Keep shared policy editing and credentials under platform control.
+3. If isolation or existing obligations require a domain gateway, document the need, operator, service objective, conformance evidence and review date. Route directly through the approved domain path. Require the same decisions and evidence on both paths.
+
+## Who owns which decisions?
+
+| Responsibility | Accountable party | Scalable delegation |
+|---|---|---|
+| Enterprise names, ingress, baseline policy and supported protocols | Platform and network owners | Team chooses an approved route profile and approved backend. |
+| Token audience, identity classes and privileged grants | Identity and security owners | Product declares needed scopes and roles. Resource owner approves access. |
+| Tool behavior, record access, data quality and write safeguards | Product and data owners | Team deploys its implementation and tests data permissions. |
+| Operation, patching, response and rollback | Named gateway operator and backend operator for their respective services | Federated operators run the same drills and supply evidence. |
+| Audit schema, incident handling, retention and exceptional access | Security operations with data governance | Teams keep permitted local evidence and provide a controlled investigation path. |
+
+## Minimum submission and evidence
+
+Use the [catalog example](../examples/catalog.yaml) for a starting point. It is a discussion example. The following additional operating details are required for the proposed pilot review.
+
+| Submission | Expected behavior | Evidence before release |
+|---|---|---|
+| Owner, support contact, audience, host, route, version and retirement date | Only approved names and origins serve the route. | Route inventory, certificate ownership and an origin access test. |
+| Resource audience, principal types, approved clients and permissions | Validate trusted issuer, tenant, signature, validity and resource. Enforce operation permissions. Use an explicit workload identity when unattended. | Missing or invalid token rejected, valid but insufficient permission denied, expected caller succeeds. |
+| Tool list, argument schemas, action risk and downstream resource | Check the requested action even if it appeared in discovery. Recheck object access at the backend. Review new capabilities before enabling them. | Two-user record test, rejected unapproved action and a confirmed write with duplicate prevention where applicable. |
+| Allowed destinations, managed identities and release permissions | Limit credentials and network paths to the declared resources. Separate publisher and runtime identities. | Effective policy and RBAC review. Team cannot alter another service or use unrelated credentials. |
+| Processing locations, traffic limits, streaming profile and recovery target | Enforce per-consumer limits and safe retries. Keep failover within permitted locations. | Load, throttling, disconnect and recovery results for supported protocols. |
+| Audit destination, retention, access roles and incident contact | Emit correlated decisions and backend effects with sensitive fields excluded. Detect missing telemetry. | An operator can explain an allowed request and each type of refusal. |
+| Policy version, dependencies, change history and rollback | Compare effective configuration with approved state and surface drift. | Rehearsed rollback, suspension and retirement with a named owner. |
+
+## Evidence for one request
+
+Create a gateway request ID and propagate a trusted correlation reference where supported. Use full identifiers in authorized systems. A client-supplied correlation string is context, never authorization. Distinguish retries using separate request IDs and deduplicate business writes using an operation key.
+
+| Event source | Recommended fields |
+|---|---|
+| Agent runtime, when available | Agent and version, session reference, invocation, model, tool, trace and parent span. |
+| Gateway | UTC, gateway and subscription, region, route, request ID, trace, validated principal class, user reference when applicable, client, action, policy version, decision, reason and forwarding state. |
+| Backend and data service | Correlated request, effective principal, opaque resource reference, action, access decision, result and committed transaction reference where applicable. |
+| Security operations | Alert source, incident ID, investigation owner, matching method and certainty. |
+
+Keep bearer tokens, secrets, prompts, raw arguments, document contents and response bodies out of the baseline. Restrict identity lookups and follow approved residency and retention rules. Preserve the difference between an absent event, a denied request, a transport failure, a protocol error and a successful business action.
+
+## Operating guidelines
+
+- **Self-service changes** may proceed through automated review when they remain within the approved access, location, cost and protocol boundaries. Expanded permissions, new write actions or new processing locations require the relevant owner to review the change.
+- **Exceptions** record the affected route, rationale, compensating controls, accountable approver, expiry, monitoring and rollback. Review the affected service at expiry. Avoid altering the enterprise baseline to accommodate one team.
+- **Drift and emergencies** require a defined escalation path. Agree on a suspension time target before the exercise. Test it on the central and independent paths, including existing sessions, then verify safe restoration.
+- **Pilot scorecard** should compare onboarding lead time, manual approvals, policy compliance, exact trace coverage, ambiguous joins, recovery time, cost per successful operation and time to revoke. Report separate results for each gateway and client.
