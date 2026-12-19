@@ -8,7 +8,7 @@ That is our working interpretation of the two architecture sketches. The first d
 
 ## Start here
 
-**[Technical architecture handout](output/pdf/enterprise-gateway-engineering.pdf)** · [Network, identity, API Center and evidence diagrams](diagrams/target-state/README.md) · [API Center implementation and tests](plans.md#azure-api-center-implementation)
+**[Technical architecture handout](output/pdf/enterprise-gateway-engineering.pdf)** · [Architecture drawing index](diagrams/target-state/README.md) · [Editable network, identity, catalog and evidence diagrams](diagrams/target-state/engineering-details.md) · [API Center implementation and tests](plans.md#azure-api-center-implementation)
 
 [One-page architect status](ARCHITECT-STATUS.md) · [Implementation plan and checkboxes](plans.md) · [All 23 upgrade decisions](PLATFORM-UPGRADES.md) · [Local proof](docs/local-proof.md)
 
@@ -30,7 +30,7 @@ The demo exercises two local gateway paths, tool permissions and record-level ac
 
 ![Enterprise gateway and federated delivery](diagrams/01-enterprise-gateway.png)
 
-The first two [diagrams](diagrams/) are proposals. The third summarizes a separate three-client lab. See the [image generation prompts](diagrams/prompts.md).
+The raster [overview diagrams](diagrams/) are conceptual proposals. For exact trust boundaries, Standard v2 subnet attachments, delegated token exchange, catalog/runtime separation and evidence joins, use the editable [implementation-level diagrams](diagrams/target-state/engineering-details.md). See the [image generation prompts](diagrams/prompts.md).
 
 ## The first conversation
 
@@ -69,7 +69,7 @@ The edge is a capability. Its implementation depends on the protocol. The web ap
 
 ## Recommendation to test
 
-Keep the current model route stable. Pilot one ordinary team API and one user-sensitive tool with synthetic data. Start in one region and reuse existing enterprise services where possible. Add a second region only to prove a named recovery or locality requirement. Move to separate gateways if ownership, protocol support, capacity or failure isolation demands it.
+Keep the current model route stable. Pilot one ordinary team API and one user-sensitive tool with synthetic data. Start with a one-region classic Developer proof for protected MCP and record authorization if its estimate fits. Use Basic v2 only for Agent 365's supported server inventory/block proof, and Standard v2 only for the separate private-network proof. Use API Center Free for the small proofs. Reuse existing enterprise services where possible. Add another region only to prove a named recovery or locality requirement. Move to separate gateways if ownership, protocol support, capacity or failure isolation demands it.
 
 1. [Run the discovery meeting](docs/discovery.md) and record what success means.
 2. [Review the evidence and gaps](docs/baseline.md) before treating anything as missing.

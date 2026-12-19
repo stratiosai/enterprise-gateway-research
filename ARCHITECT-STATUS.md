@@ -1,18 +1,18 @@
 # Enterprise gateway · Architect status
 
-**19 Dec 2026 · Decision requested** — Sponsor one protected tool on Azure API Management (APIM) Standard v2. Offer a central gateway by default. Require equivalent controls and independent suspension on team-operated gateways.
+**19 Dec 2026 · Decision requested** — Use the lowest tier for each claim: classic Developer APIM for the protected MCP and record-authorization proof if the regional estimate fits; Basic v2 for Agent 365's supported inventory and whole-server block; Standard v2 for private-network proof. Use a separate AI Gateway preview only if tool-level Agent 365 controls or telemetry must be proven. The production target remains a decision. Offer a central gateway by default and require equivalent controls and independent suspension on team-operated gateways.
 
 **What teams get** — One submission gives teams a stable URL, tested policy, catalog entry, limits and incident queries. Teams keep their code, releases and record permissions. Measure time to first call and manual handoffs.
 
-**Target path** — Enterprise DNS → regional WAF → private APIM → team API or MCP server → authorized data. Web sessions stay with the web app. Entra checks client, token audience and permissions. The data service decides access to each record. Keep the existing model route and its managed identity isolated.
+**Target path** — Enterprise DNS → approved regional edge/WAF → central APIM or a certified federated gateway → team API or MCP server → authorized data. API Center is the design-time inventory, outside the request path. Private Link and outbound VNet integration require Standard v2; Basic v2 cannot prove those network controls. Standard v2's management plane and developer portal remain public, so this is not full APIM VNet injection. Web sessions stay with the web app. Entra checks client, token audience and permissions. The data service decides access to each record. Keep the existing model route and its managed identity isolated.
 
 ## What we have established
 
-**3 of 95 tasks complete · 0 of 23 cloud decisions verified in this campaign.** The [local run](docs/local-proof.md) sent 24 client requests through two simulated gateways. The 18-case matrix produced 12 allows and 6 refusals. Two users reached the same tool. Only one read the record. The other four checks covered invalid identity, unknown tool and suspension on both paths. Both pinned Terraform roots validated offline. No tenant change.
+**3 of 97 tasks complete · 0 of 23 cloud decisions verified in this campaign.** The [local run](docs/local-proof.md) sent 24 client requests through two simulated gateways. The 18-case matrix produced 12 allows and 6 refusals. Two users reached the same tool. Only one read the record. The other four checks covered invalid identity, unknown tool and suspension on both paths. Both pinned Terraform roots validated offline. No tenant change.
 
 | [Decision IDs](plans.md#acceptance-contracts) | Current evidence and next acceptance test |
 |---|---|
-| 01, 03, 05, 08, 10 | Two simulated routes. Prove [Azure API Center](plans.md#azure-api-center-implementation) discovery, scoped publishing, drift detection and independent retirement. |
+| 01, 03, 05, 08, 10 | Two simulated routes. Prove [Azure API Center](plans.md#azure-api-center-implementation) discovery, scoped publishing, drift detection and independent retirement. Use Free with Developer or Basic v2; Standard can be no-additional-cost only while linked to eligible APIM. |
 | 02, 09, 15, 22 | Local record checks. Prove delegated and app-only rights, single-use writes and offboarding with Entra. |
 | 04, 07, 14, 17, 21 | Design only. Test private origins, streaming, regional failure, client continuity and safe reversal. |
 | 06, 16, 19, 20 | Collection scripts ready for trial. Match 18 real calls across two subscriptions, scoped logs and a linked incident. |
@@ -29,7 +29,9 @@ python3 scripts/verify.py
 python3 -m unittest discover -s tests -v
 ```
 
-**Lab** — Follow the [runbook](plans.md#runbook) to validate, plan and apply the disposable Observable-MCP replay with `lab.py`. Use `probe.py`, `collect.py`, `reconcile.py` and `index_run.py` for request evidence, then [destroy in reverse order](plans.md#cleanup). The billable Developer fixture tests transport only. First build the protected Standard v2 route in M01. Verify reviewed results with `python3 scripts/verify.py --scope lab --run "$RUN"`.
+**Lab** — Start with the no-cost local path. The first intended live profile is classic Developer APIM for protected MCP, Entra, policy, backend decision and record ACL. It is not currently automated end to end; implement M00.05–M00.06 and M01.07 before apply. Use Basic v2 separately for Agent 365 inventory/server block and Standard v2 separately for network. Basic v2 does not provide Agent 365 tool-level blocking or tool activity telemetry; those require the AI Gateway preview. The existing `lab.py` Developer fixture uses public Hugging Face and is transport-only, so it is not the protected-read proof. Use API Center Free for Developer and Basic v2 profiles. WAF is optional and separately costed. Every run needs a dated estimate, ceiling, expiry, evidence export and verified cleanup. See [the profile matrix and target runbook](plans.md#disposable-lab-profiles-and-cost-guardrails) and [implementation-level diagrams](diagrams/target-state/engineering-details.md).
+
+**API Center** — It is included because federated teams need a shared service inventory, discoverability and lifecycle metadata. It is design-time governance. It does not route requests or authorize tools. APIM integration is one-way and synchronization can take up to 24 hours. Never block or authorize live traffic based on catalog state.
 
 **Security integration** — Follow [H1–H8](plans.md#administrator-handoffs). Register approved clients and agents. Enable supported Agent 365 telemetry and Purview Audit. Connect Azure Monitor and Sentinel to Defender XDR, verify Cloud Apps activity and onboard managed test devices to Defender for Endpoint. Check Defender for Cloud coverage. Join IDs and retain regional evidence pointers. Missing records stay open.
 

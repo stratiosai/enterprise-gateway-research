@@ -70,3 +70,15 @@ Draw three short dotted arrows pointing DOWN, one from EACH scope, into ONE wide
 "4  Backend outcome" | "Match trace and parent span. Verify the record decision."
 Final row with icons and solid arrows: "Sentinel analytics rule" → "Defender XDR incident" → "Investigate and contain".
 Small footer legend dotted arrow "Evidence lookup" solid arrow "Response workflow". Footer note "Device and time matches are contextual. Never store bearer tokens or prompts."
+
+## SYS-00 · Refreshed enterprise gateway overview
+
+The source-of-truth implementation diagrams are in [engineering-details.md](engineering-details.md). This generated plate is a visual orientation aid, not a deployment specification.
+
+### Generation prompt
+
+Use case: infographic-diagram. Asset type: architecture overview plate for senior cloud, security, networking and identity engineers. Create a polished enterprise gateway target-state diagram in a clean white landscape 16:10 technical sheet. Show left to right: consumers (users, applications, AI agents), Microsoft Entra ID, design-time Azure API Center, enterprise DNS, regional WAF, a central APIM Standard v2 gateway or a separately operated federated team gateway, team-owned API/MCP services and a Records API with record-level authorization. Show a separate evidence flow from APIM, MCP, Records API, Agent 365, Purview, Defender for Endpoint and Sentinel/Defender XDR into regional logs and a scoped evidence index. Make API Center clearly design-time only and outside the runtime request path. Use solid numbered runtime arrows and dashed identity, catalog and evidence arrows. Add platform, product-team and Microsoft 365 trust boundaries. Use dark navy section bars, pale cyan platform components, pale green team components, pale lavender identity/catalog, pale yellow evidence, compact readable typography, flat familiar Microsoft product icons, orthogonal connectors, a legend and the bottom statement “Catalog discovery does not authorize a tool call.” Keep labels short and legible. Do not imply Agent 365 automatically routes traffic through APIM. Do not imply Standard v2 provides full VNet injection or APIM v2 multi-region deployment. No random IPs, marketing copy, gradients, watermark or decorative clipart.
+
+### Targeted correction prompt
+
+Use case: precise-object-edit. Edit the generated SYS-00 overview and preserve its layout, labels and colors except for these corrections: move the Federated team gateway out of the Platform subscription and into the Product team subscription; route the approved WAF to either Central APIM Standard v2 or the federated gateway; move Sentinel + Defender XDR out of the Microsoft 365 tenant boundary into a separate Azure security operations boundary; show Azure Monitor/Log Analytics evidence flowing to that security operations boundary and then to the scoped evidence index. Keep Agent 365 + Purview and Defender for Endpoint in the Microsoft 365 tenant. Do not change other labels, invent services or put API Center in the runtime path.

@@ -4,6 +4,12 @@
 
 **Proposed target design.** Follow a single `read_record` request from discovery to incident response. The hostnames, IDs, resource groups and subscriptions are examples. Only the [local demonstration](../../docs/local-proof.md) has run in this project. No cloud deployment is implied.
 
+For exact implementation flows, use the editable [engineering detail diagrams](engineering-details.md). They distinguish the design/control plane, runtime request plane, network attachments, delegated token exchange and evidence joins. The raster plates below remain overview illustrations.
+
+![Updated enterprise gateway overview showing central and federated gateways, API Center discovery and observability scopes](SYS-00-enterprise-gateway-overview.png)
+
+The overview is a visual orientation aid. The current Microsoft Agent 365 capability split is described precisely in [engineering details](engineering-details.md): APIM v2 supports inventory and whole-server blocking; tool-level control and tool activity telemetry require the AI Gateway preview.
+
 ![Two independent gateway paths and one shared enterprise inventory](SYS-00-gateway-topology.png)
 
 | Drawing | Engineering question | Acceptance checks |
@@ -14,6 +20,16 @@
 | [CAT-03 · API Center](CAT-03-api-center.png) | Which identity may publish, synchronize, discover or invoke a service? | Q03, Q05, Q08, Q10 |
 | [SOC-04 · Evidence](SOC-04-evidence.png) | Which joins establish the caller, gateway decision and backend outcome? | Q06, Q16, Q19, Q20 |
 | [OPS-05 · Emergency suspension](OPS-05-emergency-suspension.png) | What stops a release from removing an active security block? | Q12, Q13, Q21, Q23 |
+
+## Engineering detail diagrams
+
+The companion [implementation-level set](engineering-details.md) contains five editable diagrams:
+
+- Control plane versus discovery versus live request, including central and federated gateways.
+- Standard v2 APIM Private Endpoint and outbound VNet integration with subnet delegation, DNS, NSG and public-plane limitations.
+- Entra delegated MCP token validation and OBO exchange with per-tool and per-record enforcement.
+- Source-specific observability and exact versus contextual evidence joins.
+- A disposable profile sequence that separates Basic v2, Standard v2 networking, optional WAF and tenant-owned security integrations.
 
 ## Review a single call
 
