@@ -1,0 +1,12 @@
+# Local evidence, cloud configuration and credentials
+.local/
+evidence/
+.env*
+*.tfstate*
+*.tfvars*
+.terraform/
+*.pem
+*.key
+*.pfx
+*.zip
+.DS_Store

@@ -1,0 +1,54 @@
+# Enterprise gateway research
+
+**Can a product team publish a new service in its own subscription, keep control of its data, and inherit the same access protections as every other team?**
+
+That is our working interpretation of the two architecture sketches. The first defines how a request reaches a service. The second defines who can do what once it gets there. The missing piece is how a team gets its service onto that path and how the enterprise proves the rules still apply after a change.
+
+**Status** · Discovery · 19 December 2026 · No design approved or cloud deployment verified.
+
+## The first conversation
+
+Ask the architect **“If a second team can publish a service safely using the existing gateway pattern, what would still require us to build a new platform?”**
+
+A single publishing experience can work across many gateways. A requirement for one centrally operated service, independent regional failure boundaries, or separate administrators changes the engineering decision. The drawings alone cannot tell us which of those constraints is essential.
+
+| What the drawings show | What the reviewed design already offers | What to settle |
+|---|---|---|
+| One way to reach services | A regional AI gateway with a model API | Who runs enterprise DNS, WAF, certificates and routing? Can existing edge services be reused? |
+| Trusted callers and separate identities | Entra token checks, endpoint authorization and a managed identity for model calls | Which backends must authorize the individual user, and which can authorize a workload? |
+| Team-owned services | A distinction between platform endpoints and team-owned APIs, plus templates | Can a team publish without broad gateway rights or a manual platform release? |
+| Regional resilience | One configured primary region across several environments | Which services need failover, where may they process data, and how quickly must they recover? |
+| Central audit | Correlation and model API diagnostics | Can an operator explain one allowed call and one denial across team boundaries? |
+
+## A candidate request path
+
+```mermaid
+flowchart TD
+  C["User, application or agent"] -->|Resolve service name| D["Enterprise DNS"]
+  D -.->|Returns entry address| C
+  I["Entra ID"] -.->|Access token for intended resource| C
+  C -->|HTTPS| E["Approved edge and WAF for this protocol"]
+  E -->|Web route| W["Team web application"]
+  E -->|API, model or tool route| G["Gateway in an eligible region"]
+  W -->|Protected API call| G
+  G -->|Service identity for inference| M["Model service"]
+  G -->|API-specific identity contract| B["Team API or MCP server"]
+  B -->|Delegated or workload access| R["Downstream resource"]
+  E -.-> A["Correlated audit records"]
+  G -.-> A
+  B -.-> A
+```
+
+The edge is a capability. Its implementation depends on the protocol. The web application owns sign-in and session checks on direct web routes. A gateway permission to reach a tool does not automatically grant permission to read a record or perform an action.
+
+## Recommendation to test
+
+Keep the current model route stable. Pilot one ordinary team API and one user-sensitive tool with synthetic data. Start in one region and reuse existing enterprise services where possible. Add a second region only to prove a named recovery or locality requirement. Move to separate gateways if ownership, protocol support, capacity or failure isolation demands it.
+
+1. [Run the discovery meeting](docs/discovery.md) and record what success means.
+2. [Review the evidence and gaps](docs/baseline.md) before treating anything as missing.
+3. [Compare the architecture options](docs/options.md) and their Azure constraints.
+4. [Run the pilot on paper first](docs/pilot.md) using the [example service submission](examples/catalog.yaml).
+5. [Record decisions](docs/decisions.md) with owners and evidence.
+
+This is a sanitized research workspace. It contains original analysis and synthetic examples. Keep deployment inputs, internal diagrams, access tokens, real identities and raw operational evidence in the appropriate internal systems.

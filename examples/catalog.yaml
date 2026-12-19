@@ -1,0 +1,42 @@
+# Synthetic design example. No deployment tool consumes this file.
+service: catalog
+owner: example-product-team
+environment: sandbox
+hosting: product-subscription
+exposure: employees
+routes:
+  - name: web
+    host: catalog.example.invalid
+    path: /
+    target: web-application
+    authentication: application-session
+  - name: records
+    host: api.example.invalid
+    path: /catalog/records
+    target: team-api
+    audience: catalog-api
+    delegated_scope: records.read
+    allowed_clients: [catalog-web, catalog-mcp-server]
+    authorization: record-permissions
+    transport: json
+  - name: tools
+    host: tools.example.invalid
+    path: /catalog/mcp
+    target: team-mcp-server
+    audience: catalog-mcp
+    delegated_scope: tools.invoke
+    allowed_clients: [catalog-agent]
+    allowed_tools: [read_record]
+    downstream: delegated-token-for-catalog-api
+    downstream_client: catalog-mcp-server
+    downstream_permissions: record-permissions
+    transport: streamable-http
+    requires_sse: undecided
+routing:
+  allowed_regions: [test-region-a]
+  on_no_eligible_region: fail-closed
+audit:
+  capture_bodies: false
+  capture_tokens: false
+  record: [request_id, trace_id, client, subject_alias, route, action, decision, reason, region]
+open_decisions: [recovery_target, quota, log_retention, network_path, tool_transport]
