@@ -1,0 +1,11 @@
+{
+  "scope": "lab",
+  "tenant": "REPLACE-WITH-LAB-TENANT-GUID",
+  "subscription": "REPLACE-WITH-LAB-SUBSCRIPTION-GUID",
+  "api": "REPLACE-WITH-LAB-RESOURCE-APP-GUID",
+  "client": "REPLACE-WITH-LAB-PUBLIC-CLIENT-GUID",
+  "publisher": "owner@example.invalid",
+  "location": "eastus",
+  "expires": "REPLACE-WITH-UTC-WITHIN-24H",
+  "observable": "/path/to/Observable-MCP"
+}

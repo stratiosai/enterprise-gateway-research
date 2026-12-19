@@ -1,0 +1,15 @@
+{
+  "scope": "lab",
+  "tenant": "LAB-TENANT-GUID",
+  "subscription": "LAB-SUBSCRIPTION-GUID",
+  "run": "eg-123456789abc",
+  "start": "REPLACE-UTC-START",
+  "end": "REPLACE-UTC-END",
+  "workspaces": {"gateway": "WORKSPACE-CUSTOMER-GUID"},
+  "sentinel": "SECURITY-WORKSPACE-CUSTOMER-GUID",
+  "requests": ["GATEWAY-REQUEST-GUID"],
+  "agent": "PUBLISHED-AGENT-ID",
+  "user": "test-user@example.invalid",
+  "device": "DEFENDER-DEVICE-ID",
+  "gateway_host": "eg-123456789abc-apim.azure-api.net"
+}

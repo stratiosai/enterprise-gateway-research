@@ -10,3 +10,7 @@ evidence/
 *.pfx
 *.zip
 .DS_Store
+__pycache__/
+*.py[cod]
+*.tfplan
+.venv/

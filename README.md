@@ -4,7 +4,21 @@
 
 That is our working interpretation of the two architecture sketches. The first defines how a request reaches a service. The second defines who can do what once it gets there. The missing piece is how a team gets its service onto that path and how the enterprise proves the rules still apply after a change.
 
-**Status** · Discovery · 19 December 2026 · No design approved or cloud deployment verified.
+**Status** · 19 December 2026 · Local demonstration passed. Cloud and corporate validation remain open.
+
+## Start here
+
+[One-page architect status](ARCHITECT-STATUS.md) · [Implementation plan and checkboxes](plans.md) · [All 23 upgrade decisions](PLATFORM-UPGRADES.md) · [Local proof](docs/local-proof.md)
+
+Run these commands from the repository root with Python 3.11 or newer. They need no Azure account, external services or paid infrastructure.
+
+```sh
+python3 scripts/demo.py
+python3 scripts/verify.py
+python3 -m unittest discover -s tests -v
+```
+
+The demo exercises two local gateway paths, tool permissions and record-level access. For the staged Terraform replay, delegated client tests, log collection and cleanup, follow the [lab runbook](plans.md#runbook). Check [administrator handoffs](plans.md#administrator-handoffs) before requesting access. A local pass never counts as a tenant result.
 
 ## Architecture review
 
@@ -58,7 +72,7 @@ Keep the current model route stable. Pilot one ordinary team API and one user-se
 1. [Run the discovery meeting](docs/discovery.md) and record what success means.
 2. [Review the evidence and gaps](docs/baseline.md) before treating anything as missing.
 3. [Compare the architecture options](docs/options.md) and their Azure constraints.
-4. [Run the pilot on paper first](docs/pilot.md) using the [example service submission](examples/catalog.yaml).
+4. [Review the pilot](docs/pilot.md) using the [example service submission](examples/catalog.yaml) and [run the demonstration](plans.md#runbook).
 5. [Record decisions](docs/decisions.md) with owners and evidence.
 
 This is a sanitized research workspace. It contains original analysis and synthetic examples. Keep deployment inputs, internal diagrams, access tokens, real identities and raw operational evidence in the appropriate internal systems.

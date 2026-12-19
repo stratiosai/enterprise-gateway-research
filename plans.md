@@ -1,0 +1,454 @@
+# Enterprise gateway delivery plan
+
+**Start with a working proof.** A product team should be able to publish a protected tool from its own subscription, change it without a central administrator editing XML and explain a user's result from one investigation packet. The first demo follows two people using the same tool to request the same record. Only one receives it. Then switch gateways and repeat.
+
+[Architect status](ARCHITECT-STATUS.md) · [23 upgrade decisions](PLATFORM-UPGRADES.md) · [Current platform](docs/baseline.md) · [Automation map](#automation-map) · [Evidence gates](#acceptance-contracts) · [Administrator handoffs](#administrator-handoffs) · [Runbook](#runbook)
+
+### What the platform offers teams
+
+| Team | What they supply | What they receive |
+|---|---|---|
+| New product | A service owner, backend, supported actions, permitted clients, data boundaries and a pull request | A stable URL, identity pattern, managed route, test client, limits, dashboards, evidence queries, on-call and rollback instructions |
+| Team with its own subscription | The same declaration plus a private network attachment and data authorization implementation | An independently releasable backend behind the central gateway, scoped logs and a repeatable test suite |
+| Team already running a gateway | A named operator, isolation case, approved route profile and conformance evidence | An equivalent control standard, shared catalog, enterprise investigation and revocation checks without a mandatory second proxy hop |
+| Security and operations | Approved policies, incident routing, retention rules, detection thresholds and response targets | A searchable service inventory and a defensible account of caller, client, tool, decision and business outcome across gateways |
+
+**Offer to a pilot team** — Bring one read-only service, two test users and one record. We will pair on the first submission. You retain code, data permissions and deployment ownership. We provide a reviewed route, a way to reproduce allowed and denied calls, and an operator who can explain them. Measure elapsed time, manual interventions, incidents and ongoing cost against the team's previous process before promising savings.
+
+### System boundaries
+
+```mermaid
+flowchart LR
+  P["Team repository"] --> C["Manifest validation and scoped OIDC pipeline"]
+  C --> I["API Center and approved inventory"]
+  C --> G["Central APIM Standard v2"]
+  C --> F["Certified team gateway"]
+  U["Foundry, Studio, desktop or app"] --> E["Enterprise DNS and regional WAF"]
+  E --> W["Team web app"]
+  E --> G
+  E --> F
+  D["Entra ID"] -.-> U
+  G --> M["Team MCP server or API"]
+  F --> M
+  G --> R["Existing model router"]
+  M --> A["Data API and record permissions"]
+  U -.-> T["Agent 365 and Purview where supported"]
+  G -.-> L["Regional Monitor and Log Analytics"]
+  F -.-> L
+  A -.-> L
+  L -.-> S["Sentinel and Defender XDR"]
+  T -.-> B["Scoped evidence collector"]
+  L -.-> B
+  S -.-> B
+  X["Managed endpoint and Defender for Cloud Apps"] -.-> B
+```
+
+Solid arrows show publication or requests. Dashed arrows show identity and evidence. The edge selects one appropriate gateway. Direct web routes retain application sign-in. A model invocation may use a service identity while protected data access must honor the effective data principal. An incident displayed by Defender can be Sentinel-sourced. Agent registration and consent do not prove traffic traversed a gateway.
+
+### Starting evidence and constraints
+
+- The supplied platform snapshot v0.0.11 defines four environments in one region, a public Standard v2 AI gateway, an additional APIM resource, global JWT policy, one active model backend, managed identity, App Insights, Log Analytics, Firewall, private endpoints and team endpoint templates. A directory can yield an app role without its MCP module being wired. The existing model caller limit can consume the environment. Reconcile the actual tenant before changing any of this.
+- The [Observable-MCP baseline](docs/observable-mcp.md) demonstrated Reader lookup and search denial for three clients on one gateway. Foundry had exact trace matches, Studio contextual matches and desktop bridge evidence. The public vendor fixture removes the user token. It cannot demonstrate a user's downstream document permissions. Reuse the methodology. Do not import historical results as new successes.
+- **Lab** — The operator reports Global Administrator and access to the security products here. Verify active rights, feature availability, paid plans, device onboarding and each data source separately. Use a dedicated test subscription and synthetic identities. Keep elevated setup separate from routine automation.
+- **Stryker** — The reported roles are Azure Owner at the assigned scope, Groups Administrator and Microsoft 365 AI Administrator. Treat app registration/consent, Agent 365 observability, Purview, Sentinel and Defender as unavailable to this operator until delegated or executed by their owners. Existing products may be deployed. Do not assume they are absent. [Azure and directory roles](https://learn.microsoft.com/en-us/entra/identity/role-based-access-control/rbac-and-directory-admin-roles) have separate scopes. Check [role permissions](https://learn.microsoft.com/en-us/entra/identity/role-based-access-control/permissions-reference), PIM, deny assignments and resource/data access independently. Do not use Azure Owner to self-grant around a missing team permission.
+- **Transfer boundary** — The research repository carries generic modules, templates, tests and redacted findings. Corporate integration happens inside the approved internal repository via GitLab/OIDC and corporate state. No corporate source, identities, logs, hostnames, state, credentials or data enter the personal lab. Never use a personal token, app registration or workspace in the corporate tenant.
+
+## Orchestrator instructions
+
+Start at the first unchecked, executable task below. Build and demonstrate the smallest useful behavior before expanding to another service or writing a second platform. Read [the decisions](docs/decisions.md) and current run ledger before resuming. A missing entitlement blocks its own test. Continue independent work using the appropriate lane.
+
+| Lane | Allowed claim | Evidence boundary |
+|---|---|---|
+| Local | Reproducible simulation, syntax and negative tests | Loopback, fixtures, Terraform validation. No cloud claim. |
+| Lab | Named service, identity, device and scope actually exercised | Separate tenant, approved test subscriptions, fresh request IDs, protected logs, cost and cleanup receipts |
+| Corporate | Independently repeated in the approved enterprise scope | Internal change reference, scoped pipeline, owner attestations and regional evidence pointers. Lab and corporate statuses never inherit from one another. |
+
+1. Give each run a unique alias, lane, git revision, operator, UTC window, permitted targets, expiry, budget and recovery contact. Keep private artifacts under `evidence/<run>/` or equivalent protected storage within the permitted region. Keep a durable checkpoint outside temporary compute.
+2. For each task record ID, lane, attempt, prerequisites, commands with secrets removed, observed result versus expected, evidence reference, blockers with owner, cost, cleanup and next action. Update this file on completion with `- [x] Mxx.yy … Proof: <safe reference>`. Never mark blocked or unexecuted work complete. An ID has one owner. Split a task when environments differ. Maintain the corporate copy and ledger independently.
+3. For multi-step releases capture effective policy and state before and after, not just a successful plan. Don't apply an old plan after drift, an emergency change, a scope switch or an expired approval. Close every temporary run via [cleanup](#cleanup) even when a task fails.
+4. Refresh [the one-page status](ARCHITECT-STATUS.md) after each milestone with per-lane results, failures, links and the next owner. A verifier match checks submitted evidence. An independent reviewer still checks source provenance and what the evidence actually proves.
+5. An execution handoff should be enough to resume with **“Open plans.md. Resume the earliest eligible incomplete task for the specified lane. Run its tests, record evidence, check off only proven tasks and clean up temporary resources.”**
+
+## Milestones
+
+| Milestone | Entry dependency | Demonstration |
+|---|---|---|
+| M00–M01 | Local checkout, then one lab subscription and identity owner | First end-to-end proof, two authorization layers and a disposable replay |
+| M02–M03 | First protected route | Agent identity, policy and self-service publishing for another team |
+| M04–M05 | Working API and tool | Private ingress, streaming, Azure evidence, operator investigation |
+| M06–M07 | Tenant owners can start during M01 | Agent 365, Purview, Defender, Sentinel and a rehearsed emergency stop |
+| M08–M09 | Second approved lab subscription and client owners | Federated release, 18 primary calls and recovery exercises |
+| M10–M11 | Evidence, owners and corporate authorization by scope | Internal SCR transfer, product adoption, controlled promotion and closure |
+
+### M00 — Run the local proof first
+
+**Owners** Pilot engineer and an independent reviewer. Start here with a clean checkout.
+
+- [x] M00.01 Execute `python3 scripts/demo.py` with disposable loopback gateway, tool and data services. Proof: [local run summary](docs/local-proof.md).
+- [x] M00.02 Check the 18 synthetic decisions, two record outcomes, missing identity, unknown tool and suspension of both routes. Verify shutdown and metadata-only artifacts. Proof: [local run summary](docs/local-proof.md).
+- [x] M00.03 Validate the pinned Terraform dependency for the disposable Azure replay with no backend or login. Proof: [validation receipt](docs/local-proof.md).
+- [ ] M00.04 Independent reviewer reruns the commands in a clean checkout. Compare traces and tests, not UUIDs. Record OS, tool versions and setup friction.
+
+**Done when** another engineer can reproduce the local behavior and explain why a gateway allow can still produce a record refusal. M01 may start after M00.02. The loopback protocol subset is not MCP conformance or delegated OAuth proof.
+
+### M01 — Prove one actual route and one protected record
+
+**Owner** Platform engineer and a product engineer. **Priority** First live deliverable. Avoid waiting for tenant-wide observability or a second gateway.
+
+- [ ] M01.01 Verify the lab boundaries and cost ceiling. Prefer an existing isolated eligible gateway and workspace if available. Confirm approved test users, exact roles, backend reachability, subscription, region, provider availability, quotas, cleanup owner and expiry. Use the [sandbox runbook](#runbook) only when a disposable foundation is needed.
+- [ ] M01.02 Establish one resource app, one delegated public client and two test subjects in the lab using [identity handoff H1](#administrator-handoffs). Implement `infra/identity/` with AzureAD and Graph for missing capabilities, import owned registrations on reuse. Assign both users the same read-tool scope. Give only A access to synthetic record R. Separate the Reader/Analyst role comparison from this record test.
+- [ ] M01.03 For a quick transport baseline replay the pinned public lookup and denied search using `lab.py`, `probe.py` and `collect.py`. Record gateway ID, HTTP result, policy reason and absence of a backend response on the denial. A vendor outage or unsupported protocol is inconclusive. Skip the external dependency for the protected proof when unnecessary. Record any skip.
+- [ ] M01.04 Implement `services/records/` with a synthetic record, deterministic ACL per subject, read endpoint, signed-audience validation and append-only decision evidence. Expose counts of attempted and completed operations to the test operator only. Return no restricted data to B. Separate credential for readers of audit results.
+- [ ] M01.05 Implement `services/catalog-mcp/` with negotiated initialize, initialized notification, tools/list, tools/call and an explicit `read_record` schema. Authenticate the user at the server, get the downstream token for the records API and emit a trace span for each hop. Keep application and record authorization independent. No cached result may cross users.
+- [ ] M01.06 Add `infra/lab/protected/` with a private team runtime, separate identities, registry image digests, default-deny ingress, key references, diagnostics, approved runner path and isolated deployment outputs. Use an eligible existing APIM or a short-lived Standard v2 instance. Install the service-scope MCP policy before exposing the route. Test actual hosted-client connectivity as well as the runner.
+- [ ] M01.07 Add `scripts/scenario.py protected-read` to provision from reviewed plans, wait for readiness, initialize, invoke as A then B, run an unauthorized tool, poll required logs, reconcile and clean up on exit. Use fresh user sessions. Honor an interactive login checkpoint without capturing credentials. Preserve evidence before teardown.
+- [ ] M01.08 Run A→R allowed, B→R denied, B→disallowed tool denied before forwarding, and invalid authentication 401. Replay B immediately after A, then concurrently. Collect a positive backend control and an independent invocation counter for each denial. Check data, caches and telemetry for unintended content.
+- [ ] M01.09 Ask an operator to reconstruct one grant and both types of denial using only the private evidence index. Record every unmatched link. Remove all run-owned resources and compare inventory and cost.
+- [ ] M01.10 Deliver `scripts/scenario.py` commands from the [automation map](#automation-map) and `cleanup` incrementally with their owning milestones. Start with protected-read. Accept an immutable manifest, verified target, cost ceiling, expiry and run alias. Default to plan. Require an explicit apply mode and reviewed plan reference for live execution.
+
+**Done when** A retrieves the expected synthetic value, B can use the same tool but cannot retrieve it, a forbidden tool yields zero upstream invocations and every decision has a trusted issuer, principal and record outcome or verified stopping point. Keep this case as the regression test for every milestone.
+
+### M02 — Identity, tool governance and lifecycle
+
+**Owners** Identity engineering, data owner and application team. Build on M01.
+
+- [ ] M02.01 Document the audience, issuer, tenant, allowed clients, subject type, roles or scopes, backend principal and data owner for every hop in `contracts/routes/`. Separate app-only credentials from user delegation. Validate signature and validity. Reject missing or contradictory identity evidence. Use a trusted client ID, never a client-supplied agent header for authorization.
+- [ ] M02.02 Retain managed identity for shared model inference and narrowly grant the required backend operations. For delegated MCP, pass a token only within its intended resource boundary. The redeeming confidential API validates it and performs [on-behalf-of](https://learn.microsoft.com/en-us/entra/identity-platform/v2-oauth2-on-behalf-of-flow) for a distinct downstream audience. Test wrong audience matching role text, missing scope, stale permission and direct backend calls.
+- [ ] M02.03 Add an autonomous identity with sponsor, expiry, explicit workload role, approved tool subset, budget and independent revocation. Test one permitted background action and one prohibited user record. No fabricated user and no OBO for an unattended principal. Evaluate [Entra Agent ID](https://learn.microsoft.com/en-us/entra/agent-id/manage-agent-identities-admin) only where supported.
+- [ ] M02.04 Bind a write approval to subject, client, action, canonical arguments, destination, expiry and single-use nonce at execution. Use an idempotent business key. Test original, replay, mutation, expiration, lost response and retry. Exactly one committed change. Human approval in an agent UI alone is insufficient.
+- [ ] M02.05 Add a vendor adapter contract. Require consented user delegation or a verified entitlement mapping before permitting sensitive use. Compare two users against direct source permissions. Keep the application-only vendor profile read-only and non-sensitive until that proof exists.
+- [ ] M02.06 Implement `scripts/lifecycle.py` to inventory sponsors, stale permissions, group links and orphaned routes. Transfer ownership before departure or disable the service. Revoke client grants and sessions under the owner identity. Verify stale tokens and active sessions against runtime denies.
+- [ ] M02.07 Build automated negative tests for Q02, Q09, Q15 and Q22. Verify no role grant is implicit in route submission. Record policy versions and data-owner sign-off.
+
+**Done when** tests demonstrate user, workload, gateway, backend and deployment identities remain distinct through onboarding, changes, denial and retirement.
+
+### M03 — Turn platform access into a team product
+
+**Owners** Platform engineering and two pilot teams. Dependency M01. Apply in the lab first.
+
+- [ ] M03.01 Turn [catalog.yaml](examples/catalog.yaml) into a validated schema with owner, support queue, service type, stable URL, lifecycle, callers, grant owner, permission model, tool schema, network profile, residency, recovery, streaming, budget, log location, retention, suspension contact and retirement window. Fail on placeholders and undecided controls at promotion.
+- [ ] M03.02 Build `scripts/publish.py validate|plan|verify|withdraw` and templates for a web route, API, model and MCP. Generate Terraform inputs, reviewed XML policies, catalog entries, test cases and a readable change diff from a single enabled declaration. Reject overlapping host/path, privilege expansion without approval, unsupported capabilities or an unowned backend.
+- [ ] M03.03 Replace directory-driven role discovery in the internal `add-gw-app-roles.tf` and independent module wiring in `apim-aigw.tf` with one manifest set. Preserve existing IDs through import and moved blocks. Keep application grant approval with the permission owner. Require a zero-replacement plan for existing model routes and registrations.
+- [ ] M03.04 Define `infra/modules/mcp/` via [AzAPI service/apis](https://learn.microsoft.com/en-us/azure/api-management/manage-mcp-servers-rest-api) using the tested API version, native MCP type, actual backend and streamable transport. Test preview availability before deployment. Preserve global validation and operation authorization. Read back effective policy, parent inheritance, audience selection, auth discovery and CORS preflight behavior. Reject any unauthenticated business operation.
+- [ ] M03.05 Restrict service-level policy write access to the platform publisher. Pilot [APIM workspaces](https://learn.microsoft.com/en-us/azure/api-management/workspaces-overview) only for compatible APIs. Native MCP is excluded. Verify team A cannot read team B secrets, edit its route, use another credential or change global policy. Ensure no direct editor privilege can exercise a shared privileged managed identity.
+- [ ] M03.06 Version vendor tool names, schemas and permissions. Compare a fresh tools/list with the reviewed version. Reject unknown names and schema drift during calls as well as in CI. Pin nonempty allowed tools. [Foundry treats an empty list as allowing all tools](https://learn.microsoft.com/en-us/azure/ai-foundry/agents/how-to/tools/model-context-protocol).
+- [ ] M03.07 Reconcile names, approved endpoint URL, schema version, owner, support and deprecation in [Azure API Center](https://learn.microsoft.com/en-us/azure/api-center/register-discover-mcp-server) via ARM or a supported script. Verify discovery from the developer perspective, actual client routing, updated version and withdrawn routes independently. Link to the scoped dashboard and team onboarding instructions.
+- [ ] M03.08 Publish, upgrade, rollback and withdraw a second team's read-only endpoint using the pipeline. Time the handoffs. Require explicit review only for expanded authority, data class, new destinations or risk. Compare with manual onboarding.
+
+**Done when** a team can onboard and roll back under scoped access, the catalog matches the deployed URL and owner, and a conflicting or unsafe submission leaves all existing routes intact.
+
+### M04 — Private ingress, egress and streaming
+
+**Owners** Enterprise networks, platform and product connectivity. Dependency M01. Start with a separate test host.
+
+- [ ] M04.01 Inventory DNS, certificates, WAF, private resolvers, rules, IP dependencies, existing gateway consumers and any enterprise edge already outside the reviewed code. Identify who can update each. Test each client runtime's reachability, including hosted Studio and Foundry.
+- [ ] M04.02 Add `infra/modules/edge/` and internal changes to `networking.tf`, `routing.tf` and `apim-aigw.tf`. Use regional Application Gateway WAF_v2 or equivalent with separate employee/private, partner and public listener policies. Keep direct web sign-in and API bearer validation separate. Verify TLS, trusted host/SNI, certificate renewal, health probes and forwarded headers.
+- [ ] M04.03 Use a [Gateway private endpoint](https://learn.microsoft.com/en-us/azure/api-management/private-endpoint) on a suitable subnet with linked `privatelink.azure-api.net`, DNS forwarding and the default APIM origin hostname. Keep Standard v2 [outbound integration](https://learn.microsoft.com/en-us/azure/api-management/integrate-vnet-outbound) for backends. Enforce ingress at the listener, endpoint and backend. Validate before disabling public access. Test rejection of the old public origin and unapproved private paths with the owners.
+- [ ] M04.04 Inventory Azure service dependencies and approved vendor hosts from firewall logs. Replace broad HTTP/S allow rules in stages. Rehearse DNS, identity, telemetry, certificate and model dependencies. Preserve a rollback rule set and test required destinations and denied unapproved test destinations.
+- [ ] M04.05 Enable WAF request inspection, disable [response buffering](https://learn.microsoft.com/en-us/azure/application-gateway/proxy-buffers) on the streaming path and set [APIM forwarding](https://learn.microsoft.com/en-us/azure/api-management/how-to-server-sent-events) accordingly. Avoid response-body policy reads. Inventory real transports. Keep [Front Door](https://learn.microsoft.com/en-us/azure/frontdoor/standard-premium/websocket) off SSE paths.
+- [ ] M04.06 Add `scripts/transport.py` tests for JSON, discovery challenge, initialize, tool list, events delivered incrementally, cancellation, idle heartbeat, long session, reconnect and safe retries. Compare first-event latency, gaps and completion against service targets. The JSON-only lab probe cannot fulfill this gate.
+
+**Done when** supported clients work over approved paths, unapproved origins fail, WAF remains effective and streaming survives the real chain without buffering or duplicate effects.
+
+### M05 — Make one incident explainable across Azure services
+
+**Owners** Observability engineering, SOC and product owners. Dependency M01. Do not wait for M365 connectors.
+
+- [ ] M05.01 Extend `logs.tf` using existing workspaces, per-API App Insights diagnostics and [native MCP telemetry](https://learn.microsoft.com/en-us/azure/api-management/monitor-mcp-servers). Inventory available diagnostic categories per resource. Add WAF, APIM, model, team runtime, backend transaction, key management and firewall signals. Check duplicate ingestion and table-level costs.
+- [ ] M05.02 Emit structured allow, deny, authentication error, throttle, forwarding and outcome events using the [evidence contract](#evidence-contract). Ensure early failures can be explained even without a parsed user. Do not sample away mandatory security events. Propagate trace context and separately generate a trusted request ID.
+- [ ] M05.03 Add regional `queries/` for gateway decision-to-request, scoped backend activity, denials, high token usage, exceptions, drift and missing heartbeats. Use [cross-workspace queries](https://learn.microsoft.com/en-us/azure/azure-monitor/logs/cross-workspace-query) only within allowed boundaries. Test team reader, central investigator and unauthorized user. Demonstrate that disallowed raw logs remain regional.
+- [ ] M05.04 Extend `scripts/collect.py` with source-specific Azure schema adapters, bounded retries, delayed polling, resume, separate primary and retry records, approved regional evidence pointers and protected export. Include policy/identity snapshots, AppRequests, AppTraces, GatewayLogs, MCP diagnostics, network evidence and backend event counts.
+- [ ] M05.05 Extend the two-call `scripts/reconcile.py` to handle backend and agent IDs, ambiguous and unmatched events, retry deduplication and known negatives. Reject duplicate traces that collapse different calls, contradictions and missing decisions. Test an identical concurrent query, HTTP 200 tool error, timeout after commit and denial before forwarding.
+- [ ] M05.06 Validate retention by table with privacy owners, evidence access logs, deletion at expiry, storage region, key rotation and alerting on ingestion delay, redaction failures, budget exhaustion or dropped events. Keep mandatory commits and audit writes transactionally coupled or use a durable outbox with recovery tests.
+- [ ] M05.07 Add plan → deploy → health → authorized client calls → collect → reconcile → durable export → cleanup. Checkpoint each stage, resume without repeating writes, support a user sign-in pause, cancel safely and run finally cleanup. Give the recovery worker a scoped expired-resource inventory. Keep tenant services, durable security workspaces and source logs outside disposable state.
+
+**Done when** an investigator can identify the stopping point and business result of a success, gateway refusal, backend denial and ambiguous call without prompts, raw tokens or unrestricted workspace access.
+
+### M06 — Agent 365, Purview and tenant-wide governance
+
+**Owners** Tenant integration lead, identity administrator, audit owner and agent builders. Run H1–H4 first in the lab. Corporate tasks remain delegated.
+
+- [ ] M06.01 Build `scripts/tenant_preflight.py` with read-only inventory of tenant, subscriptions, role scope and expiry, app ownership, CLI versions, actual service plans, audit recording, Agent 365 enrollment, data location, existing connectors, cost and user/device eligibility. Distinguish insufficient permission, unsupported, unlicensed, no events and healthy. Do not create parallel tenant-wide integrations.
+- [ ] M06.02 Implement `scripts/agents.py` for desired agent identities, registration, permission diff, telemetry configuration and readback. Use the [Agent 365 CLI](https://learn.microsoft.com/en-us/microsoft-agent-365/developer/reference/cli/setup) for supported agents and [Microsoft OpenTelemetry](https://learn.microsoft.com/en-us/microsoft-agent-365/developer/microsoft-opentelemetry) for owned runtimes. Check registration for service-to-service export or consent for delegated telemetry. Verify one fresh invocation and the intended export destinations.
+- [ ] M06.03 Complete H2. Inventory actual APIM gateway/server registrations and map them to approved owners. Test a controlled server suspension and restoration on an isolated route. Verify no client can reach an unauthorized direct origin inside the controlled perimeter. Record off-network/public vendor limitations.
+- [ ] M06.04 Evaluate the [Agent 365 integration matrix](https://learn.microsoft.com/en-us/azure/api-management/agent-365). Supported v2 tiers provide inventory and server controls. Keep custom tool policy. If native individual tool controls, activity or inspection are required, evaluate a separate [AI Gateway](https://learn.microsoft.com/en-us/azure/ai-gateway/ai-gateway-resource) pilot using the current resource type. Verify region, preview approval, static tool list, cost, private ingress and [delegated threat evaluation](https://learn.microsoft.com/en-us/azure/ai-gateway/policy-tool-threat). Test a JSON-RPC error over HTTP 200. Do not assume app-only calls are inspected.
+- [ ] M06.05 Treat [BYO Tooling Gateway](https://learn.microsoft.com/en-us/microsoft-agent-365/admin/manage-byo-mcp-server) as a separate experiment for supported clients. Verify current support before use. In Studio record registry status, approval, actual tool selection, execution and the gateway event. A consent grant or pending entry cannot pass. Do not require unsupported clients to traverse it.
+- [ ] M06.06 Complete H3. For each authorized cloud user and execution, collect invocation, tool and inference when present. Recover the signed caller through the parent. Compare audit TraceId with Azure OperationId and preserve exceptions. Confirm whether the chosen Graph API returns needed fields. If it does not, use the approved Purview export adapter and document that boundary.
+- [ ] M06.07 Separate M365 control-plane visibility from traffic enforcement. Prove which app-only, browser, managed desktop and unsupported agent paths emit data. For unsupported paths provide an alternative source and a documented residual gap. No blanket coverage claim.
+
+**Done when** the SOC can locate an in-scope agent, identify its owner and activity, demonstrate the enforced control and show each supported join or an explicitly unresolved gap. Corporate entitlement evidence must be acquired in the corporate lane.
+
+### M07 — Sentinel, Defender and emergency response
+
+**Owners** SOC, Defender, endpoint, tenant and subscription teams. Dependencies M05 and relevant H4–H7.
+
+- [ ] M07.01 Build `infra/security/` with separate state for approved long-lived resources. Discover and reference current Sentinel onboarding and primary workspace before any changes. Use AzureRM or AzAPI for [scheduled rules](https://learn.microsoft.com/en-us/azure/templates/microsoft.securityinsights/alertrules), workbooks, action groups and only supported connectors. Keep tenant service configuration separate from ephemeral runs.
+- [ ] M07.02 Generalize the Observable-MCP one-request Sentinel test into versioned queries. Detect policy tampering, abnormal denials, anomalous cross-client activity, unapproved tools, lost telemetry and unexpected access. Tune with negative controls and bounded lookbacks. Include tenant and account mapping, request ID, gateway, tool and policy version. Never page production for synthetic tests.
+- [ ] M07.03 Generate an isolated test event and verify scheduled rule → alert → incident → linked account and evidence in Defender XDR. Use a unique run tag and test queue. Confirm underlying event and product source. Check alert grouping, duplicates, permissions and a no-match control. Close only the test incident using the owner's procedure.
+- [ ] M07.04 Complete H5 and H6. Deploy approved endpoint profiles, verify device health and process/network events on a managed test device. Check local agent discovery, actual agent and tool events in Defender for Cloud Apps and consent posture. Query approved graph surfaces with a purpose-specific reader. Do not infer a cloud request from a process name or time alone.
+- [ ] M07.05 Complete H7. Confirm Defender for Cloud AI workload coverage and subscription billing before enabling any new plan. Test alerts with supported benign simulations. Document coverage eligibility of each REST API, excluded workspaces and remaining MCP gaps. Keep prompt evidence disabled until separately authorized.
+- [ ] M07.06 Implement `scripts/suspend.py` and `scripts/guard_policy.py`. Separate kill authority from deployment. Disable affected subject, client, tool or server on all approved paths and backend. Revoke grants, refresh application caches, test existing sessions and leave unrelated services functional. Measure enforcement from the recorded decision time. Five minutes is the **proposed pilot target**.
+- [ ] M07.07 Rehearse Agent 365 block → capture managed policy and version → concurrent Terraform change → conflicting update refused → retried deployment preserves deny → known-good unrelated operation → independent security release → restored authorized call. Use per-resource locks, conditional writes where supported and backstop denial at the backend. A generic ignore-changes rule is insufficient.
+- [ ] M07.08 Verify the same behavior for a federated operator and rollback. If policy ownership cannot be reconciled, quarantine the route and retain the deny. Alert on an unexpected removal. Exercise denied restoration by a regular publisher.
+
+**Done when** an incident is reproducible and correctly attributed and every active route honors emergency controls during deployment, rollback and session reuse.
+
+### M08 — Certify a federated team and run the real matrix
+
+**Owners** Central and domain operators, agent builders, independent SOC reviewer. Dependencies M02–M07. Where a connector is blocked, run the achievable subset and keep full coverage open.
+
+- [ ] M08.01 Provision or select two distinct test subscriptions under the same verified tenant. Use scoped provider aliases and independent state. A is platform-operated. B is domain-operated. Confirm different subscription IDs, separate release identities and local investigation controls. A second resource group does not qualify.
+- [ ] M08.02 Deploy the same versioned tool contract to both gateways. Register both, verify policy inheritance or equivalent enforcement, controlled backend ingress and telemetry into their authorized destinations. Publish the team's conformance result and expiry. Demonstrate independent rollback.
+- [ ] M08.03 Configure separate OAuth clients/connections for Microsoft Foundry, Copilot Studio and Codex desktop. Preserve per-user sign-in. Confirm the real connection URL, client, agent ID if available, model if known, account, session and runtime. A protocol harness or Codex CLI cannot stand in for a desktop or hosted-agent run.
+- [ ] M08.04 Create `scripts/scenario.py federation` with a deterministic matrix, login checkpoints, actual tool-call verification, bounded collection and an operator import for unsupported surfaces. Resolve host reachability and role propagation before recording attempts. Keep OAuth and setup traffic out of primary counts.
+- [ ] M08.05 Run all 18 cases. Each of **3 real clients × 2 gateways** executes Reader lookup allowed, Reader search denied before forwarding, Analyst search allowed. Expect 12 valid grants and 6 refusals. Compare role, policy revision, arguments, traces, backend counts, response validity and user-facing behavior. Preserve all retries and identify the selected primary attempt per case.
+- [ ] M08.06 Repeat the protected-record test separately across both gateways with identical role and different entitlements. Execute two simultaneous calls, an app-only case, an unauthorized vendor path test within scope, a duplicate-write retry and an emergency block. These do not pad the primary count.
+- [ ] M08.07 Give the independent reviewer a request reference and user alias. Recover gateway, policy, reason, subject, context confidence and business effect. Verify approved investigation across workspaces with no raw content relocation. Measure reconstruction time and missing sources. Publish an exceptions register for unavailable device or native telemetry.
+- [ ] M08.08 Add an evidence normalizer per source that derives receipts from raw control outcomes, records unmatched data and outputs a signed cross-source index and one-page report. Produce separate lab and corporate columns. Require evidence references for every positive claim and refusal. Restrict outbound export by policy.
+
+**Done when** both operators demonstrate the same contract, all 18 decisions are reconciled, and all required agent, device, backend and incident evidence for the supported scenarios is independently reviewed. Any missing required surface remains blocked.
+
+### M09 — Capacity, continuity and economic decision
+
+**Owners** SRE, FinOps, network and data owners. Dependency M04 and a measured baseline.
+
+- [ ] M09.01 Add a per-product cost center, traffic class, per-user and per-workload rate, token and concurrency shares, streaming reservations, retry ceilings and budget alerts. Account for AI inference, blocked calls, network, WAF, gateways, ingestion, retention, private connectivity, licenses and dual running. Compare expected and observed cost per successful task. Avoid summing retries as unique benefits.
+- [ ] M09.02 Load two products with synthetic data under an approved limit. Verify busy product throttling without starving another. Allocate shares across regions or use reservations for hard global caps because [gateway counters are local](https://learn.microsoft.com/en-us/azure/api-management/api-management-sample-flexible-throttling). Check failover does not double available spend.
+- [ ] M09.03 Agree permitted regions separately for users, inference, storage, backups and logs. Check [model processing geography](https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/deployment-types). Record RTO, RPO, latency and capacity objectives. Use separate regional instances and state for [Standard v2](https://learn.microsoft.com/en-us/azure/architecture/guide/multitenant/service/api-management). Confirm quota, matching policy, certificates, keys and data recovery in the second region.
+- [ ] M09.04 Add dependency readiness, not just a live gateway probe. Test public DNS routing only across approved origins and enterprise private DNS failover internally. [All degraded origins may still receive traffic](https://learn.microsoft.com/en-us/azure/traffic-manager/traffic-manager-troubleshooting-degraded). Refuse outside eligible locations in the service. Simulate unavailable model, exhausted quota, regional loss and all eligible origins lost.
+- [ ] M09.05 Test unavailable signing keys, expired policy, failed authorization, down audit store, interrupted streams, retry after commit and queue saturation in a disposable simulation. Reject unverifiable actions. Stop sensitive writes when durable audit is unavailable. Recover pending audit without gaps or duplicate commits.
+- [ ] M09.06 Rehearse weighted transition while preserving URL, client audience, redirects and sessions. Confirm rollback restores previous healthy private route, grants and data consistency while preserving active emergency blocks. Record RTO/RPO compared with signed targets.
+- [ ] M09.07 Compare extending the shared instance, isolating selected domains and rebuilding against identical cost, availability, protocol and administrative criteria. Document actual failed requirements, migration costs and an accountable operator before selecting a split. Record the decision even when reusing the current gateway.
+
+**Done when** the test suite measures isolation, recovery, security, budgets and rollback under representative load and the architect can explain why the selected topology is sufficient.
+
+### M10 — Transfer to the corporate platform without depending on tenant administrator access
+
+**Owners** Corporate Azure team, application custodian, M365 and SOC owners. Start read-only mapping earlier. Corporate acceptance happens internally.
+
+- [ ] M10.01 Prepare a versioned transfer pack of authored modules, policies, queries, tests, dependency locks, SBOM, change diff, access requests, redacted examples, manual checklists and support contacts. Scan for secrets, personal IDs, local backends and lab endpoints. Obtain internal review and import through the approved GitLab workflow. Never import lab state.
+- [ ] M10.02 With Azure Owner, inventory in-scope Azure resources, policies, assignments, networking, costs and diagnostic destinations. With Groups Administrator propose approved test groups and verify eligible memberships. With AI Administrator inventory permitted agent settings. Record denied operations and request application-owner and SOC support through H1–H8. Do not enable tenant services to discover whether they are licensed.
+- [ ] M10.03 If identity handoff is unavailable, validate offline and in Azure scope only using an existing authorized principal where permitted. Keep the delegated user gate open. If a central reader is unavailable, provide the exact scoped query and time window for the owner to run. Record their redacted receipt or a blocker. Remove lab-only branches before promotion.
+- [ ] M10.04 Integrate platform-owned changes into internal Terraform by small additive merge requests. Retain GitLab OIDC, remote backend, environment-specific provider constraints, imported IDs, stable names and protected promotion. The lab's Terraform/provider versions differ. Revalidate under the internal locks. Prevent replacements or plan conflicts with older APIM and the existing model service.
+- [ ] M10.05 Roll out in SCR first. Replay baseline and protected paths, negative controls, policy guard, observability, costs and cleanup. Promote the tested revision through DEV and QA with fresh plans per target. Use a controlled production canary only after owner acceptance. Respect shared quota sequencing and planned client migration. Restore known-good routing on regression.
+- [ ] M10.06 Collect independent corporate receipts for all applicable gates. Keep any unfulfilled requirement open in the status report. Match tenant-wide claims to inventory denominators and exemptions, including unmanaged devices, unregistered services, alternate connectors and unsupported agent clients.
+
+**Done when** authorized corporate operators can deploy and operate their own copy without personal access or credentials, with each corporate requirement verified or explicitly held out of the release.
+
+### M11 — Adoption, operations and closure
+
+**Owners** Product enablement, service operations, SOC and the approving architect. Use M08 and M09 evidence for lab conclusions and M10 for any corporate claims.
+
+- [ ] M11.01 Deliver a quickstart with a valid manifest, sample change request, platform and product responsibilities, time-to-first-call measurement, FAQ, escalation contacts, price allocation, incident lookup and retirement procedure. Include a self-check report before submission. Make a second team complete it without platform engineers editing that team's configuration.
+- [ ] M11.02 Present a five-minute demonstration. Submit one endpoint, show allow and deny, trace the decision, switch to the independent gateway, suspend the tool and restore it. Distinguish real client footage from simulations. Avoid claims about environments or capabilities that were not exercised.
+- [ ] M11.03 Review lead time, number of manual touches, cost per successful operation, missing evidence rate, time to explain an incident, suspension latency, rollback time and satisfaction with pilot teams. Compare with their previous process. Assign owners and review dates to unresolved items.
+- [ ] M11.04 Complete [cleanup](#cleanup), inventory, evidence retention and final sign-off. Update the one-pager and record architecture decisions, unresolved commitments, exceptions, expiry and the next responsible team.
+
+**Done when** the team experience is independently repeatable, response ownership has been accepted, evidence can be found after teardown and the release criteria below are satisfied.
+
+## Automation map
+
+**Available now** — [demo.py](scripts/demo.py) creates four temporary services, sends requests and verifies their events. [lab.py](scripts/lab.py) stages the referenced Terraform. [probe.py](scripts/probe.py) exercises a real test route when supplied with a delegated credential. [collect.py](scripts/collect.py), [reconcile.py](scripts/reconcile.py) and [index_run.py](scripts/index_run.py) collect, match and index the initial evidence. [verify.py](scripts/verify.py) checks the 23 decisions. Run the [offline tests](tests/test_proof.py) before any cloud work. The lab integrations still require live validation.
+
+**Build next** — These are the target commands and file locations. They are work orders for the orchestrator. The first implementation must run `protected-read` by itself. Do not make the first call wait for the entire test suite.
+
+| Scenario to deliver under `scripts/scenario.py` | Upgrades supported | Proposed deployment, stimulus and evidence producer |
+|---|---|---|
+| `protected-read` | Q02, Q22 | `infra/lab/protected/`, `infra/identity/`, test user sign-ins and workload credentials. Record ACLs, downstream subject, business response and vendor entitlement control. |
+| `governance` | Q03, Q05, Q08, Q10 | `scripts/publish.py` submits an approved manifest, malformed inheritance, cross-team edit and changed tool schema. Read back active policy, API Center and denied changes. Withdraw the disposable endpoint. |
+| `write-lifecycle` | Q09, Q15 | `scripts/lifecycle.py` plus a synthetic write service. Compare duplicate, changed and expired approvals, one committed transaction and departure effects. |
+| `agent-audit` | Q06, Q16, Q19 | `scripts/tenant_preflight.py`, `scripts/agents.py` and H1–H8. Create test-only connections, invoke real clients, collect regional and tenant records, inspect source gaps and perform a restricted-reader test. |
+| `revocation` | Q13, Q23 | `scripts/suspend.py` and `scripts/guard_policy.py` exercise a security-owned deny, concurrent publish, rollback and controlled restore. Read back managed and custom policy and measure the last success. |
+| `federation` | Q01, Q20 | `infra/lab/federation/`, real agent connections and `infra/security/` detection content. Execute the 18 cases, check distinct subscriptions and access, then link the exact test denial to the incident. |
+| `streaming` | Q07, Q14 | `infra/modules/edge/` and `scripts/transport.py` exercise listener profiles, direct origin refusal, idle intervals, incremental response, cancellation and reconnect. |
+| `recovery` | Q04, Q11, Q12, Q17, Q21 | `infra/lab/recovery/` and `scripts/load.py` exercise capped synthetic traffic, dependency faults, approved region failover, unchanged clients and rollback under active denial. |
+| `decision` | Q18 | `scripts/report.py` compares measured cost, isolation, recovery and team effort for the three options. The architect records a dated decision. Automation checks supporting evidence and approval reference. |
+
+Each scenario must support a read-only plan, an explicit reviewed apply, test-only replay, collection-only resume and cleanup by immutable run ID. Store independent state per subscription and environment. Record each subprocess exit code, test assertion and omitted check. Use explicit timeouts, bounded backoff for reads, idempotency for writes and a durable progress ledger. Simulate cancellation after provision and after request submission. A rerun must recover the same objects, preserve failed attempts and avoid double execution.
+
+**State ownership** — Platform state owns gateway, network and shared policy. Product state owns workload, permissions and data controls. Tenant bootstrap owns consent, registrations and integrations. Security state owns workspaces, rules and independent blocks. Disposable state owns only isolated scenario resources. Use stable references between states, scoped workload federation, encrypted backend locks, protected approvals and a separate reader for evidence. Never put secret values or user tokens in Terraform outputs or plan artifacts.
+
+## Acceptance contracts
+
+Run `python3 scripts/verify.py` to check the structure of this plan. Each Q row is executable via `python3 scripts/verify.py --scope lab --run "$RUN" --q Q01` with the relevant Q number. The script reads **measured, reviewed receipts**. It checks scope, artifact hashes and predicates. It does not run the cloud experiment, validate a reviewer's identity or convert a fixture into external proof. Build missing producers in the milestones above. Empty, failed or mismatched receipts keep the gate open.
+
+| ID | Gate | Decision | Test to run and evidence to retain | Required observed integers |
+|---|---|---|---|---|
+| Q01 | M08 | Centralization | Publish once on each operating path. Compare policy IDs, negative controls and operator scopes. | `paths=2 distinct_operators>=2 mismatches=0` |
+| Q02 | M01 | Delegation | A and B request R with equal tool rights. Verify data decision plus invalid audience refusal. | `permitted=1 record_denied=1 wrong_audience_denied=1 leaks=0` |
+| Q03 | M03 | Team ownership | Team deploys and reverts. Attempt a forbidden cross-team change using its scoped test principal. | `publishes>=1 rollbacks>=1 cross_team_denied>=1` |
+| Q04 | M09 | Recovery regions | Drain a dependency and lose a region. Record failover destinations, capacity and recovery objective comparison. | `region_loss>=1 capacity_loss>=1 prohibited_routes=0 objectives_met=1` |
+| Q05 | M03 | Governance | Reject missing inheritance in CI. Detect controlled drift and check effective policy after correction. | `unsafe_rejected>=1 drifts_detected>=1 unresolved=0` |
+| Q06 | M06 | Traceability | Reconcile agent, gateway and backend for an allowed and a denied call. Inspect one ambiguous negative control. | `attributed_allows>=1 attributed_denials>=1 false_joins=0 required_gaps=0` |
+| Q07 | M04 | Exposure | Probe approved private, partner and public routes and a disallowed direct origin using authorized test targets. | `profiles=3 origin_refused>=1 bypasses=0` |
+| Q08 | M03 | Discovery | Discover one approved URL and owner, invoke it, update and withdraw it. Verify inventory convergence. | `discovered>=1 invoked>=1 retired>=1 stale_entries=0` |
+| Q09 | M02 | Write approval | Execute once, retry, mutate arguments and expire approval. Inspect business transaction count. | `commits=1 replay_safe=1 mutation_denied=1 expired_denied=1` |
+| Q10 | M03 | Vendor drift | Introduce an unknown tool and a changed schema in a fixture. Check CI and live policy. | `new_tools_blocked>=1 schema_changes_blocked>=1 unreviewed_calls=0` |
+| Q11 | M09 | Fair use | Load one of two products, including retries during failover. Reconcile meter and ledger. | `products>=2 throttles>=1 peer_slo_met=1 overspend=0` |
+| Q12 | M09 | Outages | Simulate identity, policy, routing and audit failures. Reconcile durable recovery. | `failure_modes>=4 unsafe_commits=0 audit_loss=0` |
+| Q13 | M07 | Revocation | Measure worst observed suspension in seconds across both gateways, active session and data service. | `paths>=2 stale_sessions_tested>=1 elapsed_seconds<=300 post_block_successes=0` |
+| Q14 | M04 | Streaming | JSON and real SSE with idle, cancellation and resumed sessions. Verify first event before end. | `json_ok=1 incremental=1 cancel_ok=1 reconnect_ok=1` |
+| Q15 | M02 | Offboarding | Remove a test principal, expire a grant, transfer or retire an orphan and retest active sessions. | `departures>=1 stale_grants=0 orphaned_routes=0` |
+| Q16 | M05 | Evidence locality | Authorized cross-workspace query, restricted user refusal, retention and redaction checks. | `workspaces>=2 scoped_queries>=1 refused>=1 prohibited_exports=0` |
+| Q17 | M09 | Client migration | Compare URL, audience and calls before, during and after reversal with the same client setup. | `stages=3 client_changes=0 regressions=0` |
+| Q18 | M09 | Rebuild decision | Compare three options against observed barriers, cost and SLOs. Attach dated architect decision. | `options=3 measured_baseline=1 decision_recorded=1` |
+| Q19 | M06 | Tenant readiness | Read back permissions, licenses and live receipts from all required H1–H8 integrations. | `handoffs=8 required_missing=0 unapproved_grants=0` |
+| Q20 | M08 | Federated evidence | Reconcile 18 unique client cases, backend counters, a linked Sentinel incident and Defender source. | `subscriptions=2 clients=3 unique_cases=18 allows=12 denies=6 denied_forwards=0 incident_linked=1` |
+| Q21 | M09 | Rollback | Measure recovery, duplicate transactions and preservation of emergency policy after reversal. | `rollback_ok=1 rto_met=1 rpo_met=1 duplicate_commits=0 blocks_lost=0` |
+| Q22 | M02 | Nonhuman identity | Prove workload-only grant, denied user action and separate vendor entitlement comparison. | `workload_allow=1 user_access_denied=1 vendor_acl_verified=1` |
+| Q23 | M07 | Emergency priority | Exercise conflict, redeploy, rollback and independent restoration with live denial checks. | `conflict_stopped=1 deny_preserved=1 rollback_denied=1 authorized_restore=1` |
+
+A count of zero needs a working positive control and coverage of the full test window. A blocked vendor test, missing subscription or unsupported required surface cannot be marked matched. For a formally deferred feature record an exception, responsible owner, alternate control and expiry, and report partial scope. Never adjust predicates merely to turn a failing run green.
+
+### Evidence contract
+
+- Use UTC and capture both event and ingestion times. Index artifacts by environment, immutable run, case, attempt, source and policy revision. A client case ID helps navigation but is not proof of identity. Generate trusted gateway request IDs and propagate W3C traces. Keep request, conversation, span, session and transaction identifiers distinct.
+- Capture signed tenant and effective principal type, subject alias, authorized application, agent and model if evidenced, service/tool/schema, gateway/subscription, region, action, policy, result, reason, forwarding state, protocol error, backend principal, opaque record and committed transaction reference. Exclude secrets, raw bearer claims, prompts, arguments, responses and private record content. Preserve only approved identifiers in regional protected storage.
+- Join APIM decisions to HTTP spans by operation and parent span, then to the corresponding agent event using supported IDs. Record exact, contextual, ambiguous, missing and unsupported separately. A time match alone is insufficient. Device process activity is context. HTTP 200 may contain a tool error. Vendor success needs a valid result and, for writes, a committed effect.
+- Store `evidence/<run>/<lane>/Qnn.json` next to reviewed supporting files. Use an immutable campaign index for multiple subruns, attest environment and revision for each, and rerun affected cases after changes. Record the run generator, query version, filters, source, limitation, selection reason, protected source reference, exported digest and collector exit code. De-duplicate by source event ID. Keep raw regional evidence in place where required and hash an approved signed pointer instead.
+- Use an approved reviewer identity and audit trail outside Git. A protected reviewer verifies the underlying evidence before marking a milestone. The local verifier checks integrity and numerical thresholds only. Implement a signed receipt issuer and independent review enforcement before production promotion.
+
+## Administrator handoffs
+
+Use the following as the setup guide and as the checklist for work that must happen outside Azure Terraform. The lab owner may perform authorized steps with the required role. At Stryker, issue a scoped request to each named function. Prefer existing services and an owner-run query over permanent broad access. Every request must list tenant alias, application and service owners, exact environment, operations, time window, least privilege, expiry, proof needed, cost owner and undo action. Store the ticket ID, redacted readback and test result. No credentials in tickets.
+
+| ID and owner | Script or IaC path to implement | When direct automation is unavailable or unauthorized | Required readback and reversal |
+|---|---|---|---|
+| H1 · Entra app custodian and consent authority | AzureAD app, service principal, scope, role and assignment modules with Graph for supported gaps | Entra admin center → App registrations. Create a single-tenant resource API with v2 tokens, delegated `Mcp.Invoke` and distinct `Mcp.Reader` and `Mcp.Analyst` user roles. Assign exactly one per replay user. Create separate public PKCE and confidential hosted clients with exact callback URIs. Add the approved API permission. Set enterprise app assignments, consent and any OBO downstream scope through the tenant owner. Use separate app-only roles. Supply IDs through protected inputs. | Sign in with fresh test identities and verify only selected claims and assignment readback. Owner removes test grants, credentials and lab-only registrations after dependency review. [Permissions and consent](https://learn.microsoft.com/en-us/entra/identity-platform/permissions-consent-overview) |
+| H2 · Agent 365 owner and tenant consent administrator | Agent registrations and export settings via supported CLI plus inventory readback. Tenant consent is a separate action. | Check [entitlements](https://learn.microsoft.com/en-us/office365/servicedescriptions/microsoft-agent-365/microsoft-agent-365). In Microsoft 365 admin center → Agents → Settings → Gateways review Azure API Management service and AI Gateway integration. Grant only under approved tenant change. The [policy operator consent](https://learn.microsoft.com/en-us/azure/api-management/agent-365) includes API policy writes and discovery across existing and future subscriptions. | Confirm server listing and actual block, retest and restore in the isolated lab. Record supported client matrix. Never undo shared tenant consent as part of sandbox cleanup. |
+| H3 · Purview Audit and Exchange owners | Graph [create audit query](https://learn.microsoft.com/en-us/graph/api/security-auditcoreroot-post-auditlogqueries), poll job and [page records](https://learn.microsoft.com/en-us/graph/api/security-auditlogquery-list-records). Use the permission covering the workload, potentially `AuditLogsQuery.Read.All` subject to approval. | Purview → Solutions → Audit. Confirm [recording and propagation](https://learn.microsoft.com/en-us/purview/audit-log-enable-disable), test-user license and delegated Audit Reader scope. Search UTC time, test user and agent operations. Supply a projected export with parent identifiers and source query ID. Do not switch on tenant recording from the lab pipeline. | A known invocation and tool attempt appear with attributable context. If a user filter omits child rows, investigate via an approved scoped owner query. Retain only allowed projections and expire temporary access. |
+| H4 · Sentinel workspace owner and XDR administrator | AzureRM/AzAPI onboarding and rules for a designated workspace. Generalize `sentinel_mcp_rule.py` and `verify_incident.py` from the reference. | Check [workspace roles](https://learn.microsoft.com/en-us/azure/sentinel/roles). In Defender → System → Settings → Microsoft Sentinel, verify [workspace connection](https://learn.microsoft.com/en-us/microsoft-365/security/defender/microsoft-sentinel-onboard). Identify primary and secondary roles. Never replace a shared primary to prove a lab scenario. Enable only approved connectors and a test analytics rule. | Verify a fresh alert, entity, incident and source. Scope test suppression to the pilot. Remove only the run-specific test rule after export. |
+| H5 · Defender XDR and Defender for Cloud Apps owners | Graph [advanced hunting](https://learn.microsoft.com/en-us/graph/api/security-security-runhuntingquery) with approved `ThreatHunting.Read.All` or owner-run queries | In Defender for Cloud Apps, verify the Microsoft 365 connector and [Microsoft 365 activities](https://learn.microsoft.com/en-us/defender-xdr/advanced-hunting-cloudappevents-table). Scope access to applicable users, devices and workload tables. Run the filtered query in Advanced Hunting if automation lacks rights. | Require a fresh CloudAppEvents row matching the approved agent and window. Connected without data is incomplete. Revoke temporary reader access and leave existing connectors intact. |
+| H6 · Intune and Defender for Endpoint owners | Version EDR profiles and group assignments via supported Intune automation. Use a protected package store. | Confirm [local agent discovery requirements](https://learn.microsoft.com/en-us/defender-endpoint/discover-local-ai-agents). Assign approved test device groups through [Windows EDR policy](https://learn.microsoft.com/en-us/intune/device-configuration/endpoint-security/deploy-edr) or [macOS onboarding](https://learn.microsoft.com/en-us/defender-endpoint/mac-install-with-intune) with required permissions. Check Plan 2 and additional posture entitlement. | Verify check-in, sensor health, AgentsInfo, device process and network events. A missing network match stays missing. Offboard only a disposable device through its owner. |
+| H7 · Subscription security and privacy owners | Read [Defender pricing](https://learn.microsoft.com/en-us/rest/api/defenderforcloud/pricings/get) and inherited plans. Manage approved security plan settings under the subscription pipeline only. | Defender for Cloud → Environment settings → subscription → Defender plans. Review [AI services](https://learn.microsoft.com/en-us/azure/defender-for-cloud/ai-onboarding), cost, content processing and [Defender for APIs eligibility](https://learn.microsoft.com/en-us/azure/defender-for-cloud/defender-for-apis-prepare). Match supported resources before enabling. | Retrieve effective coverage, exclusion list and approved alert sample. Keep sensitive prompt inspection separate. Restore prior settings only through authorized owner change. |
+| H8 · Foundry, Power Platform, desktop and network owners | Terraform/ARM for supported model resources, scripted connections and profile generation with secret references | Verify model quota, project roles, [Foundry MCP authentication](https://learn.microsoft.com/en-us/azure/foundry/agents/how-to/mcp-authentication), Studio capacity, published environment, data policy and user-specific connection. Configure exact approved route per client, sign in separately and verify hosted reachability. Use a dedicated desktop profile. | Export sanitized connection version, actual client result and matching APIM event. Disconnect test profiles, models, bindings and lab-only endpoints. Never delete a shared connection. |
+
+**Tenant-wide coverage review** — Build the denominator from the approved subscription inventory, gateway and server registrations, managed device groups, service principals, supported agent runtimes, workspace list and applicable licenses. Track discovered, enrolled, observed recently, independently correlated, blocked, intentionally excluded and unknown with last successful heartbeat. A single healthy device, role, consent or lab cannot prove coverage across a company. Alert when inventory and evidence diverge.
+
+## Runbook
+
+Commands below are implemented except those expressly marked as future work. Run from this repository root with Python 3.11+ and a private working directory. No cloud setup is needed for the local demo. Use isolated credentials, never production variables, for a disposable replay.
+
+### A. Start now without cloud access
+
+```sh
+python3 scripts/demo.py
+python3 scripts/verify.py
+python3 -m unittest discover -s tests -v
+```
+
+The demo starts four temporary loopback listeners and makes real HTTP requests with simulated identities and JSON-RPC tool messages. It writes a private run summary and JSONL events and closes all listeners. Its three client labels are synthetic. It does not implement the entire MCP lifecycle, Entra or M365. The first verifier command checks plan structure, not cloud readiness.
+
+### B. Disposable Azure baseline
+
+Use the [pinned reference](https://github.com/stratiosai/Observable-MCP/tree/ba8c0172d8bb09b356f6251c92a081efb3034117). The helper exports only tracked Terraform, lock and policy files at that commit using the supplied local Git checkout, with no changes to the checkout. It creates a **billable Developer classic** gateway, isolated resource group, LA workspace and App Insights, then a native lab MCP route to the public Hugging Face fixture. This separate route test does not support native Agent 365 APIM v2 governance. It neither changes the existing enterprise platform nor automatically registers apps. Choose an isolated subscription where this external fixture and network profile are permitted.
+
+1. Install Terraform matching the reference locks (tested 1.15.7), Git, Python and Azure CLI. Clone the pinned reference if needed. Use H1 for a dedicated delegated public client and test users. If missing, run validate only. Create a private local config once. Never overwrite an existing binding.
+
+```sh
+mkdir -p .local
+cp -n examples/lab.json .local/lab.json
+RUN="eg-$(python3 -c 'import secrets; print(secrets.token_hex(6))')"
+```
+
+2. Set `observable` in `.local/lab.json` to the absolute path of the Observable-MCP Git checkout containing the pinned commit. Keep this unique run alias in a private ledger. Validation downloads providers if needed. Stop after validation for a local-only review.
+
+```sh
+python3 scripts/lab.py validate --run "$RUN"
+```
+
+3. For a live plan, populate the remaining fields with authorized lab IDs, publisher email, location and explicit UTC expiry within 24 hours. Export `LAB_TENANT` and `LAB_SUBSCRIPTION` independently from approved inventory. Use a clean Azure CLI session without provider credential overrides. Confirm cost and schedule cleanup. The tag cannot delete resources. Keep config, work directory and state until verified cleanup.
+
+```sh
+az account set --subscription "$LAB_SUBSCRIPTION"
+python3 scripts/lab.py plan --run "$RUN"
+```
+
+Review the saved foundation plan before apply. Check that the plan creates only new resources in the disposable subscription. Verify resource name uniqueness, quota, expiry, provider registration and network restrictions. Apply in this order, reviewing the route plan separately.
+
+```sh
+python3 scripts/lab.py apply --run "$RUN"
+python3 scripts/lab.py plan --run "$RUN" --phase route-a
+```
+
+After reviewing the route diff, confirm that the policy requires the expected audience and role, strips the bearer before the public fixture and logs no request bodies. Check that no unapproved route or role is present.
+
+```sh
+python3 scripts/lab.py apply --run "$RUN" --phase route-a
+python3 scripts/lab.py inventory --run "$RUN"
+```
+
+**Login and requests.** Supply a short-lived access token for the configured API and public client through the private test broker as `LAB_MCP_TOKEN`. Do not paste a bearer into the command line. Use interactive delegated login or a protected child environment. Check the Reader grant and clear the token after use. Refresh separately as Analyst. The harness sends initialize, initialized, lookup and search to the exact disposable host. Its configured route label may say Codex. Count this run as a protocol harness only.
+
+```sh
+python3 scripts/probe.py --run "$RUN" --as-role reader
+unset LAB_MCP_TOKEN
+```
+
+After supplying the **Analyst's own** token, repeat with `--as-role analyst` and clear it. Inspect trusted role evidence. The flag only states the expected outcome. Unexpected errors, expired credentials, streaming-only responses and vendor changes remain inconclusive until investigated. Never retry a write blindly.
+
+### C. Collect evidence in one protected place
+
+Copy `examples/collection.json` to `.local/collection.json` once. Use the same run and account boundary. Supply an explicit UTC window of at most two hours, LA workspace customer GUIDs for each approved subscription, security workspace GUID, exact denial request IDs from the probe, scoped agent ID, one pilot user's UPN, device ID and approved host. Use separate attempts for each user, agent or later incident window. Only request sources you are approved to query.
+
+```sh
+cp -n examples/collection.json .local/collection.json
+python3 scripts/collect.py --sources azure
+python3 scripts/collect.py --sources sentinel agent device purview
+```
+
+- The first command queries scoped decision traces, HTTP spans and dedicated APIM gateway logs. The second queries Sentinel alerts and incidents, Defender CloudAppEvents and device events, and creates a scoped Purview search for Agent 365 workload operations. It uses the active Azure CLI profile for Azure and Graph. A tenant role by itself does not guarantee the CLI client has the necessary Graph permissions. If unavailable use the approved owner export in H3–H6. Do not broaden permissions simply to satisfy the harness.
+- Each attempt writes only projected candidate metadata under `evidence/<run>/collection-<id>/` with `index.json`. Use restrictive filesystem permissions. This is a private lab location. Corporate raw exports must stay in approved storage. The integration target is one central index of signed summaries and permitted pointers into regional stores, with links to source evidence. Never sync the whole evidence tree to Git.
+- Expect a separate result per source. Exit 2 means missing matches or collection errors. Inspect scope, permissions, provider, time range and ingestion delay. Rerun the specific source under a new attempt, preserving earlier attempts. The initial Purview poll waits up to about five minutes and retains its job ID. A [truncated job](https://learn.microsoft.com/en-us/graph/api/resources/security-auditlogquery) is incomplete even on success. Owner follow-up may be needed. No automatic claim based on a row count.
+- The collector covers the projected pilot schemas only. Identity grants, current Agent 365 registry controls, endpoint inventory, application record evidence, managed profile health and deployment state still require their own readbacks or reviewed owner exports. A direct protocol probe normally creates no hosted-agent audit event. Run an actual hosted agent before expecting one.
+
+**Match the lab requests.** Take the directory names printed by the probe and the Azure collection, for example `probe-<32 hex>` and `collection-<32 hex>`. Set `PROBE` and `COLLECTION` to those names. Use the workspace alias from the collection configuration. Repeat with the second user's probe.
+
+```sh
+python3 scripts/reconcile.py --run "$RUN" --probe "$PROBE" --collection "$COLLECTION" --workspace gateway
+```
+
+The lab matcher requires a unique APIM resource log, client case, role, policy decision, request and HTTP span for each call. Grants also need a transport event. Reader search needs the precise policy denial with no recorded backend response. Missing, duplicate or conflicting records fail. The matched file is private and supports the transport baseline only. Neither a successful HTTP response nor an absent backend status proves an external business effect. Require backend counters for the protected proof.
+
+**Build the run index** after each collection wave, including partial attempts.
+
+```sh
+python3 scripts/index_run.py --run "$RUN"
+```
+
+This creates a new private `index-*.json` listing source attempts, windows, missing sources, unresolved attempts, matched pairs and SHA-256 file digests without copying payloads. Exit 2 is expected for an Azure-only run, missing pair or an incomplete attempt. Earlier failed attempts stay visible. The index reports candidate availability and does not certify identity, service coverage or an end-to-end agent join. For corporate use, replace local storage with approved regional stores and a constrained central index under M05 and M08.
+
+### D. Verify a question or the campaign
+
+```sh
+python3 scripts/verify.py --scope lab --run "$RUN" --q Q02 --template
+python3 scripts/verify.py --scope lab --run "$RUN" --q Q02
+python3 scripts/verify.py --scope lab --run "$RUN"
+```
+
+The template prints one JSON object with blank measurements. Store the reviewed receipt as `evidence/<run>/lab/Q02.json`. Populate `utc` (ISO UTC), `revision`, `reviewer`, `observed` integers and `artifacts` as a map of relative filenames to SHA-256 digests, e.g. compute a file digest using `shasum -a 256 result.json`. Set `status` to `measured` only after observation. Use `blocked`, `unsupported`, `inconclusive` or `failed` otherwise. Exit 2 is expected for incomplete campaigns. Use `--scope corporate` only in the approved internal copy with its own evidence. Never copy lab receipts into that lane.
+
+## Cleanup
+
+For every run, including failures, export permitted evidence and anchor hashes in durable storage before destroying logs. Inspect the group and Terraform state for unexpected/shared resources. Pause deletion if ownership is unclear. Destroy in reverse dependency order using the same config, checkout and original run. Review each destroy plan before applying it.
+
+```sh
+python3 scripts/lab.py destroy-plan --phase route-a --run "$RUN"
+# Review route deletions and stop if the plan includes unrelated resources.
+python3 scripts/lab.py destroy --phase route-a --run "$RUN"
+python3 scripts/lab.py destroy-plan --run "$RUN"
+# Review all group contents and foundation deletions before proceeding.
+python3 scripts/lab.py destroy --run "$RUN"
+python3 scripts/lab.py inventory --run "$RUN"
+```
+
+- If foundation alone exists, skip the absent route. If a create partially succeeded, do not start a second run over it. Inspect state and actual inventory, identify orphaned resources and recover through a scoped reviewed plan. A missing or corrupt state is a blocker to automatic deletion. A completed command alone is insufficient.
+- Require empty managed state, verified group absence, expired temporary grant removal, identity/connection cleanup, client sign-out, no pending jobs, and an owner for residual costs, soft-deleted resources and retained data. Check delayed billing later. Do not purge shared services or tenant security configuration.
+- The baseline helper covers only the two temporary Terraform roots. Handoff owners reverse separately created artifacts. Keep the redacted closeout, private state according to policy and the evidence index. Record failed cleanup immediately with an accountable escalation.
+
+## Definition of done
+
+- [ ] M11.05 A new operator reproduces the first cloud proof from a clean checkout and an unrelated team self-publishes with no shared admin grant. A second gateway meets the same controls and the 18 primary decisions reconcile exactly.
+- [ ] M11.06 All 23 receipts match in the release lane, each underlying artifact is reviewed, all required clients and providers are represented, and no unapproved data transfer, unresolved denial, privilege escalation or missing mandatory audit event remains.
+- [ ] M11.07 Recovery, cost, alert delivery, approval integrity, redeployment under block, five-minute pilot revocation target and cleanup pass. Identity, network, SOC, product and data owners accept the runbook and support duties.
+- [ ] M11.08 Publish a dated one-page status internally with what changed, measured outcomes, reproduction commands, current limitations, lanes, evidence references, access requests and next decision. If delivery is partial say exactly which claims are still open. Corporate rollout is complete only with corporate evidence.
