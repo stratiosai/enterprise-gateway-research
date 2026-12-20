@@ -1,7 +1,18 @@
+from datetime import datetime, timedelta, timezone
+import importlib.util
+import json
+from pathlib import Path
+import sys
 from unittest import TestCase
 from unittest.mock import patch
 
-from verify_network_lab import binding, private, public, reconcile
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+spec = importlib.util.spec_from_file_location("network_guest_probe", ROOT / "infra/lab/network/private_probe.py")
+guest = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(guest)
+
+from verify_network_lab import binding, private, public, reconcile, serial_receipt
 
 RUN = "eg-123456789abc"
 SUB = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
@@ -20,6 +31,7 @@ class NetworkLabTest(TestCase):
             "storage_endpoint_id": GROUP + f"microsoft.network/privateendpoints/{RUN}-storage-private",
             "storage_host": "eg123456789abcnet.blob.core.windows.net",
             "integration_id": GROUP + f"microsoft.network/virtualnetworks/{RUN}-network/subnets/apim-integration",
+            "client_subnet_id": GROUP + f"microsoft.network/virtualnetworks/{RUN}-network/subnets/private-test-clients",
             "probe_path": "/network-proof/probe", "gateway_private_ip": "10.84.25.36", "storage_private_ip": "10.84.25.37",
         }
         self.target = binding(self.manifest, self.outputs)
@@ -61,3 +73,31 @@ class NetworkLabTest(TestCase):
         entries["private"]["bindings_sha256"] = "b" * 64
         with self.assertRaisesRegex(ValueError, "same leased snapshot"):
             reconcile(self.manifest, binding_hash, self.target, entries)
+
+    def test_vm_receipt_requires_same_nonce_and_fresh_run(self):
+        now = datetime.now(timezone.utc)
+        manifest = self.manifest | {"expires_at": (now + timedelta(minutes=10)).isoformat()}
+        started = (now - timedelta(minutes=1)).isoformat()
+        expected = {"nonce": "7" * 32}
+        data = {"run": RUN, "nonce": expected["nonce"], "utc": now.isoformat(),
+                "observed": {"status": 200, "empty_synthetic_container": True, "gateway_request": REQUEST,
+                             "gateway_dns": self.target["gateway_private_ip"],
+                             "storage_dns": self.target["storage_private_ip"]}}
+        log = "boot message\nNETWORK_PROOF_V1 " + json.dumps(data) + "\n"
+        self.assertEqual(serial_receipt(log, manifest, self.target, expected, started), data["observed"])
+        with self.assertRaisesRegex(ValueError, "repeated VM probe"):
+            serial_receipt(log + log, manifest, self.target, expected, started)
+        with self.assertRaisesRegex(ValueError, "nonce and lease"):
+            serial_receipt(log, manifest, self.target, {"nonce": "8" * 32}, started)
+        self.assertIsNone(serial_receipt("boot only", manifest, self.target, expected, started))
+
+    def test_guest_checks_private_dns_and_checks_storage_response(self):
+        payload = b'<EnumerationResults ContainerName="synthetic"><Blobs /></EnumerationResults>'
+        with patch.object(guest, "lookup", side_effect=[{"10.84.25.36"}, {"10.84.25.37"}]), \
+                patch.object(guest, "request", return_value=(200, REQUEST, payload)) as send:
+            self.assertEqual(guest.measure(self.target)["gateway_request"], REQUEST)
+            send.assert_called_once_with(self.target["gateway_host"], "10.84.25.36", "/network-proof/probe")
+        with patch.object(guest, "lookup", return_value={"10.84.25.37"}), patch.object(guest, "request") as send:
+            with self.assertRaisesRegex(ValueError, "DNS did not match"):
+                guest.measure(self.target)
+            send.assert_not_called()

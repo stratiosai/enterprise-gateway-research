@@ -4,22 +4,37 @@ This disposable profile tests two separate paths. Inbound HTTPS resolves the gat
 
 ## Delivery sequence
 
-Start after the protected-record prerequisite and the profile's reviewed cost and scope gates. Create one disposable resource group in the approved region. Set the approved lab tenant and subscription boundaries, verify the live $25 and $50 actual-spend alerts, and bind an `apim-standard-v2-network` estimate. East US, one Standard v2 unit, and a dedicated /27 integration subnet are the initial lab choices. Review the /24 VNet CIDR against the approved client network before connectivity is arranged. The template leaves client compute and any peering outside its footprint. Include their costs if a separate private test host or peering is required. [Budget and lease rules](../../../plans.md#disposable-lab-profiles-and-cost-guardrails)
+Start after the protected-record prerequisite and the profile's reviewed cost and scope gates. Create one disposable resource group in the approved region. Set the approved lab tenant and subscription boundaries, verify the live $25 and $50 actual-spend alerts, and bind an `apim-standard-v2-network` estimate. East US, one Standard v2 unit, and a dedicated /27 integration subnet are the initial lab choices. Review the /24 VNet CIDR against the approved client network before connectivity is arranged. The foundation stages leave client compute and peering outside their footprint. Add the optional private runner only if the lab has no approved inside host, and reserve its compute and disk costs before apply. [Budget and lease rules](../../../plans.md#disposable-lab-profiles-and-cost-guardrails)
 
 ```sh
 python3 scripts/protected_stage.py bind-cost --run "$RUN" \
   --profile apim-standard-v2-network --estimate "$ESTIMATE_JSON" --ceiling-usd "$CEILING"
 ```
 
-The estimate includes the current Azure retail gateway meter and dated line items for the two Private Link endpoints, both DNS zones, Storage, queries and data transfer, and any approved runner or peering. Use documented zero-cost exclusions only for infrastructure absent from your run. No WAF, VM, API Center instance or Azure Front Door is created by this root.
+The estimate includes the current Azure retail gateway meter and dated line items for the two Private Link endpoints, both DNS zones, Storage, queries and data transfer, and any approved runner or peering. Use documented zero-cost exclusions only for infrastructure absent from your run. The foundation creates no VM, WAF, API Center instance or Azure Front Door. The optional `network-client` stage adds the VM only after the private probe is ready.
 
 | Stage | What it changes |
 | --- | --- |
 | `network-foundation` | One Standard v2 unit and service-scope deny policy, dedicated APIM and client subnets, DNS links, private endpoints, empty Storage container and container-only reader grant. Supply private input JSON with `address_space`, a nonoverlapping /24 from 10.0.0.0/8. No probe route exists at this stage. |
 | `network-close-public` | Confirm Azure approved both private endpoints, then patch only the run-owned gateway's public networking property. |
 | `network-publish-probe` | Read back the disabled gateway public path before adding the single `GET /network-proof/probe` operation. No caller input reaches the origin. |
+| `network-client` | Optional one-shot private VM, NIC and probe-only security group. It verifies gateway and Storage DNS, performs the HTTPS read and reports through managed Azure Boot Diagnostics. |
 
 Run `python3 scripts/protected_stage.py plan --run "$RUN" --stage "$STAGE"` for each stage and add `--inputs "$INPUT_JSON"` for the foundation. Review the scoped infrastructure changes and apply only the resulting digest using `python3 scripts/protected_stage.py apply --run "$RUN" --stage "$STAGE" --plan-sha256 "$REVIEWED_DIGEST"`. Public access is closed in a subsequent stage because Azure requires a private endpoint before disabling the public gateway. Use HTTPS with the default gateway name and Private Link DNS. Follow the enterprise DNS forwarding approval for hybrid clients. [APIM private endpoint sequencing and DNS](https://learn.microsoft.com/azure/api-management/private-endpoint)
+
+## Optional inside host
+
+Use the approved existing private host when available. This disposable runner uses one `Standard_B2ats_v2` VM with a managed Standard HDD OS disk, one private NIC, password login and extensions disabled, no managed identity and no public IP. Its NIC security rules deny inbound traffic and allow outbound DNS and HTTPS to the run's private gateway. The guest needs no package installation. It emits an expiry-bound, nonce-tagged result to managed Boot Diagnostics. The collector verifies the VM, NIC and security rules before reading that result. [Azure managed Boot Diagnostics](https://learn.microsoft.com/azure/virtual-machines/boot-diagnostics)
+
+The Post Proof Development SKU readback listed `Standard_B2ats_v2` without restrictions in East US and marked B1s restricted. The December 19, 2026 East US Linux retail compute quote for B2ats v2 was $0.0094/hour before disk. [Azure Retail Prices API](https://learn.microsoft.com/en-us/rest/api/cost-management/retail-prices/azure-retail-prices) Recheck the SKU and exact Ubuntu 24.04 x64 image version in the approved subscription and region. Include compute for the full lease and the managed disk in the `runner` cost component. The stage refuses a $0 runner reservation. [Azure CLI image discovery](https://learn.microsoft.com/azure/virtual-machines/linux/cli-ps-findimage)
+
+After the `network-publish-probe` stage, provide a protected input JSON file with `nonce` (32 random lowercase hexadecimal characters), `image_version` (an exact Marketplace version) and `ssh_public_key` (an RSA public key without its comment). The VM API requires a public key. For a throwaway runner, use a fresh key and discard the private half. Plan and apply the reviewed `network-client` stage like the other roots, supplying `--inputs` on plan. The runner is read-only and performs only the fixed synthetic probe.
+
+```sh
+python3 scripts/verify_network_lab.py private-vm --run "$RUN" --outputs "$OUTPUT_JSON" --out "$RECEIPTS/private.json"
+```
+
+Use this receipt in place of the existing inside-host receipt. Retain the independent outside-host probe. Confirm the VM, managed disk and entire resource group are removed at the end of the run.
 
 ## Verification and teardown
 

@@ -1,5 +1,6 @@
 """Verify the Standard v2 private-network lab from Azure and two client vantage points."""
 import argparse
+from datetime import timedelta
 from hashlib import sha256
 from ipaddress import IPv4Address, IPv4Network
 import json
@@ -8,11 +9,12 @@ from pathlib import Path
 import re
 import socket
 import subprocess
+import time
 import xml.etree.ElementTree as ET
 
 from federation import guid, require, timestamp
 from protected_stage import federation_boundary
-from scenario import RUNS, read, rg_scope, run_tags, utc, verify_account, write_once
+from scenario import RUNS, command, read, rg_scope, run_tags, utc, verify_account, write_once
 from tenant_preflight import ARM, ReadFailure, call
 
 SCOPED_PROBE = "/network-proof/probe"
@@ -32,6 +34,7 @@ def binding(manifest, outputs):
         "storage_endpoint_id": prefix + f"microsoft.network/privateendpoints/{name}-storage-private",
         "storage_host": f"{storage_name}.blob.core.windows.net",
         "integration_id": prefix + f"microsoft.network/virtualnetworks/{name}-network/subnets/apim-integration",
+        "client_subnet_id": prefix + f"microsoft.network/virtualnetworks/{name}-network/subnets/private-test-clients",
         "probe_path": SCOPED_PROBE,
     }
     require(outputs["private_only"] is True and all(outputs[key].lower() == value for key, value in expected.items()),
@@ -116,6 +119,88 @@ def private(target):
             "empty_synthetic_container": True, "gateway_request": guid(headers["x-network-proof-request"].strip())}
 
 
+def serial_receipt(log, manifest, target, expected, started):
+    rows = [line.removeprefix("NETWORK_PROOF_V1 ") for line in log.splitlines()
+            if line.startswith("NETWORK_PROOF_V1 ")]
+    if not rows:
+        return None
+    require(len(rows) == 1 and len(rows[0]) <= 2048, "invalid or repeated VM probe receipts")
+    receipt = json.loads(rows[0])
+    logged = timestamp(receipt["utc"])
+    require(receipt["run"] == manifest["run"] and receipt["nonce"] == expected["nonce"]
+            and timestamp(started) <= logged <= min(timestamp(manifest["expires_at"]), utc() + timedelta(seconds=30)),
+            "VM receipt does not match the current run, nonce and lease")
+    require("observed" in receipt, "private VM reported a failed probe")
+    observed = receipt["observed"]
+    require(observed["status"] == 200 and observed["empty_synthetic_container"] is True
+            and observed["gateway_dns"] == target["gateway_private_ip"]
+            and observed["storage_dns"] == target["storage_private_ip"], "VM probe did not prove the isolated route")
+    guid(observed["gateway_request"])
+    return observed
+
+
+def private_vm(manifest, target, directory, attempts):
+    name = manifest["run"] + "-network-client"
+    group = rg_scope(manifest).lower()
+    subscription = manifest["subscription_id"]
+    expected = read(directory / "network-client.inputs.json")["runner"]
+    started = read(directory / "network-client.started.json")["utc"]
+    applied = read(directory / "network-client.applied.json")
+    require(applied["stage"] == "network-client", "missing reviewed VM stage")
+    verify_account(manifest, call("account", "show", "--subscription", subscription))
+
+    def inspect(identifier, version):
+        row = call("rest", "--method", "get", "--url", f"{ARM}{identifier}?api-version={version}",
+                   "--subscription", subscription)
+        require(row["id"].lower() == identifier and row["tags"] == run_tags(manifest)
+                and row["location"].replace(" ", "").lower() == manifest["region"],
+                "private VM or NIC readback crossed its run boundary")
+        return row
+
+    vm_id = group + f"/providers/microsoft.compute/virtualmachines/{name}"
+    nic_id = group + f"/providers/microsoft.network/networkinterfaces/{name}"
+    nsg_id = group + f"/providers/microsoft.network/networksecuritygroups/{name}"
+    vm = inspect(vm_id, "2024-07-01")
+    props = vm["properties"]
+    boot = props["diagnosticsProfile"]["bootDiagnostics"]
+    image = props["storageProfile"]["imageReference"]
+    require(props["hardwareProfile"]["vmSize"] == "Standard_B2ats_v2" and props["provisioningState"] == "Succeeded"
+            and [row["id"].lower() for row in props["networkProfile"]["networkInterfaces"]] == [nic_id]
+            and not vm.get("identity") and boot["enabled"] is True and not boot.get("storageUri")
+            and image["publisher"].lower() == "canonical" and image["offer"] == "ubuntu-24_04-lts"
+            and image["sku"] == "server" and image["version"] == expected["image_version"],
+            "unexpected VM size, image, identity, NIC or diagnostics")
+    nic = inspect(nic_id, "2024-05-01")["properties"]
+    configurations = nic["ipConfigurations"]
+    require(len(configurations) == 1 and nic["networkSecurityGroup"]["id"].lower() == nsg_id
+            and configurations[0]["properties"]["subnet"]["id"].lower() == target["client_subnet_id"]
+            and not configurations[0]["properties"].get("publicIPAddress"),
+            "private client does not have the isolated NIC and NSG")
+    rules = inspect(nsg_id, "2024-05-01")["properties"]["securityRules"]
+    fields = ("direction", "access", "protocol", "destinationPortRange", "destinationAddressPrefix", "priority")
+    actual = {rule["name"]: tuple(rule["properties"][key] for key in fields) for rule in rules}
+    require(len(rules) == 4 and actual == {
+        "deny-inbound": ("Inbound", "Deny", "*", "*", "*", 100),
+        "allow-private-gateway": ("Outbound", "Allow", "Tcp", "443", target["gateway_private_ip"], 100),
+        "allow-platform-dns": ("Outbound", "Allow", "*", "53", "AzurePlatformDNS", 110),
+        "deny-other-outbound": ("Outbound", "Deny", "*", "*", "*", 400),
+    }, "private client NSG differs from the isolated probe policy")
+    for attempt in range(attempts):
+        try:
+            log = command("az", "vm", "boot-diagnostics", "get-boot-log", "--name", name, "--resource-group",
+                          "rg-" + manifest["run"], "--subscription", subscription, "--only-show-errors",
+                          "--output", "tsv", timeout=25)
+        except ValueError:
+            log = ""
+        result = serial_receipt(log, manifest, target, expected, started)
+        if result is not None:
+            return result | {"guest_vm_id": vm_id, "transport": "azure_boot_diagnostics"}
+        if attempt + 1 < attempts:
+            require(utc() < timestamp(manifest["expires_at"]), "VM proof lease expired before log arrived")
+            time.sleep(15)
+    raise ValueError("no private VM receipt appeared in Azure Boot Diagnostics")
+
+
 def public(target):
     outside = resolve(target["gateway_host"])
     require(outside and all(IPv4Address(ip).is_global for ip in outside),
@@ -152,11 +237,12 @@ def reconcile(manifest, output_hash, target, receipts):
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("plane", choices=["control", "private", "public", "verify"])
+    parser.add_argument("plane", choices=["control", "private", "private-vm", "public", "verify"])
     parser.add_argument("--run", required=True)
     parser.add_argument("--outputs", required=True, type=Path)
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--receipts", type=Path, help="directory containing control.json, private.json and public.json")
+    parser.add_argument("--attempts", type=int, choices=range(1, 21), default=12, metavar="1..20")
     args = parser.parse_args()
     try:
         require(re.fullmatch(r"eg-[0-9a-f]{12}", args.run), "invalid disposable lab run ID")
@@ -175,8 +261,9 @@ def main():
             require(not (directory / "cleanup.json").exists() and utc() < timestamp(manifest["expires_at"]),
                     "network run has expired or was cleaned up")
             result = {"control": lambda: control(manifest, target), "private": lambda: private(target),
+                      "private-vm": lambda: private_vm(manifest, target, directory, args.attempts),
                       "public": lambda: public(target)}[args.plane]()
-        write_once(args.out, {"run": args.run, "utc": utc().isoformat(), "plane": args.plane,
+        write_once(args.out, {"run": args.run, "utc": utc().isoformat(), "plane": "private" if args.plane == "private-vm" else args.plane,
                               "bindings_sha256": output_hash, "observed": result})
     except ReadFailure as error:
         parser.exit(2, f"Azure network inspection stopped: {error.state}\n")

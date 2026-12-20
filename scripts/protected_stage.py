@@ -134,6 +134,10 @@ NETWORK_STAGES = {
         "azurerm_api_management_api.probe[0]", "azurerm_api_management_api_policy.probe[0]",
         "azurerm_api_management_api_operation.probe[0]",
     }),
+    "network-client": ("network-publish-probe", {"nonce", "image_version", "ssh_public_key"}, {
+        "azurerm_network_interface.runner[0]", "azurerm_linux_virtual_machine.runner[0]",
+        "azurerm_network_security_group.runner[0]", "azurerm_network_interface_security_group_association.runner[0]",
+    }),
 }
 for name, (prior, fields, addresses) in NETWORK_STAGES.items():
     STAGES[name] = "infra/lab/network"
@@ -303,6 +307,22 @@ def review(plan, stage, manifest, parameters):
                 or attrs["body"] != {"properties": {"publicNetworkAccess": "Disabled"}}
             ):
                 raise ValueError("the only authorized gateway patch disables public access on the run gateway")
+        if stage == "network-client":
+            if item["type"] == "azurerm_linux_virtual_machine" and (
+                attrs["size"] != "Standard_B2ats_v2" or attrs["disable_password_authentication"] is not True
+                or attrs["allow_extension_operations"] is not False
+                or attrs["source_image_reference"][0]["version"] != parameters["runner"]["image_version"]
+                or attrs["os_disk"][0]["storage_account_type"] != "Standard_LRS" or attrs["identity"]
+            ):
+                raise ValueError("the network runner must be one pinned B2ats v2 VM without an identity")
+            if item["type"] == "azurerm_network_interface":
+                expected_subnet = scope + (
+                    f"/providers/microsoft.network/virtualnetworks/{manifest['run']}-network/subnets/private-test-clients"
+                )
+                configurations = attrs["ip_configuration"]
+                if (len(configurations) != 1 or configurations[0]["subnet_id"].lower() != expected_subnet
+                        or configurations[0]["public_ip_address_id"]):
+                    raise ValueError("the network runner must have one private NIC in the approved client subnet")
         if stage == "catalog-free" and (
             attrs["type"] != "Microsoft.ApiCenter/services@2024-03-01"
             or attrs["name"] != manifest["run"] + "-inventory"
@@ -383,9 +403,14 @@ def stage_inputs(directory, manifest, stage, supplied):
         address = supplied["address_space"] if stage == "network-foundation" else read(
             directory / "network-foundation.inputs.json"
         )["address_space"]
+        if stage == "network-client" and not lab_cost.number(
+            read(directory / "cost-estimate.json")["components"]["runner"]["usd"]
+        ):
+            raise ValueError("reserve paid VM and disk time in the runner component before adding compute")
         return common | {"region": manifest["region"], "publisher_email": manifest["contact_email"],
                          "address_space": address, "private_only": stage != "network-foundation",
-                         "publish_probe": stage == "network-publish-probe"}
+                         "publish_probe": stage in {"network-publish-probe", "network-client"},
+                         "runner": supplied if stage == "network-client" else None}
     if stage == FOUNDATION_STAGE:
         return common | {"publisher_email": manifest["contact_email"], "catalog_app_id": None,
                          "catalog_principal_id": None, "catalog_gateway_role_id": None,

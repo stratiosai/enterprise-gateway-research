@@ -35,7 +35,8 @@ run "initial_foundation_has_no_probe" {
       azapi_resource.storage.body.properties.allowSharedKeyAccess == false &&
       azurerm_role_assignment.private_origin.role_definition_name == "Storage Blob Data Reader" &&
       length(azapi_update_resource.disable_public_gateway) == 0 &&
-      length(azurerm_api_management_api_operation.probe) == 0
+      length(azurerm_api_management_api_operation.probe) == 0 &&
+      length(azurerm_linux_virtual_machine.runner) == 0
     )
     error_message = "Use one Standard v2 unit and private storage. Start with the deny policy and no probe."
   }
@@ -93,5 +94,30 @@ run "publish_only_after_readback" {
       azurerm_api_management_api_operation.probe[0].url_template == "/probe"
     )
     error_message = "Publish only the bounded probe operation after checking gateway isolation."
+  }
+}
+
+run "private_runner_is_one_small_vm_with_no_public_nic" {
+  command = plan
+  variables {
+    private_only  = true
+    publish_probe = true
+    runner = {
+      nonce          = "77777777777777777777777777777777"
+      image_version  = "24.04.202612180"
+      ssh_public_key = "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQCqAOJBUQY+Wf2jS9MCH4xWIVIiHSke4kGtd8YxBXbKfAX9C8nT7mrFgNtZWW1FSZeKGoEuSvtSx1AKHpXkVdyYrJDt96Tc3JKq98N5FyinJJYoTesNBhziEL6CX5MUx4ibx/ki4K3cJVTkCwYCNnw1J3SwVU+zhm/0+kycEsbgR7wuaSypWjJscLBXo1HF+paTjHuHpeX13bqWeozS/r87eZFyMF1+SdnzibpXhwrcNSVVgZ6nu+/nSCQsM/CLSMErBNnbxyqQBSzmb3NiZDLbJeCOb6LtjDp1kGhEKqdx+Ndm5mxnwzrTHBKGiDt/6NCNBEOTY068XenchUozbakx"
+    }
+  }
+
+  assert {
+    condition = (
+      length(azurerm_linux_virtual_machine.runner) == 1 &&
+      one(azurerm_linux_virtual_machine.runner).size == "Standard_B2ats_v2" &&
+      one(azurerm_linux_virtual_machine.runner).disable_password_authentication &&
+      length(one(azurerm_linux_virtual_machine.runner).identity) == 0 &&
+      one(one(azurerm_network_interface.runner).ip_configuration).public_ip_address_id == null &&
+      length(azurerm_network_security_group.runner) == 1
+    )
+    error_message = "The starter client must be a single private VM with no VM identity, public IP or password."
   }
 }

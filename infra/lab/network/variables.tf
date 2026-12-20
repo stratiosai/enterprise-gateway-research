@@ -29,3 +29,20 @@ variable "publish_probe" {
   type    = bool
   default = false
 }
+
+variable "runner" {
+  type = object({
+    nonce          = string
+    image_version  = string
+    ssh_public_key = string
+  })
+  default = null
+  validation {
+    condition = var.runner == null ? true : (
+      can(regex("^[a-f0-9]{32}$", var.runner.nonce)) &&
+      can(regex("^24\\.04\\.[0-9]+$", var.runner.image_version)) &&
+      can(regex("^ssh-rsa [A-Za-z0-9+/=]+$", var.runner.ssh_public_key))
+    )
+    error_message = "Supply a fresh 128-bit hex nonce, exact Ubuntu image version and RSA public key without comments."
+  }
+}
