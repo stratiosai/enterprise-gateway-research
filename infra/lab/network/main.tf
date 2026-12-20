@@ -68,7 +68,7 @@ resource "azurerm_subnet" "integration" {
     name = "apim-standard-v2-outbound"
     service_delegation {
       name    = "Microsoft.Web/serverFarms"
-      actions = ["Microsoft.Network/virtualNetworks/subnets/join/action"]
+      actions = ["Microsoft.Network/virtualNetworks/subnets/action"]
     }
   }
 }

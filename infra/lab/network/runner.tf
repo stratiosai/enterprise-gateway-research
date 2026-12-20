@@ -41,18 +41,8 @@ resource "azurerm_network_security_group" "runner" {
     destination_address_prefix = local.runner_target.gateway_private_ip
   }
 
-  security_rule {
-    name                       = "allow-platform-dns"
-    priority                   = 110
-    direction                  = "Outbound"
-    access                     = "Allow"
-    protocol                   = "*"
-    source_port_range          = "*"
-    destination_port_range     = "53"
-    source_address_prefix      = "*"
-    destination_address_prefix = "AzurePlatformDNS"
-  }
-
+  # Azure-provided DNS is exempt from NSGs unless AzurePlatformDNS is
+  # explicitly denied. The platform tag does not accept an Allow rule.
   security_rule {
     name                       = "deny-other-outbound"
     priority                   = 400

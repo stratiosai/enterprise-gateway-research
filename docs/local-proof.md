@@ -100,6 +100,15 @@ The foundation attempt stopped when the AzAPI create for the default APIM policy
 
 The first cleanup stopped on a transient Azure inventory listing after the network state emptied. A scoped retry confirmed the original resource group and Terraform state were empty at 04:01:24 UTC on December 20. The budget-only retry `eg-a818d895114e` reached empty state at 03:59:07 UTC and never applied a network workload. The exact run-owned soft-deleted gateway was purged and a subsequent ARM lookup returned `ServiceNotFound`. Independent subscription inventory returned no lab groups or matching resource tags in either approved subscription. Actual billed usage was not measured.
 
+## Standard v2 foundation read-back and subnet normalization
+
+On December 20, run `eg-1250133f84d8` confirmed the corrected AzureRM service-policy upsert in Post Proof Development, East US. The separate ARM read verified the default 403 denial, `External` outbound integration and both approved private endpoint connections. The public gateway was still open and no probe API had been published.
+
+Azure normalized the subnet delegation action for `Microsoft.Web/serverFarms` to `Microsoft.Network/virtualNetworks/subnets/action`. The plan guard caught a drift update at the next stage and prevented the saved plan from being applied. The root now declares the action returned by Azure. Cleanup retains the budget while the ARM inventory settles and accepts only the exact resource IDs in the reviewed destroy plan as pending removal.
+
+Run `eg-e8250953ad0f` passed the unchanged foundation read-back and applied the plan changing only `publicNetworkAccess`. An independent Azure read confirmed `Disabled` before the read-only probe was published. The outside caller resolved the public gateway and received a 403 explicitly identifying disabled public network access. The inside-runner apply failed before VM creation because Azure rejected an Allow rule targeting the `AzurePlatformDNS` service tag. The runner now relies on Azure's platform DNS behavior and retains the private-HTTPS-only allow and deny rules. [Azure platform DNS and NSG behavior](https://learn.microsoft.com/en-us/azure/virtual-network/what-is-ip-address-168-63-129-16)
+
+
 ## Live Sentinel configuration fixture
 
 Run `eg-0f3d8b062d7a` used Post Proof Development in East US. The budget readback verified both $25 and $50 actual-spend alerts. The paid-rate contingency reserved $1.65 for two daily quota periods with a 25% allowance. No ingestion was planned. Terraform applied one workspace, its Sentinel onboarding state, and a disabled scheduled rule with incident creation off. ARM readback independently verified `PerGB2018`, 30 days of retention, a 0.1 GB daily quota, disabled public ingestion and shared-key authentication, enabled Sentinel workspace onboarding, and zero data connectors. The fixture verifies control-plane configuration. A fresh protected APIM denial, real Sentinel incident and Defender portal readback remain separate acceptance checks.

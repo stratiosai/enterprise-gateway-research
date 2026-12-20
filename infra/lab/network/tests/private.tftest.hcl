@@ -45,6 +45,7 @@ run "initial_foundation_has_no_probe" {
   assert {
     condition = (
       one(one(azurerm_subnet.integration.delegation).service_delegation).name == "Microsoft.Web/serverFarms" &&
+      toset(one(one(azurerm_subnet.integration.delegation).service_delegation).actions) == toset(["Microsoft.Network/virtualNetworks/subnets/action"]) &&
       length(azurerm_subnet.endpoints.delegation) == 0 &&
       azurerm_subnet.clients.name == "private-test-clients" &&
       toset(one(azurerm_private_endpoint.endpoint["gateway"].private_service_connection).subresource_names) == toset(["Gateway"]) &&
@@ -117,7 +118,9 @@ run "private_runner_is_one_small_vm_with_no_public_nic" {
       one(azurerm_linux_virtual_machine.runner).disable_password_authentication &&
       length(one(azurerm_linux_virtual_machine.runner).identity) == 0 &&
       one(one(azurerm_network_interface.runner).ip_configuration).public_ip_address_id == null &&
-      length(azurerm_network_security_group.runner) == 1
+      toset([for rule in one(azurerm_network_security_group.runner).security_rule : rule.name]) == toset([
+        "deny-inbound", "allow-private-gateway", "deny-other-outbound",
+      ])
     )
     error_message = "The starter client must be a single private VM with no VM identity, public IP or password."
   }

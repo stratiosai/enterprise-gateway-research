@@ -641,24 +641,32 @@ def cleanup_foundation_action_group(directory, manifest):
 def cleanup_network(directory, manifest):
     work = directory / STAGES["network-foundation"]
     active = terraform_state(work)
+    destroy_plan = work / "cleanup-network.tfplan"
     if active:
         stages = [stage for stage in NETWORK_STAGES if (directory / f"{stage}.inputs.json").exists()]
-        stage = stages[-1]
-        variables = directory / f"{stage}.inputs.json"
+        variables = directory / f"{stages[-1]}.inputs.json"
         command("terraform", "plan", "-input=false", f"-var-file={variables}", "-destroy",
-                "-out=cleanup-network.tfplan", cwd=work)
-        plan = terraform_json(work, "show", "-json", "cleanup-network.tfplan")
+                f"-out={destroy_plan.name}", cwd=work)
+
+    settling = set()
+    if destroy_plan.is_file():
+        plan = terraform_json(work, "show", "-json", destroy_plan.name)
         allowed = set().union(*(addresses for _, _, addresses in NETWORK_STAGES.values()))
         scope = rg_scope(manifest).lower() + "/providers/"
         for item in managed_rows(plan, "delete"):
-            if item["address"] not in allowed or not item["change"]["before"]["id"].lower().startswith(scope):
+            resource_id = item["change"]["before"]["id"].lower()
+            if item["address"] not in allowed or not resource_id.startswith(scope):
                 raise ValueError("network cleanup refuses a resource outside the reviewed lab scope")
-        command("terraform", "apply", "-input=false", "cleanup-network.tfplan", cwd=work, timeout=1800)
+            settling.add(resource_id)
+
+    if active:
+        command("terraform", "apply", "-input=false", destroy_plan.name, cwd=work, timeout=1800)
         if terraform_state(work):
             raise ValueError("managed network resources remain after teardown")
 
     from scenario import cleanup as budget_cleanup
-    result = budget_cleanup(directory / "infra/lab/bootstrap", directory, manifest)
+    result = budget_cleanup(directory / "infra/lab/bootstrap", directory, manifest,
+                            settling_ids=settling, settling_attempts=36)
     result["workload_stages_deleted"] = ["network"] if active else []
     return result
 

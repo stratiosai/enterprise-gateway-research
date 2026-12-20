@@ -202,20 +202,20 @@ def create_plan(args, directory):
     return {"run": args.run, "plan_sha256": plan_hash, "planned_resources": [GROUP, BUDGET]}
 
 
-def wait_for_group_inventory(manifest, name, allowed_ids, settling_ids, *, pause=time.sleep):
-    for attempt in range(9):
+def wait_for_group_inventory(manifest, name, allowed_ids, settling_ids, *, pause=time.sleep, attempts=9):
+    for attempt in range(attempts):
         listed = az(manifest, "resource", "list", "-g", name)
         unexpected = {item["id"].lower() for item in listed} - allowed_ids
         if not unexpected:
             return
         if unexpected - settling_ids:
             raise ValueError("group contains other resources; clean up the workload root first")
-        if attempt < 8:
+        if attempt + 1 < attempts:
             pause(5)
-    raise ValueError("Azure still lists the destroyed workspace; rerun the scoped cleanup")
+    raise ValueError("Azure still lists resources from the destroy plan; rerun the scoped cleanup")
 
 
-def cleanup(work, directory, manifest, *, settling_ids=frozenset()):
+def cleanup(work, directory, manifest, *, settling_ids=frozenset(), settling_attempts=9):
     exists = group_exists(manifest)
     state = work / "terraform.tfstate"
     if state.exists():
@@ -230,7 +230,7 @@ def cleanup(work, directory, manifest, *, settling_ids=frozenset()):
             allowed_ids = {budget_scope(manifest).lower()} if BUDGET in addresses else set()
             if addresses - {GROUP, BUDGET}:
                 raise ValueError("budget state contains other resources; clean up the workload root first")
-            wait_for_group_inventory(manifest, name, allowed_ids, settling_ids)
+            wait_for_group_inventory(manifest, name, allowed_ids, settling_ids, attempts=settling_attempts)
             tf_plan(work, manifest, "delete")
             command("terraform", "apply", "-input=false", "destroy.tfplan", cwd=work)
     empty = not state.exists() or not command("terraform", "state", "list", cwd=work).strip()

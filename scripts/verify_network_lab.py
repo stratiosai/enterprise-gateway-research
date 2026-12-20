@@ -179,10 +179,9 @@ def private_vm(manifest, target, directory, attempts):
     rules = inspect(nsg_id, "2024-05-01")["properties"]["securityRules"]
     fields = ("direction", "access", "protocol", "destinationPortRange", "destinationAddressPrefix", "priority")
     actual = {rule["name"]: tuple(rule["properties"][key] for key in fields) for rule in rules}
-    require(len(rules) == 4 and actual == {
+    require(len(rules) == 3 and actual == {
         "deny-inbound": ("Inbound", "Deny", "*", "*", "*", 100),
         "allow-private-gateway": ("Outbound", "Allow", "Tcp", "443", target["gateway_private_ip"], 100),
-        "allow-platform-dns": ("Outbound", "Allow", "*", "53", "AzurePlatformDNS", 110),
         "deny-other-outbound": ("Outbound", "Deny", "*", "*", "*", 400),
     }, "private client NSG differs from the isolated probe policy")
     for attempt in range(attempts):
