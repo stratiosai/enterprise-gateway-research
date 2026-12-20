@@ -14,3 +14,48 @@ The fixture script creates one metadata-only MCP asset and an unrelated REST con
 For the discovery proof, publish a curated asset only after the deployed gateway endpoint passes the live authorization checks. Use the approved gateway URL and verify discovery with a separately assigned catalog reader. A Free API Center supports only one linked API source, so the two-source federation check requires a separately reviewed Standard catalog or a curated inventory backed by separately verified gateway sources. A curated result alone does not pass the two-source synchronization test.
 
 See [API Center limits](https://learn.microsoft.com/en-us/azure/azure-resource-manager/management/azure-subscription-service-limits#azure-api-center-limits) and [Register a remote MCP server](https://learn.microsoft.com/en-us/azure/api-center/register-discover-mcp-server).
+
+## Verify a curated MCP release
+
+After a team proposal passes `publish.py plan`, derive its inventory metadata offline. The command accepts the reviewed promotion JSON and writes the canonical promotion digest plus owner, support queue, consumer URL and tool-contract digest for each remote MCP asset.
+
+```sh
+umask 077
+python3 scripts/catalog.py plan --plan "$PROMOTION_JSON" --out "$CATALOG_PLAN"
+```
+
+The catalog operator registers the owner, support and tool-contract custom properties as strings, then publishes the approved values using keys `owner`, `supportQueue` and `toolContractSha256`. Use the approved consumer URL and its environment. Record the exact version and referenced definition from the resulting ARM deployment. Preserve the approved raw XML policy digest from the source readback. [Remote MCP registration](https://learn.microsoft.com/en-us/azure/api-center/register-discover-mcp-server) · [API Center deployment readback](https://learn.microsoft.com/en-us/rest/api/resource-manager/apicenter/deployments/get?view=rest-resource-manager-apicenter-2024-03-01)
+
+The separate release binding is private and platform-reviewed. Populate it with the complete ARM workspace ID from this Free lab, the promotion digest from the offline plan and one entry per MCP asset. The approved unrelated asset list can include another team's existing release or the Azure sample, if observed. Omit it for an empty baseline.
+
+```json
+{
+  "run": "eg-000000000001",
+  "tenant_id": "<approved tenant ID>",
+  "workspace_id": "<bound API Center resource ID>/workspaces/default",
+  "promotion_sha256": "<offline catalog plan promotion_sha256>",
+  "unrelated_assets": ["swagger-petstore"],
+  "routes": {
+    "catalog-tools": {
+      "apim_api_id": "<owning gateway resource ID>/apis/catalog",
+      "apim_revision": "1",
+      "backend_id": "catalog",
+      "policy_sha256": "<SHA-256 of the approved API policy raw XML value>",
+      "environment": "pilot",
+      "deployment": "team-a-pilot",
+      "version": "pilot-v1",
+      "definition": "streamable",
+      "version_lifecycle": "preview"
+    }
+  }
+}
+```
+
+```sh
+python3 scripts/catalog.py verify --run "$RUN" --plan "$PROMOTION_JSON" \
+  --release "$RELEASE_JSON" --out "$PRIVATE_EVIDENCE/catalog-verified.json"
+```
+
+Verification reads API Center and each exact APIM source within the same approved Entra tenant. A federated team can use a separate subscription. The matching fields include current online HTTPS MCP revision, backend reference, approved API policy, catalog owner and support, active deployment, version, environment and definition reference. It refuses changed policies, stale references, duplicate deployments and unreviewed inventory drift. Curated verification has one active deployment per asset in this pilot. A second team submits its own promotion and release binding. [APIM API readback](https://learn.microsoft.com/en-us/rest/api/apimanagement/api/get?view=rest-apimanagement-2025-09-01-preview)
+
+The receipt compares control-plane metadata. It uses the stored tool digest as approval metadata. Verify the actual tool schema, gateway policy inheritance, reader discovery, protected invocation through the published host, and route withdrawal in their own tests. This verifier does not grant access or change catalog state.
