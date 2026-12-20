@@ -302,6 +302,9 @@ def main():
     if sys.argv[1:2] == ["network-private"]:
         from network_run import main as network_private
         return network_private(sys.argv[2:])
+    if sys.argv[1:2] == ["cleanup-inventory"]:
+        from cleanup_inventory import main as cleanup_inventory
+        return cleanup_inventory(sys.argv[2:])
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=["budget-plan", "budget-apply", "cleanup"])
     parser.add_argument("--run", required=True)

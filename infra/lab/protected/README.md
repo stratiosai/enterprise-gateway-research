@@ -29,3 +29,22 @@ python3 scripts/protected_stage.py cleanup --run "$RUN"
 ```
 
 The exported `evidence.json` index includes the private evidence paths and their SHA-256 digests. Copy the approved evidence to the designated store under the evidence retention policy. Source audit systems and enterprise tenant services belong to their separately managed environments.
+
+### Inventory expired labs
+
+Set `LAB_TENANT`, `LAB_PLATFORM_SUBSCRIPTION` and `LAB_DOMAIN_SUBSCRIPTION` from the independently approved lab inventory. Run with the lab Azure CLI login and keep the output under the private workspace.
+
+```sh
+python3 scripts/scenario.py cleanup-inventory --discover-unbound \
+  --out ".local/cleanup-inventory-$(date -u +%Y%m%dT%H%M%SZ).json"
+```
+
+Use repeatable `--run` to inspect specific bindings instead of discovering tagged groups across both subscriptions. The report checks lease expiry, account scope, group existence, exact group identity and tags, and the known Terraform state roots. Tagged groups without a verified binding and live resources missing from state go to manual review. Active leases are skipped. A group-absent result applies to that Azure resource group and managed local state. Directory registrations, soft-deleted resources, tenant services and delayed billing still require the relevant closeout receipts.
+
+| Exit | Worker action |
+| --- | --- |
+| 0 | No expired run in the report requires cleanup review. |
+| 2 | A scope or read could not be verified. Inspect the private report and retry after resolving the cause. |
+| 3 | Review an expired run or unexpected tagged group. Use the scoped stage cleanup command only for a validated binding and after securing approved evidence. |
+
+Keep the original state and manifests until review is complete. Inventory performs read-only Azure calls and records no deletion authority. The cleanup command independently checks each reviewed destroy plan against the run scope.
