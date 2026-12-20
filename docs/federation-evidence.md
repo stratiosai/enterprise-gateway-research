@@ -105,7 +105,20 @@ python3 scripts/federation_catalog.py apply --run "$CATALOG_RUN" --pair-dir "$HA
 
 Review the printed plan digest before the scripted create. Existing target assets or environments stop creation. The script preserves unrelated inventory and retains a start receipt if Azure returns an uncertain result. Use `verify` with the same inputs and a new output path to check completed registrations without additional writes. If the creation was partial, reconcile the exact started run and use its scoped teardown. Record portal reader visibility separately. Retire leased definitions and their advertisements with the disposable API Center during cleanup. The receipt uses the earliest gateway or catalog expiry.
 
-For independent rollback, preserve the healthy baseline and reviewed policy for both routes. Apply the approved prior policy on one route with the guarded publisher. Prepare a new handoff, repeat authenticated discovery on both and compare the new source versions and catalog receipts. Confirm that the other subscription's policy and catalog deployment are unchanged and that it still executes an authorized tool with an independent backend completion and local telemetry. Keep the operator evidence and both handoffs. Check controlled ingress by replaying with the caller's bearer token against the verified origin and confirming the gateway workload credential is required. Keep telemetry and runtime rollback acceptance separate from discovery equality.
+### Verify an independent rollback
+
+1. Keep the known-good handoff and a verified `conformance.json` with both catalog deployments. Publish a reviewed policy update on the selected gateway with a new audit policy revision and the same versioned tool contract. Use the guarded publisher so a managed hold survives. For a guarded publication, pass `--platform-policy-plan` and `--platform-policy-receipt` to handoff preparation for the platform route, or the equivalent `--domain-...` flags for the domain route. The handoff checks the exact applied policy digest and extracts the revision from the reviewed decision and error audit policies.
+2. Prepare the before-rollback handoff, repeat conformance and record one successful Reader lookup from the same approved client surface on each gateway. Use the existing Azure and backend collectors for these two attempts. They are separate from the 18-case matrix. Keep `attempts.json`, `azure.json`, `backend.json` and `conformance.json` beside the phase's `bindings.json` and `pair.json`.
+3. Restore the prior policy on the selected gateway through the guarded publisher. Prepare the after-rollback handoff, recheck API Center without replacing the deployments and repeat conformance and both Reader lookups. Save the one scoped rollback apply receipt. The independent reviewer exports Azure Activity for both exact policy resource IDs from the first before-phase call through the last after-phase call. Record `policy_resources`, `start`, `complete_through`, and `source_ref` and include all `successful_policy_changes` with `resource`, `operation`, `operation_id`, `actor_object_id` and `utc`. Preserve the source export and verify its completeness before recording the cutoff. [APIM Activity logs](https://learn.microsoft.com/en-us/azure/api-management/api-management-howto-use-azure-monitor#activity-logs)
+
+```sh
+python3 scripts/federation_rollback.py --route "$ROLLBACK_ROUTE" --client "$APPROVED_CLIENT" \
+  --publisher "$RELEASE_PRINCIPAL_OBJECT_ID" --known "$KNOWN_GOOD_PHASE" \
+  --before "$BEFORE_PHASE" --after "$AFTER_PHASE" --applied "$ROLLBACK_APPLY_RECEIPT" \
+  --activity "$INDEPENDENT_ACTIVITY_PROJECTION" --out "$NEW_PRIVATE_ROLLBACK_REVIEW"
+```
+
+The verifier checks the canonical prior policy on the restored route and the exact raw policy and revision on the untouched peer. It requires unchanged catalog deployments, tool contract, caller bindings, regional telemetry destinations and a successful ledger-backed call on both gateways before and after rollback. Raw policy hashes independently bind the guarded write and resulting source readback. Confirm the Activity export and the operator's isolation before accepting the live gate.
 
 ## Run the planner and verifier
 

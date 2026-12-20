@@ -62,7 +62,7 @@ class FederationHandoffTest(unittest.TestCase):
                 handoff.write_once(run_path / "federation-identity.inputs.json", {"actors": self.actors})
             with patch.object(handoff, "outputs", side_effect=self.stage_outputs), \
                     patch.object(handoff, "cloud_preflight"), patch.object(handoff, "cost_check"), \
-                    patch.object(handoff, "verify_live", side_effect=lambda _, manifest, *_rest: {
+                    patch.object(handoff, "verify_live", side_effect=lambda _, manifest, *_rest, **_options: {
                         "anonymous_status": 401, "gateway_principal_id": manifest["subscription_id"],
                     }) as live:
                 binding, pair = handoff.prepare(root, self.runs, self.connections)
@@ -155,6 +155,19 @@ class FederationHandoffTest(unittest.TestCase):
         sink["eventHubAuthorizationRuleId"] = "/other/sink"
         with self.assertRaisesRegex(ValueError, "log sink"):
             handoff.verify_telemetry({"region": "eastus"}, route, fetch)
+
+    def test_guarded_policy_revision_is_read_from_the_live_matching_xml(self):
+        revision = "a" * 64
+        value = f"audit[&quot;policyVersion&quot;] = &quot;{revision}&quot;;"
+        xml = (f'<policies><inbound><set-variable name="federation-decision" value="{value}"/></inbound>'
+               f'<backend/><outbound/><on-error><metadata name="audit" value="{value}"/></on-error></policies>')
+        path = self.resources["platform"][1]["gateway_id"] + "/apis/hf-lab/policies/policy"
+        plan = {"resource": path, "publish_xml": xml}
+        receipt = {"resource": path, "plan_sha256": "reviewed", "outcome": "applied",
+                   "observed": {"policy_sha256": handoff.sha256(xml.encode()).hexdigest()}}
+        self.assertEqual(handoff.guarded_revision(path, xml, (plan, receipt, "reviewed")), revision)
+        with self.assertRaisesRegex(ValueError, "guarded publication"):
+            handoff.guarded_revision(path, xml.replace(revision, "b" * 64), (plan, receipt, "reviewed"))
 
     def test_assembles_only_receipts_for_exact_attempts_and_azure_read(self):
         binding, _, evidence = test_federation.fixture()

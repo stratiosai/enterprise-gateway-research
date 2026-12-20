@@ -10,7 +10,9 @@ import re
 import subprocess
 import xml.etree.ElementTree as ET
 
+from agent_audit import load_private
 from federation import CLIENTS, GATEWAYS, guid, make_plan, read as read_with_hash, reconcile, require, timestamp
+from guard_policy import policy
 from protected_stage import STAGES, cloud_preflight, cost_check, federation_boundary, outputs, terraform_state
 from scenario import RUNS, az, digest, https_status, provider_override, read, rg_scope, run_lock, run_tags, utc, write_once
 from tenant_preflight import ARM, read_list
@@ -132,7 +134,25 @@ def verify_telemetry(manifest, route, fetch=az):
             "raw_payload_capture": False, "configuration_verified": True}
 
 
-def verify_live(directory, manifest, route, identity, actors):
+def guarded_revision(resource, deployed, reviewed):
+    plan, receipt, plan_digest = reviewed
+    sections = policy(plan["publish_xml"])
+    fields = (*sections[0].iterfind(".//set-variable[@name='federation-decision']"),
+              *sections[3].iterfind(".//metadata[@name='audit']"))
+    fingerprints = [re.findall(r'audit\["policyVersion"\]\s*=\s*"([a-f0-9]{64})"\s*;', entry["value"])
+                    for entry in (node.attrib for node in fields)]
+    matched = {digest for result in fingerprints for digest in result}
+    expected = receipt.get("observed") or {}
+    require(plan["resource"].lower() == receipt["resource"].lower() == resource.lower()
+            and receipt["plan_sha256"] == plan_digest and receipt["outcome"] == "applied"
+            and receipt.get("refusal_stage") is None and expected.get("policy_sha256") == sha256(deployed.encode()).hexdigest()
+            and policy_hash(plan["publish_xml"]) == policy_hash(deployed)
+            and len(fingerprints) == 2 and all(len(result) == 1 for result in fingerprints) and len(matched) == 1,
+            "live policy does not match the reviewed guarded publication or its audit revision")
+    return matched.pop()
+
+
+def verify_live(directory, manifest, route, identity, actors, *, guarded=None):
     gateway = outputs(directory, "federation-gateway")["catalog"]
     gateway_principal, gateway_client = [guid(gateway[key]) for key in ("gateway_principal_id", "gateway_client_id")]
     service = arm_get(manifest, route["gateway_id"], "api-version=2024-05-01")
@@ -161,11 +181,14 @@ def verify_live(directory, manifest, route, identity, actors):
             and api["subscriptionRequired"] is False and mcp["transportType"] == "streamable"
             and any(row["name"] == "message" and row["uriTemplate"] == "/mcp" for row in mcp["endpoints"]),
             "live APIM route differs from the approved MCP origin and transport")
-    expected = terraform_state(directory / STAGES["federation-publish-gateway"])[POLICY_ADDRESS]["values"]["xml_content"]
     deployed = arm_get(manifest, resource + "/policies/policy", "format=rawxml&api-version=2024-05-01")["properties"]["value"]
-    revision = route["policy_revision"]
-    require(re.fullmatch(r"[0-9a-f]{64}", revision) and revision in expected
-            and policy_hash(deployed) == policy_hash(expected), "live APIM policy differs from the reviewed route")
+    if guarded is None:
+        expected = terraform_state(directory / STAGES["federation-publish-gateway"])[POLICY_ADDRESS]["values"]["xml_content"]
+        revision = route["policy_revision"]
+        require(re.fullmatch(r"[0-9a-f]{64}", revision) and revision in expected
+                and policy_hash(deployed) == policy_hash(expected), "live APIM policy differs from the reviewed route")
+    else:
+        revision = guarded_revision(resource + "/policies/policy", deployed, guarded)
     container_id = rg_scope(manifest).lower() + f"/providers/microsoft.app/containerapps/{manifest['run']}-federation"
     origin = arm_get(manifest, container_id, "api-version=2025-01-01")
     require(origin["tags"] == run_tags(manifest)
@@ -173,12 +196,13 @@ def verify_live(directory, manifest, route, identity, actors):
             "live origin differs from the leased federation Container App")
     arm_get(manifest, route["table_id"], "api-version=2023-05-01")
     return {"identity": roles["state"], "gateway_principal_id": gateway_principal,
+            "policy_revision": revision,
             "telemetry_routing": verify_telemetry(manifest, route),
             "anonymous_status": probe_anonymous(manifest["run"]), "origin_health_status": probe_backend(route["origin"]),
             "policy_xml_sha256": policy_hash(deployed), "policy_raw_sha256": sha256(deployed.encode()).hexdigest()}
 
 
-def prepare(root, runs, connections):
+def prepare(root, runs, connections, guarded=None):
     require(set(runs) == set(connections) == set(GATEWAYS), "supply the platform and domain run and connection entries")
     require(all(re.fullmatch(r"eg-[0-9a-f]{12}", run) for run in runs.values())
             and len(set(runs.values())) == 2, "use two distinct disposable run aliases")
@@ -211,7 +235,8 @@ def prepare(root, runs, connections):
             route = outputs(directory, "federation-publish-gateway")["federation_route"]
             backend = outputs(directory, "federation-publish-runtime")["federation_backend"]
             details = route_details(manifest, identity, route, backend, connections[name])
-            check = verify_live(directory, manifest, details, identity, actors)
+            check = verify_live(directory, manifest, details, identity, actors, guarded=(guarded or {}).get(name))
+            details["policy_revision"] = check.get("policy_revision", details["policy_revision"])
             binding["gateways"][name] = {
                 "subscription_id": approved_subs[name], "resource_id": details["gateway_id"],
                 **{key: details[key] for key in ("audience", "policy_revision", "counter_source", "connections")},
@@ -246,11 +271,11 @@ def windows(pair, start, end, now):
     }
 
 
-def assemble(binding_file, attempts_file, azure_file, backend_file):
-    binding, binding_hash = read_with_hash(binding_file)
-    attempts, attempts_hash = read_with_hash(attempts_file)
-    azure, azure_hash = read_with_hash(azure_file)
-    backend, backend_hash = read_with_hash(backend_file)
+def assemble(binding_file, attempts_file, azure_file, backend_file, *, selected_slots=None, load=read_with_hash):
+    binding, binding_hash = load(binding_file)
+    attempts, attempts_hash = load(attempts_file)
+    azure, azure_hash = load(azure_file)
+    backend, backend_hash = load(backend_file)
     checks = {"environment": "lab", "bindings_sha256": binding_hash, "bundle_sha256": attempts_hash}
     require(attempts["environment"] == "lab", "assembly is limited to the lab")
     for label, receipt in (("Azure", azure), ("backend", backend)):
@@ -259,7 +284,11 @@ def assemble(binding_file, attempts_file, azure_file, backend_file):
     require(backend["azure_receipt_sha256"] == azure_hash, "backend was collected from a different Azure receipt")
     bundle = {"environment": "lab", "attempts": attempts["attempts"],
               "gateway": azure["gateway"], "backend": backend["backend"]}
-    reconcile(make_plan(binding), bundle)
+    plan = make_plan(binding)
+    if selected_slots is not None:
+        require(bool(selected_slots), "select at least one planned case")
+        plan["cases"] = {slot: plan["cases"][slot] for slot in selected_slots}
+    reconcile(plan, bundle)
     return bundle | {"receipt_digests": {
         "bindings": binding_hash, "attempts": attempts_hash, "azure": azure_hash, "backend": backend_hash,
     }}
@@ -272,6 +301,8 @@ def main():
     ready = actions.add_parser("prepare")
     for route in GATEWAYS:
         ready.add_argument(f"--{route}-run", required=True)
+        ready.add_argument(f"--{route}-policy-plan", type=Path)
+        ready.add_argument(f"--{route}-policy-receipt", type=Path)
     ready.add_argument("--connections", required=True, type=Path)
     ready.add_argument("--out-dir", required=True, type=Path)
     window = actions.add_parser("window")
@@ -288,7 +319,15 @@ def main():
             require(not provider_override(), "unset alternate provider credentials before reading the live lab")
             require(not args.out_dir.exists(), "use a new private output directory")
             runs = {name: getattr(args, name + "_run") for name in GATEWAYS}
-            binding, pair = prepare(RUNS, runs, read(args.connections))
+            guarded = {}
+            for side in GATEWAYS:
+                path = getattr(args, side + "_policy_plan")
+                receipt = getattr(args, side + "_policy_receipt")
+                require(bool(path) == bool(receipt), "supply both the guarded policy plan and apply receipt")
+                if path:
+                    policy_plan, plan_digest = load_private(path)
+                    guarded[side] = policy_plan, load_private(receipt)[0], plan_digest
+            binding, pair = prepare(RUNS, runs, read(args.connections), guarded)
             args.out_dir.mkdir(mode=0o700)
             binding_file = args.out_dir / "bindings.json"
             write_once(binding_file, binding)
