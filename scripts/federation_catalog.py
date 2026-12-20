@@ -1,0 +1,221 @@
+"""Publish or verify two leased APIM passthrough routes in a disposable Free API Center."""
+
+import argparse
+from contextlib import ExitStack
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import re
+
+from agent_audit import load_private
+from catalog import inventory, pages
+from catalog_fixture import asset_path, request
+from catalog_release import APIM_API, arm_get, document_hash, verify_catalog
+from federation import GATEWAYS, make_plan, timestamp
+from federation_contract import CONTRACT, route
+from protected_stage import cloud_preflight, federation_boundary
+from scenario import RUNS, az, checkpoint_once, guid, provider_override, read, run_lock, utc, verify_account
+from tool_contract import reviewed_schemas
+
+METADATA = ("owner", "supportQueue", "toolContractSha256")
+
+
+def registration(manifest, binding, pair, owners, contract):
+    if set(owners) != set(GATEWAYS) or binding["tenant_id"] != manifest["tenant_id"]:
+        raise ValueError("catalog owner mapping or tenant differs from the reviewed pair")
+    platform, domain = (guid(binding["gateways"][side]["subscription_id"]) for side in GATEWAYS)
+    if platform == domain or guid(manifest["subscription_id"]) not in (platform, domain):
+        raise ValueError("catalog must be in one of the two verified subscriptions")
+    root, parent = asset_path(manifest)
+    schemas = reviewed_schemas(contract["tools"])
+    tool_digest = document_hash({name: entry if "output_schema_sha256" in entry else entry["schema_sha256"]
+                                 for name, entry in schemas.items()})
+    entries = {}
+    for side in GATEWAYS:
+        observed, target = route(binding, pair, side)
+        public_endpoint, origin = observed["endpoint"], observed["origin"]
+        if not re.fullmatch(rf"https://{observed['run']}-federation\.[a-z0-9.-]+\.azurecontainerapps\.io", origin):
+            raise ValueError("passthrough origin must match the exact disposable backend name")
+        review = owners[side]
+        if set(review) != {"owner", "support", "apim_revision"} or any(
+            not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.@ -]{0,99}", review[key]) for key in ("owner", "support")
+        ) or not re.fullmatch(r"[1-9][0-9]{0,9}", review["apim_revision"]):
+            raise ValueError("provide the approved owner, support queue and numeric API revision for each route")
+        raw_hash = observed["policy_raw_sha256"]
+        if not re.fullmatch(r"[a-f0-9]{64}", raw_hash):
+            raise ValueError("handoff lacks the exact raw APIM policy hash")
+        key = f"federation-{side}"
+        entries[key] = review | {"source_api": target["resource_id"] + "/apis/hf-lab",
+                                  "subscription_id": target["subscription_id"], "origin": origin,
+                                  "endpoint": public_endpoint, "policy_sha256": raw_hash,
+                                  "environment": key, "deployment": "leased-apim", "version_lifecycle": "preview",
+                                  "version": "v" + contract["version"].replace(".", "-"), "definition": "streamable",
+                                  "tool_contract_sha256": tool_digest}
+    return {"run": manifest["run"], "tenant_id": manifest["tenant_id"], "workspace": parent.removesuffix("/apis"),
+            "root": root, "expires_at": min(timestamp(pair["expires_at"]), timestamp(manifest["expires_at"])).isoformat(),
+            "contract_version": contract["version"], "entries": entries}
+
+
+def verify_sources(plan, fetch=az):
+    for row in plan["entries"].values():
+        account = {"tenant_id": plan["tenant_id"], "subscription_id": row["subscription_id"]}
+        verify_account(account, fetch(account, "account", "show"))
+        source = row["source_api"]
+        props = arm_get(account, source, APIM_API, fetch)
+        mcp = props["mcpProperties"]
+        kinds = {props[key].lower() for key in ("type", "apiType") if props.get(key)}
+        endpoints = mcp["endpoints"]
+        if (kinds != {"mcp"} or props.get("protocols") != ["https"] or props.get("path") != "hf-lab"
+                or props.get("apiRevision") != row["apim_revision"] or props.get("isCurrent") is not True
+                or props.get("isOnline") is False or props.get("serviceUrl", "").rstrip("/") != row["origin"]
+                or mcp["transportType"] != "streamable" or not isinstance(endpoints, list)
+                or sum(endpoint.get("name") == "message" and endpoint.get("uriTemplate") == "/mcp"
+                       for endpoint in endpoints) != 1):
+            raise ValueError("live APIM passthrough route differs from the reviewed source")
+        policy = arm_get(account, source + "/policies/policy", "2024-05-01", fetch, format="rawxml")
+        if sha256(policy["value"].encode()).hexdigest() != row["policy_sha256"]:
+            raise ValueError("live APIM policy differs from the reviewed handoff")
+
+
+def catalog_verify(manifest, plan, fetch=az):
+    verify_sources(plan, fetch)
+    assets = inventory(manifest, fetch, details=True)
+    rows = []
+    for key, reviewed in plan["entries"].items():
+        matches = [row for row in assets if row["key"] == key]
+        if len(matches) != 1:
+            raise ValueError("expected one registration for each exact federation source")
+        deployment = verify_catalog(manifest, plan["workspace"], key, reviewed, matches[0], fetch)
+        rows.append({"key": key, "source_api": reviewed["source_api"], "source_revision": reviewed["apim_revision"],
+                     "deployment": deployment, "policy_sha256": reviewed["policy_sha256"],
+                     "tool_contract_sha256": reviewed["tool_contract_sha256"]})
+    checked = utc()
+    if checked >= timestamp(plan["expires_at"]):
+        raise ValueError("registration readback finished after the applicable lease expired")
+    return {"run": manifest["run"], "utc": checked.isoformat(), "workspace": plan["workspace"], "verified": rows,
+            "expires_at": plan["expires_at"], "registration_readback": True}
+
+
+def publish(manifest, plan, checkpoint, *, fetch=az, writer=request):
+    verify_sources(plan, fetch)
+    workspace = plan["workspace"]
+    before = inventory(manifest, fetch, details=True)
+    if set(plan["entries"]) & {asset["key"] for asset in before}:
+        raise ValueError("registration assets already exist; reconcile ownership and verify instead")
+    environments = {row["name"].lower() for row in pages(manifest, workspace + "/environments", fetch)}
+    if environments & {row["environment"] for row in plan["entries"].values()}:
+        raise ValueError("a registration environment already exists")
+    schemas = {row["name"].casefold(): row["properties"]
+               for row in pages(manifest, plan["root"] + "/metadataSchemas", fetch)}
+    for field in METADATA:
+        existing = schemas.get(field.casefold())
+        if existing is not None and (json.loads(existing["schema"])["type"] != "string"
+                                     or not any(item["entity"] == "api" for item in existing["assignedTo"])):
+            raise ValueError("existing API Center metadata schema differs from the approved API field")
+
+    def create(resource, props):
+        if utc() >= timestamp(plan["expires_at"]):
+            raise ValueError("a source lease expired before registration finished")
+        writer(manifest, "put", resource, {"properties": props})
+
+    checkpoint()
+    for field in METADATA:
+        if field.casefold() not in schemas:
+            create(plan["root"] + "/metadataSchemas/" + field,
+                   {"schema": json.dumps({"type": "string", "title": field}),
+                    "assignedTo": [{"entity": "api", "required": False}]})
+    for key, row in plan["entries"].items():
+        environment = f"{workspace}/environments/{row['environment']}"
+        asset = f"{workspace}/apis/{key}"
+        version = f"{asset}/versions/{row['version']}"
+        definition = f"{version}/definitions/{row['definition']}"
+        create(environment, {"title": key, "kind": "testing"})
+        create(asset, {"title": key, "kind": "mcp", "lifecycleStage": "preview",
+                       "description": f"Disposable federation pilot {manifest['run']} expiring {plan['expires_at']}.",
+                       "customProperties": {"owner": row["owner"], "supportQueue": row["support"],
+                                            "toolContractSha256": row["tool_contract_sha256"]}})
+        create(version, {"title": row["version"], "lifecycleStage": "preview"})
+        create(definition, {"title": "Reviewed MCP discovery schema reference"})
+        create(f"{asset}/deployments/{row['deployment']}", {
+            "title": "Leased APIM MCP endpoint", "state": "active", "server": {"runtimeUri": [row["endpoint"]]},
+            "environmentId": environment.removeprefix(plan["root"]), "definitionId": definition.removeprefix(plan["root"]),
+        })
+    after = inventory(manifest, fetch, details=True)
+    if [asset for asset in after if asset["key"] not in plan["entries"]] != before:
+        raise ValueError("unrelated API Center inventory changed during registration")
+    return catalog_verify(manifest, plan, fetch)
+
+
+def active_binding(directory, run, stage):
+    manifest = read(directory / "binding.json")
+    if (manifest["run"] != run or (directory / "cleanup.json").exists()
+            or not (directory / f"{stage}.applied.json").is_file() or timestamp(manifest["expires_at"]) <= utc()):
+        raise ValueError("catalog operation requires a current applied lab run")
+    federation_boundary(manifest)
+    cloud_preflight(manifest)
+    return manifest
+
+
+def main():
+    os.umask(0o077)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=("plan", "apply", "verify"))
+    parser.add_argument("--run", required=True, help="Disposable run owning the Free API Center")
+    for name in ("pair-dir", "owners", "out"):
+        parser.add_argument("--" + name, type=Path, required=True)
+    parser.add_argument("--reviewed-plan", type=Path)
+    parser.add_argument("--plan-sha256")
+    args = parser.parse_args()
+    try:
+        if provider_override() or not re.fullmatch(r"eg-[a-f0-9]{12}", args.run):
+            raise ValueError("use the exact disposable run and approved Azure CLI context")
+        if args.out.exists() or args.out.is_symlink() or not args.out.parent.is_dir():
+            raise ValueError("use a new receipt or plan path in a protected directory")
+        binding, binding_hash = load_private(args.pair_dir / "bindings.json")
+        pair, pair_hash = load_private(args.pair_dir / "pair.json")
+        owners, owners_hash = load_private(args.owners)
+        if (binding["environment"] != "lab" or pair["environment"] != "lab" or pair["bindings_sha256"] != binding_hash
+                or not timestamp(pair["verified_at"]) <= utc() < timestamp(pair["expires_at"])):
+            raise ValueError("registration requires a current verified federation handoff")
+        make_plan(binding)
+        runs = {side: route(binding, pair, side)[0]["run"] for side in GATEWAYS}
+        with ExitStack() as locks:
+            for run in sorted({args.run, *runs.values()}):
+                locks.enter_context(run_lock(RUNS / run))
+            manifest = active_binding(RUNS / args.run, args.run, "catalog-free")
+            for side, run in runs.items():
+                source = active_binding(RUNS / run, run, "federation-publish-gateway")
+                observed = pair["routes"][side]
+                if (guid(source["subscription_id"]) != guid(observed["subscription_id"])
+                        or source["tenant_id"] != manifest["tenant_id"]
+                        or timestamp(source["expires_at"]) < timestamp(pair["expires_at"])):
+                    raise ValueError("source run scope or lease differs from the reviewed pair")
+            contract = json.loads(CONTRACT.read_text())
+            plan = registration(manifest, binding, pair, owners, contract) | {
+                "pair_sha256": pair_hash, "owners_sha256": owners_hash}
+            if args.action == "plan":
+                verify_sources(plan)
+                checkpoint_once(args.out, plan)
+                print(sha256(args.out.read_bytes()).hexdigest())
+                return
+            approved, digest = load_private(args.reviewed_plan) if args.reviewed_plan else (None, None)
+            if approved != plan or digest != args.plan_sha256:
+                raise ValueError("exact reviewed registration plan and digest are required")
+            if args.action == "apply":
+                marker = RUNS / args.run / "federation-catalog.started.json"
+
+                def checkpoint():
+                    checkpoint_once(marker, {"plan_sha256": digest, "utc": utc().isoformat()})
+
+                result = publish(manifest, plan, checkpoint)
+            else:
+                result = catalog_verify(manifest, plan)
+            checkpoint_once(args.out, result | {"plan_sha256": digest, "pair_sha256": pair_hash})
+            print(args.out)
+    except (KeyError, OSError, ValueError, TypeError, AttributeError) as error:
+        parser.exit(2, f"Federation registration stopped: {error}\n")
+
+
+if __name__ == "__main__":
+    main()

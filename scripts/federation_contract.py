@@ -109,8 +109,10 @@ def verify(binding, pair, contract, captures, catalog=None):
         verify_tool_list(contract["tools"], complete_tool_list(capture_row["pages"]))
         routes[side] = expected
     deployments = {}
+    expires = timestamp(pair["expires_at"])
     if catalog is not None:
-        if not timestamp(pair["verified_at"]) <= timestamp(catalog["utc"]) <= min(utc(), timestamp(pair["expires_at"])):
+        expires = min(expires, timestamp(catalog.get("expires_at", pair["expires_at"])))
+        if not timestamp(pair["verified_at"]) <= timestamp(catalog["utc"]) <= min(utc(), expires):
             raise ValueError("API Center verification is outside the reviewed route lease")
         for side, evidence in routes.items():
             matches = [row for row in catalog["verified"] if row["source_api"].lower() == evidence["gateway"].lower() + "/apis/hf-lab"]
@@ -124,7 +126,7 @@ def verify(binding, pair, contract, captures, catalog=None):
         if len(set(deployments.values())) != 2:
             raise ValueError("API Center must identify two distinct deployments")
     return {"environment": "lab", "contract_version": contract["version"], "tool_contract_sha256": digest,
-            "expires_at": pair["expires_at"], "checked_utc": utc().isoformat(), "routes": routes,
+            "expires_at": expires.isoformat(), "checked_utc": utc().isoformat(), "routes": routes,
             "verified_catalog_deployments": deployments, "independent_rollback_verified": False}
 
 

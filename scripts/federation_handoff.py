@@ -164,7 +164,7 @@ def prepare(root, runs, connections):
             pair["routes"][name] = {
                 "run": runs[name], "subscription_id": approved_subs[name], **check,
                 **{key: details[key] for key in ("endpoint", "insights_id", "workspace_id", "table_id", "counter_source",
-                                                  "policy_revision")},
+                                                  "policy_revision", "origin")},
             }
         require(len({row["gateway_principal_id"] for row in pair["routes"].values()}) == 2
                 and len({row["audience"] for row in binding["gateways"].values()}) == 2

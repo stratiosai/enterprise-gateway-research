@@ -87,7 +87,21 @@ python3 scripts/federation_contract.py verify --pair-dir "$HANDOFF_DIR" \
   --platform "$PLATFORM_DISCOVERY" --domain "$DOMAIN_DISCOVERY" --out "$CONTRACT_RECEIPT"
 ```
 
-Compare the protocol version, exact tool names and both schema digests. A missing page, repeated cursor, unknown tool or changed schema stops verification. To include registration evidence, pass `--catalog-receipt` with the approved API Center release verifier's receipt for both deployments. The conformance check compares exact APIM sources, two distinct deployment references, the source policy digest and the same tool digest. The curated release list must first be adapted and verified for the federation passthrough profile and its approved advertised URLs. The handoff lease is the latest possible expiry for this lab discovery receipt. [Register MCP servers in API Center](https://learn.microsoft.com/en-us/azure/api-center/register-discover-mcp-server)
+Compare the protocol version, exact tool names and both schema digests. A missing page, repeated cursor, unknown tool or changed schema stops verification. To include registration evidence, pass `--catalog-receipt` from the passthrough publication procedure below. The conformance check compares exact APIM sources, two distinct deployments, the source policy digest and the same tool digest. The handoff lease is the latest possible expiry for this lab discovery receipt.
+
+### Register the two passthrough deployments in API Center
+
+Use the `catalog-free` stage to create the reviewed disposable API Center, then use the registration script with a current two-gateway handoff. Supply a private owners file that maps `platform` and `domain` to separate objects containing `owner`, `support` and `apim_revision`. Use the actual current APIM revision string for each route. The script checks the exact passthrough API, HTTPS endpoint, backend origin, Streamable HTTP route and raw policy digest. It publishes only the gateway URL and reviewed contract metadata. The definition is a versioned schema reference for this pilot. [APIM passthrough resource](https://learn.microsoft.com/en-us/azure/api-management/manage-mcp-servers-rest-api) · [API Center MCP registration](https://learn.microsoft.com/en-us/azure/api-center/register-discover-mcp-server)
+
+```sh
+python3 scripts/federation_catalog.py plan --run "$CATALOG_RUN" --pair-dir "$HANDOFF_DIR" \
+  --owners "$PRIVATE_CATALOG_OWNERS" --out "$PRIVATE_REGISTRATION_PLAN"
+python3 scripts/federation_catalog.py apply --run "$CATALOG_RUN" --pair-dir "$HANDOFF_DIR" \
+  --owners "$PRIVATE_CATALOG_OWNERS" --reviewed-plan "$PRIVATE_REGISTRATION_PLAN" \
+  --plan-sha256 "$REVIEWED_PLAN_SHA256" --out "$NEW_PRIVATE_CATALOG_RECEIPT"
+```
+
+Review the printed plan digest before the scripted create. Existing target assets or environments stop creation. The script preserves unrelated inventory and retains a start receipt if Azure returns an uncertain result. Use `verify` with the same inputs and a new output path to check completed registrations without additional writes. If the creation was partial, reconcile the exact started run and use its scoped teardown. Record portal reader visibility separately. Retire leased definitions and their advertisements with the disposable API Center during cleanup. The receipt uses the earliest gateway or catalog expiry.
 
 For independent rollback, preserve the healthy baseline and reviewed policy for both routes. Apply the approved prior policy on one route with the guarded publisher. Prepare a new handoff, repeat authenticated discovery on both and compare the new source versions and catalog receipts. Confirm that the other subscription's policy and catalog deployment are unchanged and that it still executes an authorized tool with an independent backend completion and local telemetry. Keep the operator evidence and both handoffs. Check controlled ingress by replaying with the caller's bearer token against the verified origin and confirming the gateway workload credential is required. Keep telemetry and runtime rollback acceptance separate from discovery equality.
 
