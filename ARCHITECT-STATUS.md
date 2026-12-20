@@ -8,7 +8,7 @@
 
 ## What we have established
 
-**4 of 97 tasks complete · 0 of 23 cloud decisions verified in this campaign.** The [local run](docs/local-proof.md) sent 24 client requests through two simulated gateways. The 18-case matrix produced 12 allows and 6 refusals. Two users reached the same tool. Only one read the record. The other four checks covered invalid identity, unknown tool and suspension on both paths. Both pinned transport Terraform roots validated offline. The separate lab budget foundation was planned and applied in East US. Azure confirmed USD billing and the configured $25 and $50 actual-spend alerts. The Records ACL and Catalog handler now have local tests. The live gateway, Entra delegation and records assurance remain open.
+**4 of 97 tasks complete · 0 of 23 cloud decisions verified in this campaign.** The [local run](docs/local-proof.md) sent 24 client requests through two simulated gateways. The 18-case matrix produced 12 allows and 6 refusals. Two users reached the same tool. Only one read the record. The other four checks covered invalid identity, unknown tool and suspension on both paths. Both pinned transport Terraform roots validated offline. The separate lab budget foundation was planned and applied in East US. Azure confirmed USD billing and the configured $25 and $50 actual-spend alerts. The Records ACL and Catalog handler now have local tests. The Entra root validates and its mocked plan binds both scopes to exactly two subjects. The live gateway, browser sign-ins and Records assurance remain open.
 
 | [Decision IDs](plans.md#acceptance-contracts) | Current evidence and next acceptance test |
 |---|---|

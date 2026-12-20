@@ -1,0 +1,61 @@
+"""Acquire a fresh delegated Catalog token and check the intended lab subject."""
+import argparse
+import json
+import os
+from pathlib import Path
+import stat
+import sys
+
+import msal
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from services.shared.entra import DelegatedTokens, Forbidden, SigningKeysUnavailable, Unauthorized, app_id
+
+
+def sign_in(manifest, label, *, client_factory=msal.PublicClientApplication):
+    tenant = app_id(manifest["tenant_id"])
+    catalog = app_id(manifest["catalog_app_id"])
+    public = app_id(manifest["public_client_id"])
+    expected_oid = app_id(manifest["subjects"][label])
+    client = client_factory(public, authority=f"https://login.microsoftonline.com/{tenant}", timeout=10)
+    result = client.acquire_token_interactive(
+        scopes=[f"api://{catalog}/Catalog.Invoke"], prompt="select_account", timeout=180,
+    )
+    access_token = result.get("access_token")
+    if not access_token:
+        raise RuntimeError(f"Entra sign-in for subject {label} did not issue a Catalog token")
+    verifier = DelegatedTokens(tenant, catalog, public, "Catalog.Invoke")
+    oid, _ = verifier.verify("Bearer " + access_token)
+    if oid != expected_oid:
+        raise Forbidden(f"The sign-in did not match configured subject {label}")
+    return access_token
+
+
+def load_config(path):
+    with path.open("r") as stream:
+        if os.fstat(stream.fileno()).st_mode & (stat.S_IRWXG | stat.S_IRWXO):
+            raise ValueError("identity config must be private")
+        config = json.load(stream)
+    if set(config["subjects"]) != {"A", "B"} or len({app_id(oid) for oid in config["subjects"].values()}) != 2:
+        raise ValueError("configure two distinct lab subjects A and B")
+    if len({app_id(config[key]) for key in ("catalog_app_id", "records_app_id", "public_client_id")}) != 3:
+        raise ValueError("Catalog, Records and public client registrations must be distinct")
+    return config
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--config", type=Path, required=True)
+    parser.add_argument("--as-subject", choices=["A", "B"], required=True)
+    args = parser.parse_args()
+    try:
+        config = load_config(args.config)
+        sign_in(config, args.as_subject)
+    except (OSError, ValueError, TypeError, KeyError, RuntimeError, Unauthorized, Forbidden,
+            SigningKeysUnavailable) as error:
+        parser.exit(2, f"Identity checkpoint failed: {error}\n")
+    print(json.dumps({"subject": args.as_subject, "delegated_catalog_token_verified": True}))
+
+
+if __name__ == "__main__":
+    main()
