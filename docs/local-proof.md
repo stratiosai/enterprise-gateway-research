@@ -80,6 +80,14 @@ Run `eg-5c14356e5cbd` used API Center Free in Post Proof Development, East US, w
 
 The cleanup receipt at 00:50:36 UTC on December 20 recorded empty Terraform state and an absent resource group. A separate Azure CLI query returned `false` for resource-group existence.
 
+## Live API Center deployment references and withdrawal
+
+Run `eg-543ee0f34c8c` used Azure API Center Free in Post Proof Development, East US. The reviewed Terraform plan included only the Free catalog in addition to the budget foundation. Azure confirmed the enabled $25 and $50 actual-spend alerts in USD before apply. The catalog runner estimated $0 for this profile. Actual billed cost was not measured.
+
+The fixture wrote and read back the three custom metadata values for owner, support queue and tool contract. Azure returned a testing environment, two successive version and definition references, and the expected synthetic URL. The release verifier rejected a deliberately wrong version reference against each live deployment. It confirmed both withdrawals and preservation of the pre-existing Swagger sample. The URL was under the reserved `.invalid` domain. This verified API Center control-plane metadata and withdrawal. Actual APIM source reconciliation, portal discovery and protected invocation remain open.
+
+The preceding run `eg-428cd9e08421` exposed a response-shape issue. Azure omitted `state` in both individual and list readbacks but returned `isDefault`. The verifier now checks every such deployment as potentially advertised, including nondefault ones. The corrected live rerun passed both version and withdrawal checks. Both Terraform states were empty after teardown at 03:25:14 and 03:27:15 UTC, respectively. Independent Azure reads confirmed both resource groups were absent.
+
 ## Live Sentinel configuration fixture
 
 Run `eg-0f3d8b062d7a` used Post Proof Development in East US. The budget readback verified both $25 and $50 actual-spend alerts. The paid-rate contingency reserved $1.65 for two daily quota periods with a 25% allowance. No ingestion was planned. Terraform applied one workspace, its Sentinel onboarding state, and a disabled scheduled rule with incident creation off. ARM readback independently verified `PerGB2018`, 30 days of retention, a 0.1 GB daily quota, disabled public ingestion and shared-key authentication, enabled Sentinel workspace onboarding, and zero data connectors. The fixture verifies control-plane configuration. A fresh protected APIM denial, real Sentinel incident and Defender portal readback remain separate acceptance checks.

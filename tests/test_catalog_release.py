@@ -86,6 +86,17 @@ class CatalogReleaseTest(unittest.TestCase):
         self.assertEqual(set(self.read), set(self.azure))
         self.assertNotIn("policies><inbound", str(result))
 
+    def test_accepts_live_projection_without_state_but_counts_nondefault_deployments(self):
+        deployment, = self.azure[self.deployments]["value"]
+        props = deployment["properties"]
+        props.pop("state")
+        props["isDefault"] = True
+        self.assertEqual(len(verify(self.manifest, self.plan, self.release, self.fetch)["verified"]), 1)
+        stale = {"id": self.deployments + "/stale", "name": "stale", "properties": props | {"isDefault": False}}
+        self.azure[self.deployments]["value"].append(stale)
+        with self.assertRaisesRegex(ValueError, "asset kind, ownership, URL or reviewed tool digest differs"):
+            verify(self.manifest, self.plan, self.release, self.fetch)
+
     def test_detects_policy_drift_even_with_unchanged_catalog_url(self):
         self.azure[self.policy]["properties"]["value"] += "\n<!-- changed -->"
         with self.assertRaisesRegex(ValueError, "policy differs"):

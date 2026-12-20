@@ -5,7 +5,7 @@ import json
 import re
 from urllib.parse import urlsplit
 
-from catalog import API, ARM, expected_routes, inventory
+from catalog import API, ARM, advertised, expected_routes, inventory
 from scenario import az, guid, rg_scope, verify_account
 
 APIM_API = "2025-09-01-preview"
@@ -118,18 +118,18 @@ def verify_catalog(manifest, workspace, key, reviewed, asset, fetch):
             or asset["support"] != reviewed["support"] or asset["endpoints"] != [reviewed["endpoint"]]
             or asset["metadata"].get("toolContractSha256") != reviewed["tool_contract_sha256"]):
         raise ValueError("API Center asset kind, ownership, URL or reviewed tool digest differs")
-    active = [row for row in asset["deployments"] if row["properties"]["state"].lower() == "active"]
+    visible = [row for row in asset["deployments"] if advertised(row)]
     asset_id = f"{workspace}/apis/{key}"
     deployment_id = f"{asset_id}/deployments/{reviewed['deployment']}"
-    if len(active) != 1 or active[0]["id"].lower() != deployment_id.lower():
-        raise ValueError("API Center active deployment differs from the reviewed deployment")
-    props = active[0]["properties"]
+    if len(visible) != 1 or visible[0]["id"].lower() != deployment_id.lower():
+        raise ValueError("API Center advertised deployment differs from the reviewed deployment")
+    props = visible[0]["properties"]
     environment_id = f"{workspace}/environments/{reviewed['environment']}"
     version_id = f"{asset_id}/versions/{reviewed['version']}"
     definition_id = f"{version_id}/definitions/{reviewed['definition']}"
     if (center_ref(workspace, props["environmentId"]).lower() != environment_id.lower()
             or center_ref(workspace, props["definitionId"]).lower() != definition_id.lower()):
-        raise ValueError("API Center active deployment points to the wrong environment or definition")
+        raise ValueError("API Center advertised deployment points to the wrong environment or definition")
     arm_get(manifest, environment_id, API, fetch)
     version = arm_get(manifest, version_id, API, fetch)
     arm_get(manifest, definition_id, API, fetch)

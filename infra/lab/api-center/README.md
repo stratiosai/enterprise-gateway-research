@@ -58,4 +58,15 @@ python3 scripts/catalog.py verify --run "$RUN" --plan "$PROMOTION_JSON" \
 
 Verification reads API Center and each exact APIM source within the same approved Entra tenant. A federated team can use a separate subscription. The matching fields include current online HTTPS MCP revision, backend reference, approved API policy, catalog owner and support, active deployment, version, environment and definition reference. It refuses changed policies, stale references, duplicate deployments and unreviewed inventory drift. Curated verification has one active deployment per asset in this pilot. A second team submits its own promotion and release binding. [APIM API readback](https://learn.microsoft.com/en-us/rest/api/apimanagement/api/get?view=rest-apimanagement-2025-09-01-preview)
 
-The receipt compares control-plane metadata. It uses the stored tool digest as approval metadata. Verify the actual tool schema, gateway policy inheritance, reader discovery, protected invocation through the published host, and route withdrawal in their own tests. This verifier does not grant access or change catalog state.
+Azure can return a deployment with `isDefault` and omit `state`, even when it was written as active. Verification treats every such deployment as potentially advertised and rejects a second deployment even if its `isDefault` is false. The receipt compares control-plane metadata. It uses the stored tool digest as approval metadata. Verify the actual tool schema, gateway policy inheritance, reader discovery, protected invocation through the published host, and route withdrawal in their own tests. This verifier does not grant access or change catalog state.
+
+## Rehearse deployment readback and withdrawal
+
+Use a fresh, disposable Free catalog under the checked budget. This fixture writes three metadata schemas, one test environment and one asset. It creates and verifies two successive version and definition references and withdraws each deployment. The URL uses the reserved `.invalid` domain. The fixture never contacts it. It preserves the catalog's original sample and checks that it can no longer see each deployment after withdrawal.
+
+```sh
+python3 scripts/catalog_deployment_fixture.py --run "$RUN"
+python3 scripts/protected_stage.py cleanup --run "$RUN"
+```
+
+Run cleanup even if rehearsal fails. The deployment receipt records the catalog surface only. The actual APIM source, portal reader and runtime request must be proven separately.

@@ -82,6 +82,18 @@ def compare(expected, assets):
     return {"matching": matching, "differences": problems}
 
 
+def advertised(deployment):
+    properties = deployment["properties"]
+    state = properties.get("state")
+    if isinstance(state, str) and state.lower() in ("active", "inactive"):
+        return state.lower() == "active"
+    if state is None and type(properties.get("isDefault")) is bool:
+        # Azure can project isDefault without state. Treat every such returned
+        # deployment as potentially advertised, regardless of its default flag.
+        return True
+    raise ValueError("unexpected deployment state or projection")
+
+
 def inventory(manifest, fetch=az, *, details=False):
     root = rg_scope(manifest) + f"/providers/Microsoft.ApiCenter/services/{manifest['run']}-inventory"
     live = fetch(manifest, "rest", "--method", "get", "--url", f"{ARM}{root}?api-version={API}")
@@ -103,13 +115,8 @@ def inventory(manifest, fetch=az, *, details=False):
                 if (not re.fullmatch(r"[A-Za-z0-9-]{3,90}", name)
                         or deployment["id"].lower() != f"{asset_id}/deployments/{name}".lower()):
                     raise ValueError("unexpected deployment identity in scoped catalog")
-            deployment_properties = deployment["properties"]
-            state = deployment_properties["state"].lower()
-            if state == "inactive":
-                continue
-            if state != "active":
-                raise ValueError("unexpected deployment state")
-            urls.extend(endpoint(url) for url in deployment_properties["server"]["runtimeUri"])
+            if advertised(deployment):
+                urls.extend(endpoint(url) for url in deployment["properties"]["server"]["runtimeUri"])
         metadata = props.get("customProperties") or {}
         entries.append({"key": key, "kind": props["kind"].lower(), "owner": metadata.get("owner"),
                         "support": metadata.get("supportQueue"), "endpoints": sorted(urls)})
