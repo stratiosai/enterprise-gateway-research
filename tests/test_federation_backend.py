@@ -30,7 +30,7 @@ class FixtureTest(TestCase):
             request["id"] = rpc_id
         body = json.dumps(request).encode()
         environ = {"SCRIPT_NAME": "", "QUERY_STRING": "", "REQUEST_METHOD": "POST", "PATH_INFO": "/mcp", "CONTENT_TYPE": "application/json",
-                   "CONTENT_LENGTH": str(len(body)), "wsgi.input": io.BytesIO(body), "HTTP_X_MCP_REQUEST_ID": self.rid}
+                   "CONTENT_LENGTH": str(len(body)), "wsgi.input": io.BytesIO(body), "HTTP_X_MCP_REQUEST_ID": self.rid, "HTTP_X_MCP_CASE_REF": self.rid}
         setup_testing_defaults(environ)
         outer = {}
 
@@ -56,7 +56,10 @@ class FixtureTest(TestCase):
         self.assertEqual(fixture.SEARCH, federation.SEARCH)
         response, payload = self.call("tools/call", {"name": "hf_repo_info", "arguments": fixture.LOOKUP})
         self.assertEqual(response, "200 OK")
-        self.assertEqual(json.loads(payload["result"]["content"][0]["text"])["source"], "synthetic")
+        body = json.loads(payload["result"]["content"][0]["text"])
+        self.assertEqual(body["source"], "synthetic")
+        self.assertEqual(body["evidence"], payload["result"]["_meta"])
+        self.assertEqual(body["evidence"]["gatewayRequestId"], self.rid)
         self.assertEqual(self.counts("hf_repo_info"), (1, 1))
         self.call("tools/call", {"name": "hf_repo_info", "arguments": fixture.LOOKUP})
         self.assertEqual(self.counts("hf_repo_info"), (2, 2))

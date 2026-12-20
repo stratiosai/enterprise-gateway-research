@@ -49,7 +49,7 @@ run "default_deny_foundation" {
     condition = (
       azurerm_api_management.lab.sku_name == "Developer_1" &&
       strcontains(azurerm_api_management_policy.foundation.xml_content, "403") &&
-      length(azapi_resource.catalog) == 0 &&
+      length(azapi_resource.catalog) == 0 && length(azapi_resource.federation) == 0 &&
       length(azurerm_api_management_api_policy.catalog) == 0
     )
     error_message = "The foundation must use one Developer unit and publish no route."
@@ -72,4 +72,75 @@ run "attach_catalog" {
     )
     error_message = "Attach one protected route without request body logging."
   }
+}
+
+
+run "attach_federation_route" {
+  command = plan
+
+  override_data {
+    target = data.azapi_resource.federation_origin[0]
+    values = {
+      output = {
+        properties = { configuration = { ingress = { fqdn = "federation.some-environment.eastus.azurecontainerapps.io" } } }
+        tags = {
+          purpose    = "enterprise-gateway-disposable-lab"
+          run        = "eg-123456789abc"
+          expires_at = "2026-12-20T04:00:00Z"
+        }
+      }
+    }
+  }
+
+  variables {
+    federation = {
+      origin = "https://federation.some-environment.eastus.azurecontainerapps.io"
+      client_ids = [
+        "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+        "11111111-1111-1111-1111-111111111111",
+        "22222222-2222-2222-2222-222222222222",
+      ]
+    }
+  }
+
+  assert {
+    condition = (
+      length(azapi_resource.catalog) == 0 &&
+      azapi_resource.federation[0].name == "hf-lab" &&
+      azapi_resource.federation[0].body.properties.serviceUrl == var.federation.origin &&
+      azapi_resource.federation[0].body.properties.mcpProperties.transportType == "streamable" &&
+      azapi_resource.federation[0].body.properties.mcpProperties.endpoints[0].name == "message" &&
+      one(azurerm_api_management_api_diagnostic.federation[0].frontend_request).body_bytes == 0 &&
+      one(azurerm_api_management_api_diagnostic.federation[0].backend_response).body_bytes == 0 &&
+      length(local.federation_revision) == 64
+    )
+    error_message = "Publish a separately scoped MCP fixture with a bound origin, diagnostics and no payload logging."
+  }
+}
+
+run "reject_federation_origin_outside_run" {
+  command = plan
+
+  override_data {
+    target = data.azapi_resource.federation_origin[0]
+    values = {
+      output = {
+        properties = { configuration = { ingress = { fqdn = "federation.some-environment.eastus.azurecontainerapps.io" } } }
+        tags = {
+          purpose    = "enterprise-gateway-disposable-lab"
+          run        = "eg-123456789abc"
+          expires_at = "2026-12-20T04:00:00Z"
+        }
+      }
+    }
+  }
+
+  variables {
+    federation = {
+      origin     = "https://other.some-environment.eastus.azurecontainerapps.io"
+      client_ids = ["aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"]
+    }
+  }
+
+  expect_failures = [azapi_resource.federation]
 }

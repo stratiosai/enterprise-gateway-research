@@ -93,6 +93,7 @@ def create_app(verify_gateway, validate_user, permitted_clients, ledger):
         if rpc_method == "tools/call":
             try:
                 request_id = app_id(environ.get("HTTP_X_MCP_REQUEST_ID", ""))
+                case_ref = app_id(environ.get("HTTP_X_MCP_CASE_REF", ""))
             except ValueError:
                 return send(start, "400 Bad Request")
             event_id = str(uuid4())
@@ -137,9 +138,10 @@ def create_app(verify_gateway, validate_user, permitted_clients, ledger):
             ledger.record(request_id, event_id, "completed", known_tool)
         except AzureError:
             return send(start, "503 Service Unavailable")
+        identifiers = {"labExecutionId": event_id, "gatewayRequestId": request_id, "caseRef": case_ref}
         return rpc(start, request, result={
-            "content": [{"type": "text", "text": json.dumps(result)}],
-            "_meta": {"labExecutionId": event_id},
+            "content": [{"type": "text", "text": json.dumps(result | {"evidence": identifiers})}],
+            "_meta": identifiers,
         })
 
     return application

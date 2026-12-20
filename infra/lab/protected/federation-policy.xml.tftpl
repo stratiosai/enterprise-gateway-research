@@ -1,0 +1,159 @@
+<policies>
+  <inbound>
+    <validate-azure-ad-token tenant-id="${tenant_id}" header-name="Authorization"
+        failed-validation-httpcode="401" failed-validation-error-message="Unauthorized"
+        output-token-variable-name="federation-caller">
+      <client-application-ids>
+%{ for id in client_ids ~}
+        <application-id>${id}</application-id>
+%{ endfor ~}
+      </client-application-ids>
+      <audiences><audience>${audience}</audience></audiences>
+      <required-claims>
+        <claim name="ver" match="all"><value>2.0</value></claim>
+        <claim name="scp" match="any" separator=" "><value>Mcp.Invoke</value></claim>
+        <claim name="roles" match="any"><value>Mcp.Reader</value><value>Mcp.Analyst</value></claim>
+      </required-claims>
+    </validate-azure-ad-token>
+    <set-variable name="federation-case-ref" value='@{
+      var raw = context.Request.Headers.GetValueOrDefault("x-mcp-case-ref", "");
+      Guid parsed;
+      if (raw.Length == 36 &amp;&amp; Guid.TryParseExact(raw, "D", out parsed) &amp;&amp; parsed != Guid.Empty) { return parsed.ToString(); }
+      return context.RequestId.ToString();
+    }' />
+    <choose>
+      <when condition='@(context.Request.Method != "POST")'>
+        <return-response>
+          <set-status code="405" reason="Method Not Allowed" />
+          <set-header name="Allow" exists-action="override"><value>POST</value></set-header>
+        </return-response>
+      </when>
+      <when condition='@(!context.Request.Headers.GetValueOrDefault("Content-Type", "").Split((char)59)[0].Trim().Equals("application/json", StringComparison.OrdinalIgnoreCase))'>
+        <return-response><set-status code="415" reason="Unsupported Media Type" /></return-response>
+      </when>
+    </choose>
+    <validate-content unspecified-content-type-action="ignore" max-size="16384" size-exceeded-action="prevent" />
+    <set-variable name="federation-decision" value='@{
+      var caller = (Jwt)context.Variables["federation-caller"];
+      var roles = caller.Claims.GetValueOrDefault("roles", "").Split((char)44);
+      var audit = new JObject();
+      audit["requestId"] = context.RequestId.ToString();
+      audit["clientCaseRef"] = (string)context.Variables["federation-case-ref"];
+      audit["gatewayResourceId"] = "${gateway_id}";
+      audit["gatewaySub"] = "${subscription_id}";
+      audit["tid"] = caller.Claims.GetValueOrDefault("tid", "");
+      audit["userOid"] = caller.Claims.GetValueOrDefault("oid", "");
+      audit["clientId"] = caller.Claims.GetValueOrDefault("azp", "");
+      var audiences = caller.Audiences.ToArray();
+      audit["audience"] = audiences.Length == 1 ? audiences[0] : "";
+      audit["roles"] = new JArray(roles);
+      audit["policyVersion"] = "${policy_revision}";
+      audit["decision"] = "deny";
+      audit["branch"] = "deny_pre_forward";
+
+      try {
+        var raw = context.Request.Body.As&lt;string&gt;(preserveContent: true);
+        if (raw == null || Encoding.UTF8.GetByteCount(raw) &gt; 16384) {
+          audit["reason"] = "invalid_request";
+          return audit.ToString(Newtonsoft.Json.Formatting.None);
+        }
+        var message = JObject.Parse(raw);
+        if ((string)message["jsonrpc"] != "2.0") {
+          audit["reason"] = "invalid_request";
+          return audit.ToString(Newtonsoft.Json.Formatting.None);
+        }
+        var method = (string)message["method"];
+        if (method == "tools/call" || method == "initialize" || method == "tools/list" || method == "notifications/initialized") {
+          audit["method"] = method;
+        }
+        if (roles.Length != 1 || (roles[0] != "Mcp.Reader" &amp;&amp; roles[0] != "Mcp.Analyst") ||
+            caller.Claims.GetValueOrDefault("idtyp", "") == "app" || string.IsNullOrEmpty((string)audit["userOid"]) ||
+            (string)audit["audience"] != "${audience}") {
+          audit["reason"] = "ineligible_caller";
+          return audit.ToString(Newtonsoft.Json.Formatting.None);
+        }
+        if (method == "tools/call") {
+          var parameters = message["params"] as JObject;
+          var tool = parameters == null ? null : (string)parameters["name"];
+          var args = parameters == null ? null : parameters["arguments"] as JObject;
+          if (tool != "hf_repo_info" &amp;&amp; tool != "hf_models_search") {
+            audit["reason"] = "unapproved_tool";
+            return audit.ToString(Newtonsoft.Json.Formatting.None);
+          }
+          audit["tool"] = tool;
+          var expected = tool == "hf_repo_info" ? JObject.Parse("${lookup_json_cs}") : JObject.Parse("${search_json_cs}");
+          if (args == null || !JToken.DeepEquals(args, expected)) {
+            audit["reason"] = "invalid_arguments";
+            return audit.ToString(Newtonsoft.Json.Formatting.None);
+          }
+          var canonical = new JObject();
+          foreach (var key in args.Properties().Select(property => property.Name).OrderBy(key => key, StringComparer.Ordinal)) {
+            canonical[key] = args[key];
+          }
+          using (var hash = System.Security.Cryptography.SHA256.Create()) {
+            var bytes = Encoding.UTF8.GetBytes(canonical.ToString(Newtonsoft.Json.Formatting.None));
+            audit["argumentsSha256"] = BitConverter.ToString(hash.ComputeHash(bytes)).Replace("-", "").ToLowerInvariant();
+          }
+          if (tool == "hf_models_search" &amp;&amp; roles[0] != "Mcp.Analyst") {
+            audit["reason"] = "missing_analyst";
+            return audit.ToString(Newtonsoft.Json.Formatting.None);
+          }
+        } else if (method != "initialize" &amp;&amp; method != "tools/list" &amp;&amp; method != "notifications/initialized") {
+          audit["reason"] = "unknown_method";
+          return audit.ToString(Newtonsoft.Json.Formatting.None);
+        }
+
+        audit["decision"] = "allow";
+        audit["branch"] = "allow_pre_forward";
+        audit["reason"] = "allowed";
+      } catch {
+        audit["reason"] = "invalid_request";
+      }
+      return audit.ToString(Newtonsoft.Json.Formatting.None);
+    }' />
+    <choose>
+      <when condition='@((string)JObject.Parse((string)context.Variables["federation-decision"])["method"] == "tools/call")'>
+        <trace source="federation-mcp" severity="information">
+          <message>mcp.decision</message>
+          <metadata name="audit" value='@((string)context.Variables["federation-decision"])' />
+        </trace>
+      </when>
+    </choose>
+    <choose>
+      <when condition='@((string)JObject.Parse((string)context.Variables["federation-decision"])["decision"] != "allow")'>
+        <return-response>
+          <set-status code="403" reason="Forbidden" />
+          <set-header name="x-mcp-request-id" exists-action="override"><value>@(context.RequestId.ToString())</value></set-header>
+          <set-header name="x-mcp-case-ref" exists-action="override"><value>@((string)context.Variables["federation-case-ref"])</value></set-header>
+          <set-header name="Content-Type" exists-action="override"><value>application/json</value></set-header>
+          <set-body>@{
+            var body = new JObject();
+            body["error"] = "mcp_policy_denied";
+            body["request_id"] = context.RequestId.ToString();
+            body["case_ref"] = (string)context.Variables["federation-case-ref"];
+            return body.ToString(Newtonsoft.Json.Formatting.None);
+          }</set-body>
+        </return-response>
+      </when>
+    </choose>
+    <set-variable name="federation-original-authorization" value='@(context.Request.Headers.GetValueOrDefault("Authorization", ""))' />
+    <authentication-managed-identity resource="api://${audience}" client-id="${gateway_client_id}"
+        output-token-variable-name="federation-forward-token" ignore-error="false" />
+    <set-header name="Authorization" exists-action="override">
+      <value>@((string)context.Variables["federation-original-authorization"])</value>
+    </set-header>
+    <set-header name="x-catalog-gateway-authorization" exists-action="override">
+      <value>@("Bearer " + (string)context.Variables["federation-forward-token"])</value>
+    </set-header>
+    <set-header name="x-mcp-request-id" exists-action="override"><value>@(context.RequestId.ToString())</value></set-header>
+    <set-header name="x-mcp-case-ref" exists-action="override"><value>@((string)context.Variables["federation-case-ref"])</value></set-header>
+  </inbound>
+  <backend><forward-request timeout="45" buffer-response="false" /></backend>
+  <outbound>
+    <set-header name="x-mcp-request-id" exists-action="override"><value>@(context.RequestId.ToString())</value></set-header>
+    <set-header name="x-mcp-case-ref" exists-action="override"><value>@((string)context.Variables["federation-case-ref"])</value></set-header>
+  </outbound>
+  <on-error>
+    <set-header name="x-mcp-request-id" exists-action="override"><value>@(context.RequestId.ToString())</value></set-header>
+  </on-error>
+</policies>
