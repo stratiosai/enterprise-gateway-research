@@ -12,6 +12,7 @@ from tenant_preflight import GRAPH, ReadFailure, call, read_list
 
 OBSERVABILITY = "9b975845-388f-4429-889e-eab1ef63949c"
 MICROSOFT_CLI = "f54280f4-395e-4ea8-9e48-bf2d4952aa14"
+TOOLING_GATEWAY = "ea9ffc3e-8a23-4a7d-836d-234d7c7565c1"
 WRITE = "Agent365.Observability.OtelWrite"
 SKU_NAMES = {"AGENT_365", "MICROSOFT_365_E7"}
 AGENT_PLAN = "d0ce5ebb-9db0-491f-b780-8973a1d815fe"
@@ -115,7 +116,7 @@ def permission_diff(fetch, route, caller, resource):
             "user_specific_grants": len(users), "additional_resource_permissions": len(scopes - {WRITE})}
 
 
-def inventory(fetch, tenant, *, app=None, route=None, package=None, check_catalog=False):
+def inventory(fetch, tenant, *, app=None, route=None, package=None, check_catalog=False, check_tooling_gateway=False):
     results = {"entitlement": inspect(lambda: entitlement(fetch)),
                "local_agent365_cli": {"state": "installed" if shutil.which("a365") else "not_installed"},
                "telemetry": {"state": "fresh_invocation_and_destination_readback_required"}}
@@ -126,6 +127,8 @@ def inventory(fetch, tenant, *, app=None, route=None, package=None, check_catalo
 
     results["microsoft_managed_cli_principal"] = inspect(lambda: visible(MICROSOFT_CLI))
     results["observability_resource"] = inspect(lambda: visible(OBSERVABILITY))
+    if check_tooling_gateway:
+        results["tooling_gateway_principal"] = inspect(lambda: visible(TOOLING_GATEWAY))
     if check_catalog or package:
         results["catalog"] = inspect(lambda: catalog(fetch, package))
 
@@ -154,6 +157,7 @@ def main():
     parser.add_argument("--route", choices=ROUTES)
     parser.add_argument("--package-id")
     parser.add_argument("--check-catalog", action="store_true")
+    parser.add_argument("--check-tooling-gateway", action="store_true", help="read the exact Microsoft BYO service principal")
     args = parser.parse_args()
     if not re.fullmatch(r"[a-z][a-z0-9-]{2,59}", args.run) or bool(args.app_id) != bool(args.route):
         parser.error("provide a run alias and supply the app ID and telemetry route together")
@@ -169,7 +173,8 @@ def main():
 
         directory = ROOT / ".local" / "agent365" / args.run
         with run_lock(directory):
-            checks = inventory(fetch, tenant, app=app, route=args.route, package=package, check_catalog=args.check_catalog)
+            checks = inventory(fetch, tenant, app=app, route=args.route, package=package,
+                               check_catalog=args.check_catalog, check_tooling_gateway=args.check_tooling_gateway)
             receipt = directory / "readback.json"
             write_once(receipt, {"lane": args.lane, "utc": utc().isoformat(),
                                  "tenant": tenant, "subscription": subscription, "app_id": app,

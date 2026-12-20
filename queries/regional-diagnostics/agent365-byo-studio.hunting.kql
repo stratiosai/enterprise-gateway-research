@@ -1,0 +1,7 @@
+// Replace the explicit UTC window and synthetic tool string with owner-reviewed values.
+// Candidate discovery only. Inspect the native event in Defender before projecting exact identifiers.
+CloudAppEvents
+| where Timestamp between (datetime(<start-utc>) .. datetime(<end-utc>))
+| where ActionType == "ExecuteToolByGateway" and RawEventData contains "<synthetic-tool>"
+| project Timestamp, ActionType, ReportId, EventFieldNames=bag_keys(todynamic(RawEventData))
+| take 51

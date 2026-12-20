@@ -135,3 +135,37 @@ Collect these five arrays from their respective sources. Use `baseline`, `blocke
 | `backend_counts` | Independently filter the synthetic tool execution ledger by every `attempt_id` and exact `resource`. Record `case`, `attempt_id`, `resource`, bounded UTC `start` and `end`, `complete_through`, and integer `executions`. Prove source completeness through the window before entering zero. The successful requests before, during and after the block serve as positive controls. |
 
 A successful match proves the five recorded cases for the reviewed caller and endpoints. Obtain separate evidence for every additional approved caller or network path before claiming coverage. A direct endpoint that is unreachable at the network layer needs its own scoped network-denial proof. Off-network traffic to public vendor MCP endpoints remains outside this Azure test.
+
+## Prove a Studio invocation through the BYO Tooling Gateway
+
+Keep this proof separate from native Agent 365 control of an Azure APIM server. Microsoft currently lists Copilot Studio, Visual Studio Code, Claude Code and GitHub Copilot CLI for preview BYO use. Foundry and Microsoft 365 Declarative Agents are excluded. Codex desktop is absent from the supported list. Use a dedicated, synthetic public HTTPS test endpoint with Entra authentication. Keep internal origins behind their existing private and identity controls. Server approval and Entra consent precede use, and the preview does not support republishing a new version of the same registration. [Microsoft BYO MCP support and prerequisites](https://learn.microsoft.com/en-us/microsoft-agent-365/admin/manage-byo-mcp-server)
+
+### Prepare the one-server registration
+
+Use a private JSON binding with `lane: lab`, `run`, `tenant_id`, `client: copilot-studio`, `auth_type: EntraOAuth`, `server_name` equal to the run alias plus `-byo`, the approved `server_url`, `publisher`, `tool`, `audience_app_id` and `remote_scope` equal to `api://<audience_app_id>/.default`. Confirm the synthetic endpoint accepts only the approved Entra flow and has independently reviewed audience and caller restrictions before requesting publication.
+
+```sh
+umask 077
+python3 scripts/tooling_gateway.py prepare --binding "$PRIVATE_BYO_BINDING" --out "$PRIVATE_REGISTRATION"
+a365 develop-mcp register-external-mcp-server -f "$PRIVATE_REGISTRATION"
+```
+
+The first command creates the secret-free registration JSON locally. The second is the authorized operator's tenant action after prerequisite and endpoint review. Use `scripts/agents.py --check-tooling-gateway --check-catalog` with the normal tenant and subscription arguments for read-only prerequisite evidence. An authorized admin reviews the request and grants the required consent. In Studio, add the MCP server by choosing the approved entry from the registry. Run the synthetic tool once and retain the Studio execution receipt. [Registration and Studio selection steps](https://learn.microsoft.com/en-us/microsoft-agent-365/admin/manage-byo-mcp-server#use-an-approved-mcp-server)
+
+### Verify the registry, Studio and Defender receipts
+
+Add `registry_id`, `environment_id`, `agent_id`, `expected_result_sha256`, a completed UTC `start` and `end` window of at most 30 minutes and `join_kind` (`request_id` or `trace_span`) to the binding. Set the expected hash from the reviewed synthetic result. Use the same canonical result encoding when projecting the Studio tool result. Keep raw prompts, results and credentials in their approved systems.
+
+| Source | Minimum projection |
+| --- | --- |
+| Microsoft 365 registry | `tenant_id`, `registry_id`, `tool`, `server_url`, `remote_scope`, normalized `status`, `consent_verified`, and `observed_utc`. Record current approval and consent before the invocation. |
+| Studio execution | `tenant_id`, `registry_id`, `environment_id`, `agent_id`, `tool`, `client`, `selection`, `outcome`, `result_sha256`, `started_utc`, `finished_utc`, `execution_reference` and the shared native request ID or trace and span pair. Set `selection: m365_registry` only after confirming the selected registry entry. |
+| Defender Advanced Hunting | Array with `tenant_id`, `registry_id`, `agent_id`, `tool`, `action_type`, `report_id`, `utc` and the same native correlation fields. Use the [bounded candidate query](../queries/regional-diagnostics/agent365-byo-studio.hunting.kql) and inspect the event under the SOC reader. |
+
+```sh
+python3 scripts/tooling_gateway.py verify --binding "$PRIVATE_BYO_BINDING" \
+  --registry "$PRIVATE_REGISTRY_RECEIPT" --studio "$PRIVATE_STUDIO_RECEIPT" \
+  --hunting "$PRIVATE_DEFENDER_PROJECTION" --out "$PRIVATE_BYO_RECEIPT"
+```
+
+Microsoft's documented hunting example identifies Tooling Gateway execution with `ExecuteToolByGateway`. The query helps find candidates. If the two source exports do not expose a common native request ID or exact trace and span, leave correlation open. A tool name, nearby timestamp or shared trace by itself cannot establish traversal. Remove only the owned test registration through the owner workflow and close any remote endpoint and credential separately. [Defender Tooling Gateway activity and registration removal](https://learn.microsoft.com/en-us/microsoft-agent-365/admin/manage-byo-mcp-server#monitor-and-observe-mcp-server-activity)
