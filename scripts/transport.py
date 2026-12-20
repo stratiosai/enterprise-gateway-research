@@ -148,6 +148,7 @@ def stream_call(parts, credential, timeout, hold, first_max, gap_max, *, disconn
                 progress.append((arrived, event["progress"]))
                 require(progress[0][0] <= first_max, "first progress missed latency target")
                 if disconnect:
+                    stop_reading(wire)
                     return {"request_id": request_id, "disconnect_after_progress": True}
                 continue
             result = rpc_result(body, request_id)
@@ -168,6 +169,7 @@ def stream_call(parts, credential, timeout, hold, first_max, gap_max, *, disconn
 
 
 def verify(parts, credential, timeout, hold, first_max, gap_max, require_challenge):
+    started = datetime.now(timezone.utc)
     if require_challenge:
         with post(parts, "tools/list", {}, "", timeout) as (response, _, _, _):
             challenge = response.headers.get("WWW-Authenticate", "")
@@ -184,6 +186,7 @@ def verify(parts, credential, timeout, hold, first_max, gap_max, require_challen
     cancelled = stream_call(parts, credential, timeout, hold, first_max, gap_max, disconnect=True)
     retry = stream_call(parts, credential, timeout, hold, first_max, gap_max)
     return {"protocol": VERSION, "challenge_verified": require_challenge,
+            "started_utc": started.isoformat(), "finished_utc": datetime.now(timezone.utc).isoformat(),
             "first": first, "client_disconnect": cancelled, "fresh_request": retry,
             "server_cancellation_verified": False}
 

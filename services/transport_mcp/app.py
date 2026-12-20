@@ -35,13 +35,14 @@ def timed_response(request_id, nonce, hold):
             time.sleep(hold / 2)
             yield b": heartbeat\n\n"
             time.sleep(hold / 2)
-        yield sse({"jsonrpc": "2.0", "id": request_id,
-                   "result": {"content": [], "structuredContent": {"nonce": nonce}}})
     except GeneratorExit:
-        LOG.info(json.dumps({"request_id": request_id, "outcome": "stream_closed_before_result"}))
+        LOG.info(json.dumps({"event": "transport_probe_terminal", "request_id": request_id,
+                             "outcome": "stream_closed_before_result"}))
         raise
-    else:
-        LOG.info(json.dumps({"request_id": request_id, "outcome": "result_yielded"}))
+    LOG.info(json.dumps({"event": "transport_probe_terminal", "request_id": request_id,
+                         "outcome": "result_yielded"}))
+    yield sse({"jsonrpc": "2.0", "id": request_id,
+               "result": {"content": [], "structuredContent": {"nonce": nonce}}})
 
 
 def create_app(verify, verify_gateway, metadata_url):

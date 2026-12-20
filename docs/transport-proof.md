@@ -10,7 +10,7 @@ From the root, use the service test environment with the requirements installed.
 .local/service-tests/bin/python -m unittest discover -s tests -p test_transport.py -v
 ```
 
-The suite starts real loopback HTTP servers. It runs the deployed fixture application with stubbed auth, uses a challenge control, rejects an intentionally buffered response and rejects a progress notification that belongs to a different request. Authenticating against Entra and the managed gateway is part of the live run.
+The suite starts real loopback HTTP servers. It runs the fixture application with stubbed auth, uses a challenge control, rejects an intentionally buffered response and rejects a progress notification that belongs to a different request. It joins the actual runtime terminal events for the first call, disconnect and fresh call. Authenticating against Entra and the managed gateway is part of the live run.
 
 ## Wire the disposable cloud lane
 
@@ -27,4 +27,25 @@ python3 scripts/transport.py --url "$APPROVED_FIXTURE_URL" \
 
 The client requires an unauthenticated Bearer resource-metadata challenge and an authorized catalog exposing only the read-only fixture. It checks matching progress tokens, a heartbeat during the quiet interval and a terminal response for the right request. It disconnects a second call during progress and sends a fresh synthetic request. It records request IDs and measured times without saving tokens, response bodies, argument values or session identifiers. Individual case failures keep the run open.
 
-5. Join the disconnect request ID to runtime logs and require `stream_closed_before_result` before crediting server-side cancellation. Separately record the active gateway and edge policy, verify direct origin refusal, repeat on supported real client paths, and compare longer streaming durations to the service target. Preserve evidence and remove the disposable resources. Client-side disconnect and successful retry alone prove client behavior. A cloud run, supported client inventory and joined cancellation receipt remain required for M04.06 acceptance.
+5. Collect terminal events from the approved runtime's Log Analytics workspace. Save the original query result as private evidence. For the legacy Container Apps log table used in the lab, substitute the exact run UTC bounds, resource ARM ID, app and three request IDs. Use the probe's finish time plus 30 seconds as the upper bound and poll again if ingestion is delayed. Keep duplicates in the projection.
+
+```kusto
+ContainerAppConsoleLogs_CL
+| where TimeGenerated between (datetime(<start>) .. datetime(<finish-plus-30s>))
+| where ContainerAppName_s == "<app>" and _ResourceId =~ "<resource-arm-id>"
+| extend d = parse_json(extract(@"(\{.*\})$", 1, Log_s))
+| where d.event == "transport_probe_terminal"
+| where tostring(d.request_id) in ("<first-id>", "<disconnect-id>", "<fresh-id>")
+| project app=ContainerAppName_s, resource_id=_ResourceId, event_utc=TimeGenerated,
+          event=tostring(d.event), request_id=tostring(d.request_id), outcome=tostring(d.outcome)
+```
+
+Save the projected rows as a private JSON array. The verifier requires one terminal event per attempt, with a cancellation for the disconnect and a result for each completed control. It rejects duplicate or contradictory outcomes and a different runtime scope. Review the projection against the original query before accepting the receipt.
+
+```sh
+python3 scripts/verify_transport_runtime.py --probe "$PRIVATE_EVIDENCE/transport.json" \
+  --runtime "$PRIVATE_EVIDENCE/runtime-projection.json" --resource-id "$APPROVED_RESOURCE_ID" \
+  --app "$APPROVED_APP" --out "$PRIVATE_EVIDENCE/runtime-join.json"
+```
+
+6. Separately record the active gateway and edge policy, verify direct origin refusal, repeat on supported real client paths, and compare longer streaming durations to the service target. Preserve evidence and remove the disposable resources. M04.06 requires a cloud run, a supported client inventory and a joined cancellation receipt from the live runtime.

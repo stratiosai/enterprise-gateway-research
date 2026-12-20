@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -5,13 +6,15 @@ import sys
 import threading
 import time
 import unittest
+from uuid import uuid4
 from wsgiref.simple_server import make_server
 
 from services.shared.entra import Unauthorized
-from services.transport_mcp.app import create_app
+from services.transport_mcp.app import create_app, timed_response
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import transport
+from verify_transport_runtime import verify as verify_runtime
 
 
 class Fixture(BaseHTTPRequestHandler):
@@ -105,12 +108,38 @@ class TransportTests(unittest.TestCase):
             thread.start()
             try:
                 parts = transport.target(f"http://127.0.0.1:{server.server_port}/mcp", True)
-                receipt = transport.verify(parts, "", 4, .2, 1, 1, False)
+                with self.assertLogs("services.transport_mcp.app", "INFO") as logs:
+                    receipt = transport.verify(parts, "", 4, .2, 1, 1, False)
                 self.assertEqual(receipt["first"]["progress_events"], 2)
                 self.assertEqual(receipt["fresh_request"]["heartbeats"], 2)
+                resource = f"/subscriptions/{uuid4()}/resourceGroups/lab/providers/Microsoft.App/containerApps/probe"
+                rows = [json.loads(record.getMessage()) | {
+                    "app": "probe", "resource_id": resource,
+                    "event_utc": datetime.fromtimestamp(record.created, timezone.utc).isoformat(),
+                } for record in logs.records]
+                joined = verify_runtime(receipt, rows, resource, "probe")
+                self.assertTrue(joined["server_cancellation_verified"], joined)
+                cancellation = receipt["client_disconnect"]["request_id"]
+                cancelled = next(row for row in rows if row["request_id"] == cancellation)
+                missing = verify_runtime(receipt, [row for row in rows if row != cancelled], resource, "probe")
+                self.assertEqual(missing["attempts"]["client_disconnect"]["status"], "missing")
+                conflict = verify_runtime(receipt, rows + [cancelled | {"outcome": "result_yielded"}],
+                                          resource, "probe")
+                self.assertFalse(conflict["server_cancellation_verified"])
+                with self.assertRaisesRegex(ValueError, "outside the approved"):
+                    verify_runtime(receipt, rows + [cancelled | {"app": "unapproved"}], resource, "probe")
             finally:
                 server.shutdown()
                 thread.join()
+
+    def test_closing_after_terminal_yield_does_not_report_cancellation(self):
+        response = timed_response("a" * 32, "b" * 32, 0)
+        with self.assertLogs("services.transport_mcp.app", "INFO") as logs:
+            for _ in range(5):
+                next(response)
+            response.close()
+        self.assertEqual([json.loads(record.getMessage())["outcome"] for record in logs.records],
+                         ["result_yielded"])
 
     def test_fixture_requires_gateway_and_caller_independently(self):
         def check(value):
