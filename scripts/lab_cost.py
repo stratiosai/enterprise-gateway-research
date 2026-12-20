@@ -14,6 +14,10 @@ ROOT = Path(__file__).resolve().parents[1]
 PROFILES = ROOT / "infra/lab/profiles/cost.json"
 PRICES = "https://prices.azure.com/api/retail/prices"
 CENT = Decimal("0.01")
+WAF_PROFILE = "edge-waf"
+WAF_FIXED_METER = "Standard Fixed Cost"
+WAF_CAPACITY_METER = "Standard Capacity Units"
+WAF_MIN_CAPACITY = Decimal("10")
 
 
 def number(value):
@@ -78,6 +82,30 @@ def validate_scope(profile, region, hours):
         raise ValueError("duration must be positive and within the profile lease limit")
 
 
+def check_private_waf_quote(components, hours):
+    waf = components["waf"]
+    meters = waf["meters"]
+    names = {row["meter"] for row in meters}
+    if (waf["source"] != PRICES or waf["instances"] != 1 or len(meters) != 2
+            or names != {WAF_FIXED_METER, WAF_CAPACITY_METER}):
+        raise ValueError("private edge requires both retail meters for one WAF v2 instance")
+    total_usd = Decimal("0")
+    for line in meters:
+        rate = number(line["unit_usd"])
+        quantity = number(line["quantity"])
+        fixed = line["meter"] == WAF_FIXED_METER
+        if (line["product"] != "Application Gateway WAF v2" or line["sku"] != "Standard"
+                or line["unit"] != "1/Hour" or not rate or not re.fullmatch(r"[0-9a-f-]{36}", line["meter_id"])
+                or (quantity != hours if fixed else quantity < WAF_MIN_CAPACITY * hours)
+                or number(line["usd"]) != rate * quantity):
+            raise ValueError("WAF estimate must cover the full lease and the ten-unit capacity minimum")
+        total_usd += rate * quantity
+    if number(waf["usd"]) != total_usd.quantize(CENT, rounding=ROUND_UP):
+        raise ValueError("WAF subtotal differs from the retail lines")
+    if number(components["public_ip"]["usd"]) != 0:
+        raise ValueError("the private employee edge profile has no public IP")
+
+
 def estimate(args, spec, now):
     hours = number(args.duration_hours)
     validate_scope(args.profile, args.region, hours)
@@ -95,6 +123,8 @@ def estimate(args, spec, now):
         number(row["usd"])
         if not isinstance(row["source"], str) or not row["source"].strip():
             raise ValueError("each quote component needs a source or documented exclusion")
+    if args.profile == WAF_PROFILE:
+        check_private_waf_quote(components, hours)
     if spec["apim_meter"]:
         meter = spec["apim_meter"]
         rate = retail_hourly(args.region, meter, now)
@@ -123,6 +153,8 @@ def check(document, spec, profile, region, ceiling, expiry, now):
         raise ValueError("estimate is missing required components or contains unexpected components")
     if any(not line["source"].strip() for line in components.values()):
         raise ValueError("every estimate component needs a source")
+    if profile == WAF_PROFILE:
+        check_private_waf_quote(components, hours)
     if spec["apim_meter"]:
         gateway = components["gateway"]
         if (gateway["meter"] != spec["apim_meter"] or gateway["source"] != PRICES

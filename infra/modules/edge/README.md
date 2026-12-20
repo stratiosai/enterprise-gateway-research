@@ -30,3 +30,18 @@ The module uses a single WAF v2 instance, one exact SNI listener, a TLS 1.2 mini
 5. Export the approved evidence, remove the temporary DNS record by its owner workflow, and tear down the edge and its disposable dependencies. Verify the resource group contents and Terraform state.
 
 The module is locally validated. The separate disposable edge root, applied controls and partner/public listener evidence remain open. Use the existing Standard v2 network runbook for M04.03 without introducing an additional WAF meter.
+
+## Quote the private WAF slice
+
+Use a recent Standard v2 ancillary quote matching the proposed duration and region. In a private owner quote, supply the same `currency`, `region`, `duration_hours` and `as_of`, with a `components` object containing `certificates` and `edge_diagnostics`. Give each an `usd` amount and a `source` describing the approved vault and log allowances. Include DNS, network or storage charges in the network quote when this run adds them.
+
+```sh
+python3 scripts/quote_edge.py --network-quote "$PRIVATE_NETWORK_QUOTE" \
+  --edge-additions "$PRIVATE_WAF_ALLOWANCES" --out "$PRIVATE_EDGE_QUOTE"
+python3 scripts/lab_cost.py estimate --profile edge-waf --region "$AZURE_REGION" \
+  --duration-hours "$LEASE_HOURS" --quote "$PRIVATE_EDGE_QUOTE" --out "$PRIVATE_EDGE_ESTIMATE"
+python3 scripts/campaign_cost.py --out "$PRIVATE_COST_RECEIPT" \
+  --next-estimate-usd "$(jq -er .estimate_usd "$PRIVATE_EDGE_ESTIMATE")"
+```
+
+The quote selects the regional WAF v2 fixed and capacity meters. It prices at least 10 capacity units per hour for the one configured instance. Use `--capacity-units` for a higher reviewed load. The module has no public IP. A December 20 two-hour East US example priced WAF at **$1.01** and the complete illustrative run at **$11.54**, including $1 each for certificates and incremental diagnostics pending owner pricing. The campaign had **$0.05** of room. These commands price and check the run. The guarded stage still only accepts the Developer and Standard v2 network profiles. [Application Gateway capacity billing](https://learn.microsoft.com/en-us/azure/application-gateway/understanding-pricing#capacity-units-related-to-instance-count)
