@@ -1,0 +1,57 @@
+{
+  "lane": "lab",
+  "scope": "approved-agent-pilot",
+  "tenant_id": "<approved-lab-tenant-guid>",
+  "freshness_hours": 24,
+  "paths": [
+    {
+      "path": "copilot-studio-apim",
+      "client_class": "browser",
+      "route": "apim",
+      "owner": "power-platform-team",
+      "required": ["enforcement", "telemetry", "correlation"],
+      "sources": {"enforcement": ["apim"], "telemetry": ["purview"], "correlation": ["purview", "apim"]}
+    },
+    {
+      "path": "copilot-studio-byo",
+      "client_class": "browser",
+      "route": "byo-gateway",
+      "owner": "tenant-governance-team",
+      "required": ["discovery", "enrollment", "telemetry", "correlation"],
+      "sources": {"discovery": ["registry"], "enrollment": ["directory"], "telemetry": ["defender-xdr"], "correlation": ["defender-xdr", "client"]}
+    },
+    {
+      "path": "foundry-apim",
+      "client_class": "browser",
+      "route": "apim",
+      "owner": "foundry-team",
+      "required": ["enforcement", "telemetry", "correlation"],
+      "sources": {"enforcement": ["apim"], "telemetry": ["agent365", "purview"], "correlation": ["agent365", "purview", "apim"]}
+    },
+    {
+      "path": "app-only-apim",
+      "client_class": "app-only",
+      "route": "apim",
+      "owner": "identity-team",
+      "required": ["enrollment", "enforcement", "telemetry", "correlation"],
+      "sources": {"enrollment": ["directory"], "enforcement": ["apim"], "telemetry": ["apim", "application"], "correlation": ["apim", "application"]}
+    },
+    {
+      "path": "codex-managed-bridge",
+      "client_class": "managed-desktop",
+      "route": "apim",
+      "owner": "endpoint-team",
+      "required": ["enrollment", "enforcement", "telemetry", "correlation"],
+      "sources": {"enrollment": ["defender-endpoint"], "enforcement": ["apim"], "telemetry": ["defender-endpoint"], "correlation": ["defender-endpoint", "apim"]}
+    },
+    {
+      "path": "unmanaged-vendor-direct",
+      "client_class": "unsupported-agent",
+      "route": "outside-controlled-route",
+      "owner": "security-team",
+      "excluded": "Example exclusion for a public vendor path outside the approved enterprise perimeter",
+      "alternative_source": "application",
+      "residual_gap": "Vendor-side audit may be available. Enterprise gateway enforcement and per-call identity are unverified."
+    }
+  ]
+}
