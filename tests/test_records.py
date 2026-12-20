@@ -80,6 +80,7 @@ class ProtectedRecordsTest(unittest.TestCase):
             ({"azp": str(uuid4())}, "403 Forbidden"),
             ({"scp": "Unrelated.Read"}, "403 Forbidden"),
             ({"idtyp": "app"}, "403 Forbidden"),
+            ({"idtyp": "device"}, "403 Forbidden"),
             ({"exp": datetime.now(timezone.utc) - timedelta(minutes=3)}, "401 Unauthorized"),
         ):
             with self.subTest(expected=expected, claims=tuple(claims)):
@@ -122,8 +123,9 @@ class ProtectedRecordsTest(unittest.TestCase):
             return "Bearer " + jwt.encode(values, self.key, algorithm="RS256", headers={"kid": "test"})
 
         verifier.verify(make_token(claims))
+        verifier.verify(make_token(claims | {"idtyp": "app"}))
         for override in ({"oid": self.a}, {"azp": self.catalog}, {"roles": ["Lab.Caller"]},
-                         {"scp": "Catalog.Invoke"}):
+                         {"scp": "Catalog.Invoke"}, {"idtyp": "user"}):
             with self.subTest(claims=tuple(override)), self.assertRaises(Forbidden):
                 verifier.verify(make_token(claims | override))
 

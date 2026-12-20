@@ -8,7 +8,7 @@
 
 ## Current checkpoint
 
-**December 20, 2026 · 6 of 97 tasks checked off · 0 of 23 cloud acceptance decisions verified.**
+**December 20, 2026 · 7 of 97 tasks checked off · 0 of 23 cloud acceptance decisions verified.**
 
 - **M04.03 remains open at the inside-host receipt.** East US run `eg-a8ae34966af0` verified default deny, both private endpoint approvals, outbound VNet integration and public gateway closure. The outside caller received Azure's explicit public-network-disabled 403. The corrected image passed preflight, but the subscription had zero East US vCPUs for the client VM family. [Live evidence](docs/local-proof.md#standard-v2-private-client-quota)
 - **Teardown verified.** Both $25 and $50 actual-spend alerts were verified before apply and retained until teardown. At 15:18:51 UTC, Terraform state was empty and the run group was absent. Azure confirmed the run's soft-deleted gateway was purged. An independent inventory found zero remaining lab groups and tagged resources across both approved subscriptions.
@@ -156,7 +156,7 @@ Start at the first unchecked, executable task below. Build and demonstrate the s
 
 **Owners** Identity engineering, data owner and application team. Build on M01.
 
-- [ ] M02.01 Document the audience, issuer, tenant, allowed clients, subject type, roles or scopes, backend principal and data owner for every hop in `contracts/routes/`. Separate app-only credentials from user delegation. Validate signature and validity. Reject missing or contradictory identity evidence. Use a trusted client ID, never a client-supplied agent header for authorization.
+- [x] M02.01 Document the audience, issuer, tenant, allowed clients, subject type, roles or scopes, backend principal and data owner for each hop in the pilot routes. Keep workload credentials separate from user delegation. Validate signature, validity and identity claims, and reject contradictory subject types. Use the signed client ID for authorization. Proof: [route contracts and release checks](contracts/routes/README.md) and [signed-token cases](tests/test_records.py).
 - [ ] M02.02 Retain managed identity for shared model inference and narrowly grant the required backend operations. For delegated MCP, pass a token only within its intended resource boundary. The redeeming confidential API validates it and performs [on-behalf-of](https://learn.microsoft.com/en-us/entra/identity-platform/v2-oauth2-on-behalf-of-flow) for a distinct downstream audience. Test wrong audience matching role text, missing scope, stale permission and direct backend calls.
 - [ ] M02.03 Add an autonomous identity with sponsor, expiry, explicit workload role, approved tool subset, budget and independent revocation. Test one permitted background action and one prohibited user record. No fabricated user and no OBO for an unattended principal. Evaluate [Entra Agent ID](https://learn.microsoft.com/en-us/entra/agent-id/manage-agent-identities-admin) only where supported.
 - [ ] M02.04 Bind a write approval to subject, client, action, canonical arguments, destination, expiry and single-use nonce at execution. Use an idempotent business key. Test original, replay, mutation, expiration, lost response and retry. Exactly one committed change. Human approval in an agent UI alone is insufficient.

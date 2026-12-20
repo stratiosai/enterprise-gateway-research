@@ -48,7 +48,7 @@ class Ledger:
 def authorize(claims, permitted_clients):
     scopes = claims.get("scp")
     roles = claims.get("roles")
-    if (claims.get("idtyp") == "app" or claims["azp"] not in permitted_clients
+    if (claims.get("idtyp") not in (None, "user") or claims["azp"] not in permitted_clients
             or not isinstance(scopes, str) or "Mcp.Invoke" not in scopes.split()
             or roles not in (["Mcp.Reader"], ["Mcp.Analyst"])):
         raise Forbidden("approved delegated client and role required")

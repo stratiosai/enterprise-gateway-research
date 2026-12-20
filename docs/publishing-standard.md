@@ -20,7 +20,7 @@
 
 ## Minimum submission and evidence
 
-Use the [catalog example](../examples/catalog.yaml) for a starting point. It validates as a synthetic design submission. The following operating details are required for pilot review.
+Use the [catalog example](../examples/catalog.yaml) for a starting point. It validates as a synthetic design submission. Attach a route identity contract that identifies the owner and credential at every boundary. The following operating details are required for pilot review. [Route identity contracts](../contracts/routes/README.md)
 
 | Submission | Expected behavior | Evidence before release |
 |---|---|---|

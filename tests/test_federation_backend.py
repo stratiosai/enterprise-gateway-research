@@ -69,6 +69,12 @@ class FixtureTest(TestCase):
         self.assertEqual(response, "403 Forbidden")
         self.assertEqual(self.counts("hf_models_search"), (1, 0))
 
+    def test_conflicting_subject_type_never_completes_a_tool(self):
+        self.user.return_value[1]["idtyp"] = "device"
+        response, _ = self.call("tools/call", {"name": "hf_repo_info", "arguments": fixture.LOOKUP})
+        self.assertEqual(response, "403 Forbidden")
+        self.assertEqual(self.counts("hf_repo_info"), (1, 0))
+
     def test_setup_and_untrusted_origin_are_outside_the_count(self):
         self.assertEqual(self.call("initialize", {"protocolVersion": fixture.VERSION})[0], "200 OK")
         self.assertEqual(self.call("notifications/initialized", {}, rpc_id=None)[0], "202 Accepted")

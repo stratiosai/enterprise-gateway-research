@@ -71,7 +71,7 @@ class DelegatedTokens(AccessTokens):
     def verify(self, authorization):
         oid, claims, token = self.validated_claims(authorization)
         scopes = claims.get("scp")
-        if (claims.get("idtyp") == "app" or claims["azp"] != self.caller
+        if (claims.get("idtyp") not in (None, "user") or claims["azp"] != self.caller
                 or not isinstance(scopes, str) or self.scope not in scopes.split()):
             raise Forbidden("delegated permission is required")
         return oid, token
@@ -88,5 +88,6 @@ class GatewayTokens(AccessTokens):
         oid, claims, _ = self.validated_claims(authorization)
         roles = claims.get("roles")
         if (oid != self.principal or claims["azp"] != self.client or "scp" in claims
+                or claims.get("idtyp") not in (None, "app")
                 or not isinstance(roles, list) or "Gateway.Forward" not in roles):
             raise Forbidden("the dedicated gateway workload role is required")

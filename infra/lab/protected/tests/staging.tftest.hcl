@@ -1,4 +1,20 @@
 mock_provider "azurerm" {
+  mock_resource "azurerm_user_assigned_identity" {
+    override_during = plan
+    defaults = {
+      client_id    = "12345678-1234-1234-1234-123456789abc"
+      principal_id = "87654321-4321-4321-4321-cba987654321"
+      id           = "/subscriptions/cccccccc-cccc-cccc-cccc-cccccccccccc/resourceGroups/rg-eg-123456789abc/providers/Microsoft.ManagedIdentity/userAssignedIdentities/eg-123456789abc-gateway"
+    }
+  }
+
+  mock_resource "azurerm_api_management" {
+    override_during = plan
+    defaults = {
+      id = "/subscriptions/cccccccc-cccc-cccc-cccc-cccccccccccc/resourceGroups/rg-eg-123456789abc/providers/Microsoft.ApiManagement/service/eg-123456789abc-apim"
+    }
+  }
+
   mock_data "azurerm_resource_group" {
     defaults = {
       id       = "/subscriptions/cccccccc-cccc-cccc-cccc-cccccccccccc/resourceGroups/rg-eg-123456789abc"
@@ -67,6 +83,7 @@ run "attach_catalog" {
     condition = (
       length(azapi_resource.catalog) == 1 &&
       length(azurerm_api_management_api_policy.catalog) == 1 &&
+      strcontains(azurerm_api_management_api_policy.catalog[0].xml_content, "subject == Guid.Empty") &&
       one(azurerm_api_management_api_diagnostic.catalog[0].frontend_request).body_bytes == 0 &&
       one(azurerm_api_management_api_diagnostic.catalog[0].backend_request).body_bytes == 0
     )
@@ -110,6 +127,7 @@ run "attach_federation_route" {
       azapi_resource.federation[0].body.properties.serviceUrl == var.federation.origin &&
       azapi_resource.federation[0].body.properties.mcpProperties.transportType == "streamable" &&
       azapi_resource.federation[0].body.properties.mcpProperties.endpoints[0].name == "message" &&
+      strcontains(azurerm_api_management_api_policy.federation[0].xml_content, "subject == Guid.Empty") &&
       one(azurerm_api_management_api_diagnostic.federation[0].frontend_request).body_bytes == 0 &&
       one(azurerm_api_management_api_diagnostic.federation[0].backend_response).body_bytes == 0 &&
       length(local.federation_revision) == 64

@@ -1,0 +1,12 @@
+# Federated MCP tool authorization
+
+Use a separate identity and route binding per gateway. The Entra issuer is the bound run tenant's `https://login.microsoftonline.com/<tenant-id>/v2.0`. The central or domain gateway operator owns its runtime policy. The product owner controls the synthetic tool behavior and names the execution-ledger operator. [Federated identity root](../../infra/identity/federation/README.md) · [Federation evidence](../../docs/federation-evidence.md)
+
+| Hop | Audience and allowed client | Effective subject and permission | Enforcement and ownership |
+|---|---|---|---|
+| Approved client to gateway | `<gateway-mcp-resource-app-id>` audience and one of the approved Foundry, Studio or desktop registrations in `azp`. | Delegated Reader or Analyst with `Mcp.Invoke` and exactly one role, `Mcp.Reader` or `Mcp.Analyst`. | APIM validates token and arguments, then denies Reader search before forwarding. Identity owners approve callbacks, per-user grants and role assignments. |
+| Gateway to fixture, user context | Original resource audience and same validated client. | Same user, delegated scope and role. | The fixture repeats caller and tool checks before returning synthetic data. |
+| Gateway to fixture, gateway admission | MCP resource audience. Signed `azp` and `oid` identify the run's gateway managed identity. | Workload bearer with `Gateway.Forward` and no delegated scope. | APIM replaces the forwarding header. The fixture checks the workload bearer independently. The gateway operator owns revocation. |
+| Fixture to execution ledger | `https://storage.azure.com/` resource and the run-owned fixture managed identity. | Workload access scoped to the execution table. | The fixture records arrivals and completions. An independently scoped evidence reader verifies whether the request reached the fixture. [Runtime Terraform](../../infra/lab/runtime/federation.tf) |
+
+Both roles may run pinned repository lookup. Only the Analyst may run pinned model search. The fixture returns synthetic values and has no vendor identity exchange or downstream user ACL. Use the two-user Records test for data authorization. Correlation references, agent metadata and trace IDs carry context. Authorization relies on the approved claims, roles and tool policy. [Federation gateway policy](../../infra/lab/protected/federation-policy.xml.tftpl) · [Protected record contract](protected-records.md)

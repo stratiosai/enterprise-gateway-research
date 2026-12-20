@@ -12,6 +12,18 @@
       </required-claims>
     </validate-azure-ad-token>
     <choose>
+      <when condition='@{
+        var caller = (Jwt)context.Variables["caller"];
+        var identityType = caller.Claims.GetValueOrDefault("idtyp", "");
+        Guid subject;
+        return (identityType != "" &amp;&amp; identityType != "user") ||
+          !Guid.TryParseExact(caller.Claims.GetValueOrDefault("oid", ""), "D", out subject) || subject == Guid.Empty;
+      }'>
+        <return-response>
+          <set-status code="403" reason="Forbidden" />
+          <set-header name="x-mcp-request-id" exists-action="override"><value>@(context.RequestId.ToString())</value></set-header>
+        </return-response>
+      </when>
       <when condition='@(context.Request.Method != "POST")'>
         <return-response>
           <set-status code="405" reason="Method Not Allowed" />

@@ -67,8 +67,11 @@
         if (method == "tools/call" || method == "initialize" || method == "tools/list" || method == "notifications/initialized") {
           audit["method"] = method;
         }
+        var identityType = caller.Claims.GetValueOrDefault("idtyp", "");
+        Guid subject;
         if (roles.Length != 1 || (roles[0] != "Mcp.Reader" &amp;&amp; roles[0] != "Mcp.Analyst") ||
-            caller.Claims.GetValueOrDefault("idtyp", "") == "app" || string.IsNullOrEmpty((string)audit["userOid"]) ||
+            (identityType != "" &amp;&amp; identityType != "user") ||
+            !Guid.TryParseExact((string)audit["userOid"], "D", out subject) || subject == Guid.Empty ||
             (string)audit["audience"] != "${audience}") {
           audit["reason"] = "ineligible_caller";
           return audit.ToString(Newtonsoft.Json.Formatting.None);
