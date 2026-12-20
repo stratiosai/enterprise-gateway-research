@@ -109,6 +109,35 @@ class PolicyGuardTest(unittest.TestCase):
                                             observed_stage=error.exception.stage)
         self.assertEqual(receipt["observed"], {"etag": '"blocked"', "policy_sha256": guard.sha256(BLOCKED)})
 
+    def test_rollback_refuses_when_the_gateway_block_is_missing_but_backend_hold_remains(self):
+        client = Mock(resource="/fake-policy")
+        reviewed = guard.draft(client.resource, PROPOSED, {"xml": PROPOSED, "etag": '"live"'}, BASELINE)
+        client.snapshot.return_value = {"xml": PROPOSED, "etag": '"live"'}
+
+        def hold(snapshot):
+            return guard.assess_hold(client.resource, snapshot, "federation", lambda: ({"server": ["federation"]}, '"held"'))
+
+        with self.assertRaises(guard.PolicyHoldViolation) as error:
+            guard.apply_reviewed(client, reviewed, hold=hold)
+        client.publish.assert_not_called()
+        self.assertEqual(error.exception.signal["event"], "mcp.policy_hold_missing")
+        self.assertTrue(error.exception.signal["backend_server_hold"])
+
+    def test_rollback_keeps_both_holds_and_distinguishes_missing_backstop(self):
+        client = FakePolicy(BLOCKED)
+        protected, _ = guard.prepare(BASELINE, BLOCKED, PROPOSED)
+        client.xml = protected
+
+        def hold(snapshot):
+            return guard.assess_hold(client.resource, snapshot, "catalog", lambda: ({"server": ["catalog"]}, '"held"'))
+
+        rollback = guard.draft(client.resource, PROPOSED, client.snapshot(), BASELINE)
+        result = guard.apply_reviewed(client, rollback, hold=hold)
+        self.assertTrue(hold(result)["managed_gateway_block"])
+        with self.assertRaises(guard.PolicyHoldViolation) as error:
+            guard.assess_hold(client.resource, result, "catalog", lambda: ({"server": []}, '"released"'))
+        self.assertEqual(error.exception.signal["event"], "mcp.policy_hold_backstop_missing")
+
     def test_race_verifier_requires_same_change_and_preserved_block(self):
         run, sub, api = "eg-123456789abc", str(uuid4()), "hf-lab"
         path = guard.resource_id({"run": run, "subscription_id": sub}, api)

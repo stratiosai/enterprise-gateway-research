@@ -98,6 +98,8 @@ run "security_state_has_one_operator_and_two_readers" {
       azapi_resource.suspensions[0].name == "suspensions" &&
       azurerm_role_assignment.suspension_operator[0].principal_id == var.security_operator_id &&
       azurerm_role_assignment.suspension_operator[0].role_definition_name == "Storage Table Data Contributor" &&
+      azurerm_role_assignment.suspension_publisher_read[0].role_definition_name == "Storage Table Data Reader" &&
+      azurerm_role_assignment.suspension_publisher_read[0].principal_id == var.image_publisher_id &&
       toset(keys(azurerm_role_assignment.suspension_reader)) == toset(["records", "catalog"]) &&
       alltrue([for entry in azurerm_role_assignment.suspension_reader : entry.role_definition_name == "Storage Table Data Reader"])
     )

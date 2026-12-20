@@ -61,4 +61,17 @@ The verifier requires one policy resource, matching plan digests, a genuine poli
 
 If `.started.json` exists without an outcome, capture the live policy and reconcile it with the owner before creating another plan. A timeout after the write leaves the requested change's outcome uncertain.
 
+## Quarantine an inconsistent hold and rehearse federated rollback
+
+When `security_operator_id` is configured, the publisher receives read access to the one suspension table. The guard compares the managed APIM server block against the backend server hold before drafting a publication and before and after each conditional write. This check maps `catalog` to the Catalog and Records backstop and `hf-lab` to the federation backstop. Tool, subject and client holds remain runtime controls. Use a separate backend for the unrelated control when a server hold covers the entire selected backend.
+
+1. Use the federated publisher's assigned identity to attempt to release the exact backend hold with a reviewed ETag. Require Azure Tables to refuse the write and retain the ETag and a denied probe. The security operator has the table write role. Preserve the guard pipeline as the only team publication path for policy changes.
+2. While both holds are active, create a guarded rollback from the latest approved team policy to its prior approved version. Verify that the managed block remains at the head of the policy after application and that the existing session stays denied. Run the unrelated operation and record successful backend completion.
+3. Check the two controls from the pipeline or an approved scheduled reader. A missing gateway block leaves the independently managed backend deny in effect. The guard refuses new publication and emits a scoped `mcp.policy_hold_missing` event. A missing backend backstop or an unavailable read emits its own event and also stops publication. Forward the structured event to the designated SOC test queue through the owning pipeline. Use the existing Azure Activity detection as an independent signal for an unreviewed APIM policy write. Keep the route out of publication until the security owner reconciles the state.
+4. Release through the independent security operator. Stop releases during the brief transition between control planes. Preserve the backend hold until APIM is reconciled. After both controls agree, re-run the watch, repeat the positive probe and retain the operator and request IDs. An actual SOC delivery receipt and Azure role-denial evidence are required to close the live rehearsal. [Azure Table data roles](https://learn.microsoft.com/en-us/azure/storage/tables/assign-azure-role-data-access) · [APIM Activity logs](https://learn.microsoft.com/en-us/azure/api-management/api-management-howto-use-azure-monitor#activity-logs)
+
+```sh
+python3 scripts/guard_policy.py hold-check --run "$RUN" --api-id "$API_ID" --out "$NEW_PRIVATE_HOLD_RECEIPT"
+```
+
 Local tests cover stale ETags, block preservation on a retried release, unknown drift refusal, same-session enforcement, and client and server scoping across Catalog and the federation fixture. Live Agent 365 integration, actual APIM ETags, storage role propagation, identity grant removal and timed two-gateway enforcement remain open.

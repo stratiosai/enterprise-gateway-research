@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import sys
 from urllib.parse import urlencode
 import xml.etree.ElementTree as ET
 
@@ -15,7 +16,10 @@ from azure.identity import AzureCliCredential
 import requests
 
 from protected_stage import cloud_preflight, cost_check, protected_profile
-from scenario import RUNS, checkpoint_once, provider_override, read, rg_scope, run_lock, utc
+from scenario import ROOT, RUNS, checkpoint_once, provider_override, read, rg_scope, run_lock, utc
+
+sys.path.insert(0, str(ROOT))
+from services.shared.suspension import state, table
 
 MAX_XML = 256 * 1024
 SECTIONS = ("inbound", "backend", "outbound", "on-error")
@@ -27,6 +31,12 @@ class PolicyConflict(ValueError):
     def __init__(self, message, *, stage, observed=None):
         super().__init__(message)
         self.stage, self.observed = stage, observed
+
+
+class PolicyHoldViolation(ValueError):
+    def __init__(self, signal):
+        super().__init__(signal["event"])
+        self.signal = signal
 
 
 def sha256(text):
@@ -112,8 +122,10 @@ def draft(resource, baseline, current, proposed, *, profile="inherited"):
             "publish_xml": merged, "preserved_server_blocks": count}
 
 
-def apply_reviewed(client, plan):
+def apply_reviewed(client, plan, *, hold=None):
     current = client.snapshot()
+    if hold is not None:
+        hold(current)
     if (current["etag"], sha256(current["xml"])) != (plan["expected_etag"], plan["expected_live_sha256"]):
         raise PolicyConflict("live revision changed since plan review; re-review current security state",
                              stage="preflight", observed=current)
@@ -122,6 +134,8 @@ def apply_reviewed(client, plan):
         raise ValueError("live revision changed since plan review; re-review current security state")
     client.publish(plan["publish_xml"], plan["expected_etag"])
     applied = client.snapshot()
+    if hold is not None:
+        hold(applied)
     if tree(policy(applied["xml"])) != tree(policy(plan["publish_xml"])):
         raise ValueError("published policy differs from reviewed configuration; contact the policy owner")
     return applied
@@ -141,6 +155,48 @@ def resource_id(binding, api_id):
         raise ValueError("invalid lab API ID")
     run = binding["run"]
     return f"{rg_scope(binding)}/providers/Microsoft.ApiManagement/service/{run}-apim/apis/{api_id}/policies/policy"
+
+
+def assess_hold(resource, snapshot, server, suspension_read):
+    policy_tag = etag(snapshot["etag"])
+    inbound = policy(snapshot["xml"])[0]
+    managed_block = bool(len(inbound) and block(inbound[0]))
+    try:
+        rules, suspension_tag = suspension_read()
+    except (AzureError, OSError, KeyError, TypeError, ValueError, AttributeError) as error:
+        raise PolicyHoldViolation({"event": "mcp.policy_hold_unavailable", "resource": resource,
+                                   "policy_etag": policy_tag, "utc": utc().isoformat()}) from error
+    backend_block = server in rules["server"]
+    signal = {"event": "mcp.policy_hold_checked", "resource": resource, "utc": utc().isoformat(),
+              "policy_etag": policy_tag, "suspension_etag": suspension_tag,
+              "managed_gateway_block": managed_block, "backend_server_hold": backend_block}
+    if backend_block and not managed_block:
+        raise PolicyHoldViolation(signal | {"event": "mcp.policy_hold_missing"})
+    if managed_block and not backend_block:
+        raise PolicyHoldViolation(signal | {"event": "mcp.policy_hold_backstop_missing"})
+    return signal
+
+
+def run_hold_check(client, directory, binding, api_id, runtime_stage):
+    runtime_path = directory / f"{runtime_stage}.inputs.json"
+    runtime = read(runtime_path)
+    if runtime["run"] != binding["run"]:
+        raise ValueError("runtime suspension binding differs from the approved gateway run")
+    if not runtime.get("security_operator_id"):
+        return None
+    server = {"catalog": "catalog", "hf-lab": "federation"}.get(api_id)
+    if server is None:
+        raise ValueError("the API has no reviewed backend security-hold mapping")
+    endpoint = f"https://eg{binding['run'][3:]}audit.table.core.windows.net"
+
+    def check(snapshot):
+        def read_hold():
+            with table(endpoint, client.credentials) as storage:
+                return state(storage, binding["run"])
+
+        return assess_hold(client.resource, snapshot, server, read_hold)
+
+    return check
 
 
 class ArmPolicy:
@@ -193,7 +249,9 @@ def main():
     apply_action.add_argument("--plan-sha256", required=True)
     snapshot_action = actions.add_parser("snapshot")
     snapshot_action.add_argument("--out", type=Path, required=True)
-    for action in (plan_action, apply_action, snapshot_action):
+    hold_action = actions.add_parser("hold-check")
+    hold_action.add_argument("--out", type=Path, required=True)
+    for action in (plan_action, apply_action, snapshot_action, hold_action):
         action.add_argument("--run", required=True)
         action.add_argument("--api-id", required=True)
     for action in (plan_action, apply_action):
@@ -210,20 +268,40 @@ def main():
         directory = RUNS / args.run
         with run_lock(directory):
             binding = read(directory / "binding.json")
-            if (binding["run"] != args.run or (directory / "cleanup.json").exists()
-                    or not any((directory / name).is_file() for name in
-                               ("publish-gateway.applied.json", "federation-publish-gateway.applied.json"))):
+            federated = (directory / "federation-publish-gateway.applied.json").is_file()
+            protected = (directory / "publish-gateway.applied.json").is_file()
+            if binding["run"] != args.run or (directory / "cleanup.json").exists() or federated == protected:
                 raise ValueError("policy review requires the published gateway for this disposable run")
             cost_check(directory, binding, protected_profile(directory))
             cloud_preflight(binding)
             client = ArmPolicy(binding, args.api_id)
+            hold = None if args.action == "snapshot" else run_hold_check(
+                client, directory, binding, args.api_id, "federation-runtime" if federated else "runtime")
             if args.action == "snapshot":
                 result = client.snapshot()
                 policy(result["xml"])
                 checkpoint_once(args.out, result | {"resource": client.resource, "utc": utc().isoformat()})
                 print(args.out)
+            elif args.action == "hold-check":
+                if hold is None:
+                    raise ValueError("the run has no enrolled backend security hold")
+                try:
+                    try:
+                        current = client.snapshot()
+                    except (ValueError, KeyError, AzureError, requests.RequestException) as error:
+                        raise PolicyHoldViolation({"event": "mcp.policy_hold_unavailable", "resource": client.resource,
+                                                   "utc": utc().isoformat()}) from error
+                    result = hold(current)
+                except PolicyHoldViolation as error:
+                    checkpoint_once(args.out, error.signal)
+                    raise
+                checkpoint_once(args.out, result)
+                print(json.dumps(result))
             elif args.action == "plan":
-                result = draft(client.resource, args.baseline.read_text(), client.snapshot(),
+                current = client.snapshot()
+                if hold is not None:
+                    hold(current)
+                result = draft(client.resource, args.baseline.read_text(), current,
                                args.proposed.read_text(), profile=args.profile)
                 checkpoint_once(args.plan, result)
                 print(json.dumps({"plan_sha256": sha256(args.plan.read_text()),
@@ -243,7 +321,7 @@ def main():
                 checkpoint_once(started, {"resource": client.resource, "plan_sha256": args.plan_sha256,
                                           "utc": utc().isoformat()})
                 try:
-                    result = apply_reviewed(client, plan)
+                    result = apply_reviewed(client, plan, hold=hold)
                 except PolicyConflict as error:
                     checkpoint_once(refusal, publication_receipt(client, plan, args.plan_sha256, error.observed,
                                                                  "refused", observed_stage=error.stage))
@@ -251,6 +329,9 @@ def main():
                 record = publication_receipt(client, plan, args.plan_sha256, result, "applied")
                 checkpoint_once(receipt, record | record["observed"])
                 print(receipt)
+    except PolicyHoldViolation as error:
+        print(json.dumps(error.signal), flush=True)
+        parser.exit(2, "Policy publication refused. Route hold requires security review.\n")
     except (OSError, ValueError, TypeError, KeyError, ET.ParseError, AzureError, requests.RequestException) as error:
         parser.exit(2, f"Policy publication refused: {error}\n")
 

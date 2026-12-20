@@ -169,6 +169,13 @@ resource "azurerm_role_assignment" "suspension_reader" {
   skip_service_principal_aad_check = true
 }
 
+resource "azurerm_role_assignment" "suspension_publisher_read" {
+  count                = var.security_operator_id == null ? 0 : 1
+  scope                = azapi_resource.suspensions[0].id
+  role_definition_name = "Storage Table Data Reader"
+  principal_id         = var.image_publisher_id
+}
+
 data "azurerm_log_analytics_workspace" "gateway" {
   name                = "${var.run}-logs"
   resource_group_name = local.group.name
