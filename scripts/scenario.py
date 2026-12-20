@@ -11,6 +11,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from uuid import UUID
 
 import lab_cost
@@ -194,7 +195,20 @@ def create_plan(args, directory):
     return {"run": args.run, "plan_sha256": plan_hash, "planned_resources": [GROUP, BUDGET]}
 
 
-def cleanup(work, directory, manifest):
+def wait_for_group_inventory(manifest, name, allowed_ids, settling_ids, *, pause=time.sleep):
+    for attempt in range(9):
+        listed = az(manifest, "resource", "list", "-g", name)
+        unexpected = {item["id"].lower() for item in listed} - allowed_ids
+        if not unexpected:
+            return
+        if unexpected - settling_ids:
+            raise ValueError("group contains other resources; clean up the workload root first")
+        if attempt < 8:
+            pause(5)
+    raise ValueError("Azure still lists the destroyed workspace; rerun the scoped cleanup")
+
+
+def cleanup(work, directory, manifest, *, settling_ids=frozenset()):
     exists = group_exists(manifest)
     state = work / "terraform.tfstate"
     if state.exists():
@@ -206,10 +220,10 @@ def cleanup(work, directory, manifest):
             group = az(manifest, "group", "show", "--name", name)
             if group["tags"] != run_tags(manifest):
                 raise ValueError("live resource group tags differ from the run binding")
-            resources = az(manifest, "resource", "list", "-g", name)
             allowed_ids = {budget_scope(manifest).lower()} if BUDGET in addresses else set()
-            if addresses - {GROUP, BUDGET} or any(item["id"].lower() not in allowed_ids for item in resources):
-                raise ValueError("group contains other resources; clean up the workload root first")
+            if addresses - {GROUP, BUDGET}:
+                raise ValueError("budget state contains other resources; clean up the workload root first")
+            wait_for_group_inventory(manifest, name, allowed_ids, settling_ids)
             tf_plan(work, manifest, "delete")
             command("terraform", "apply", "-input=false", "destroy.tfplan", cwd=work)
     empty = not state.exists() or not command("terraform", "state", "list", cwd=work).strip()

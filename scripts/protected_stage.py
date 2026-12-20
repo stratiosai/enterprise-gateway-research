@@ -9,6 +9,7 @@ import subprocess
 from datetime import timedelta
 
 import lab_cost
+import sentinel_fixture
 from scenario import (
     ROOT, RUNS, az, budget_scope, command, digest, guid, read, rg_scope,
     provider_override, run_lock, run_tags, utc, verify_account, verify_budget, write_once,
@@ -17,6 +18,7 @@ from scenario import (
 STAGES = {
     "identity": "infra/identity",
     "catalog-free": "infra/lab/api-center",
+    "sentinel-fixture": "infra/lab/sentinel",
     "gateway": "infra/lab/protected",
     "runtime": "infra/lab/runtime",
     "publish-runtime": "infra/lab/runtime",
@@ -25,6 +27,7 @@ STAGES = {
 ROOT_FIELDS = {
     "identity": {"subjects"},
     "catalog-free": set(),
+    "sentinel-fixture": set(),
     "gateway": set(),
     "runtime": {"image_publisher_id", "audit_reviewer_id"},
     "publish-runtime": {"digest", "audit_secret_version", "catalog_secret_version"},
@@ -32,6 +35,7 @@ ROOT_FIELDS = {
 }
 TYPES = {
     "catalog-free": {"azapi_resource"},
+    "sentinel-fixture": set(sentinel_fixture.ADDRESS_TYPES.values()),
     "identity": {"azuread_application", "azuread_service_principal", "azuread_application_identifier_uri",
                  "azuread_app_role_assignment", "azuread_service_principal_delegated_permission_grant", "random_uuid"},
     "gateway": {"azurerm_user_assigned_identity", "azuread_app_role_assignment", "azurerm_api_management",
@@ -45,6 +49,7 @@ TYPES = {
 }
 REQUIRED_TYPES = {
     "catalog-free": TYPES["catalog-free"],
+    "sentinel-fixture": TYPES["sentinel-fixture"],
     "identity": {"azuread_application", "azuread_service_principal", "azuread_service_principal_delegated_permission_grant"},
     "gateway": {"azurerm_api_management", "azurerm_api_management_policy", "azuread_app_role_assignment"},
     "runtime": {"azurerm_container_registry", "azurerm_key_vault", "azurerm_container_app_environment", "azapi_resource"},
@@ -52,7 +57,7 @@ REQUIRED_TYPES = {
     "publish-gateway": TYPES["publish-gateway"],
 }
 CLOUD_PREREQUISITE = {
-    "identity": None, "catalog-free": None, "gateway": "identity", "runtime": "gateway",
+    "identity": None, "catalog-free": None, "sentinel-fixture": None, "gateway": "identity", "runtime": "gateway",
     "publish-runtime": "runtime", "publish-gateway": "publish-runtime",
 }
 
@@ -134,7 +139,8 @@ def review(plan, stage, manifest, parameters):
         attrs = change["after"]
         if "resource_group_name" in attrs and attrs["resource_group_name"] != "rg-" + manifest["run"]:
             raise ValueError("resource targets a different Azure group")
-        if "location" in attrs and attrs["location"] != manifest["region"]:
+        regionless_extension = stage == "sentinel-fixture" and item["type"] == "azapi_resource" and attrs.get("location") is None
+        if "location" in attrs and attrs["location"] != manifest["region"] and not regionless_extension:
             raise ValueError("resource targets a different Azure region")
         if item["type"] == "azurerm_api_management" and attrs["sku_name"] != "Developer_1":
             raise ValueError("protected-read uses one Developer APIM unit")
@@ -145,6 +151,8 @@ def review(plan, stage, manifest, parameters):
             or attrs["body"]["sku"]["name"] != "Free"
         ):
             raise ValueError("the isolated inventory must be a Free API Center")
+        if stage == "sentinel-fixture":
+            sentinel_fixture.validate_create(manifest, item)
         if item["type"] == "azuread_service_principal_delegated_permission_grant":
             if attrs["user_object_id"] not in parameters["subjects"].values():
                 raise ValueError("delegated grant does not target a named lab user")
@@ -152,6 +160,8 @@ def review(plan, stage, manifest, parameters):
         added.append(item["address"])
     if not REQUIRED_TYPES[stage] <= types:
         raise ValueError("stage did not plan all required resources")
+    if stage == "sentinel-fixture" and set(added) != set(sentinel_fixture.ADDRESS_TYPES):
+        raise ValueError("Sentinel fixture must contain precisely the approved workspace and children")
     return sorted(added)
 
 
@@ -176,7 +186,7 @@ def stage_inputs(directory, manifest, stage, supplied):
             raise ValueError("supply distinct approved subject IDs for A and B")
         return common | {"subjects": {key: guid(value) for key, value in subjects.items()}}
     common |= {"subscription_id": manifest["subscription_id"], "expires_at": manifest["expires_at"]}
-    if stage == "catalog-free":
+    if stage in {"catalog-free", "sentinel-fixture"}:
         return common
     if stage == "runtime":
         return common | {key: guid(value) for key, value in supplied.items()} | {"workload": None}
@@ -272,7 +282,7 @@ def review_removal(plan, manifest, stage, identity_ids):
     rows = managed_rows(plan, "delete")
     allowed = {"runtime": TYPES["runtime"] | TYPES["publish-runtime"], "identity": TYPES["identity"],
                "gateway": TYPES["gateway"], "detach": TYPES["publish-gateway"],
-               "catalog-free": TYPES["catalog-free"]}[stage]
+               "catalog-free": TYPES["catalog-free"], "sentinel-fixture": TYPES["sentinel-fixture"]}[stage]
     applications = {
         resource["change"]["before"]["display_name"]
         for resource in rows if resource["type"] == "azuread_application"
@@ -304,6 +314,11 @@ def review_removal(plan, manifest, stage, identity_ids):
         scope = rg_scope(manifest).lower()
         if not before["id"].lower().startswith(scope + "/"):
             raise ValueError("cleanup refuses an Azure resource outside the run group")
+        if stage == "sentinel-fixture" and (
+            sentinel_fixture.ADDRESS_TYPES.get(row["address"]) != kind
+            or before["id"].lower() != sentinel_fixture.resource_ids(manifest)[row["address"]].lower()
+        ):
+            raise ValueError("cleanup refuses an Azure resource outside the isolated Sentinel workspace")
     return rows
 
 
@@ -328,7 +343,8 @@ def cleanup_stages(directory, manifest):
                 raise ValueError("gateway identity state refers to a different resource")
             identity_ids["gateway"].add(item["values"]["principal_id"])
 
-    stages = [("catalog-free", "catalog-free"), ("gateway", "detach"), ("runtime", "runtime"), ("gateway", "gateway"), ("identity", "identity")]
+    stages = [("catalog-free", "catalog-free"), ("sentinel-fixture", "sentinel-fixture"),
+              ("gateway", "detach"), ("runtime", "runtime"), ("gateway", "gateway"), ("identity", "identity")]
     completed = []
     for root, stage in stages:
         work = directory / STAGES[root]
@@ -352,7 +368,8 @@ def cleanup_stages(directory, manifest):
         completed.append(stage)
 
     from scenario import cleanup as budget_cleanup
-    result = budget_cleanup(directory / "infra/lab/bootstrap", directory, manifest)
+    settling_ids = {sentinel_fixture.scope(manifest).lower()} if (directory / "sentinel-fixture.started.json").exists() else set()
+    result = budget_cleanup(directory / "infra/lab/bootstrap", directory, manifest, settling_ids=settling_ids)
     result["workload_stages_deleted"] = completed
     return result
 
@@ -389,7 +406,12 @@ def main():
             elif args.action == "cleanup":
                 result = cleanup_stages(directory, manifest)
             else:
-                amount = (0 if args.stage == "catalog-free" else cost_check(directory, manifest))
+                if args.stage == "catalog-free":
+                    amount = 0
+                elif args.stage == "sentinel-fixture":
+                    amount = sentinel_fixture.cost_check(directory, manifest)
+                else:
+                    amount = cost_check(directory, manifest)
                 cloud_preflight(manifest)
                 if args.action == "plan":
                     result = plan_stage(directory, manifest, args.stage, read(args.inputs) if args.inputs else {})
