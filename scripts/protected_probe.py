@@ -15,7 +15,7 @@ import msal
 
 from protected_login import sign_in
 from protected_stage import cloud_preflight, cost_check, outputs
-from scenario import ROOT, RUNS, az, lab_cost, read, run_lock, utc, write_once
+from scenario import ROOT, RUNS, az, checkpoint_once, lab_cost, read, run_lock, utc, write_once
 from tool_contract import schema_digest, verify_tool_list
 from services.catalog_mcp.app import TOOL
 from services.shared.entra import DelegatedTokens
@@ -217,7 +217,7 @@ def main():
                     keep(completed.result())
             summary = {"run": args.run, "started": start.isoformat(), "finished": utc().isoformat(),
                        "cases": cases, "all_expected_responses": all(row["verified_response"] for row in cases)}
-            write_once(evidence / "probe.json", summary)
+            checkpoint_once(evidence / "probe.json", summary)
             print(json.dumps({"evidence": str(evidence.relative_to(ROOT)), "cases": len(cases),
                               "all_expected_responses": summary["all_expected_responses"]}))
             return 0 if summary["all_expected_responses"] else 2

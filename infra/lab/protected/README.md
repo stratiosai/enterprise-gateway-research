@@ -9,3 +9,23 @@ This root is one part of M01.06. It creates one Azure API Management Developer u
 5. Export permitted evidence before destroying this root. Review and remove the temporary app-role assignment with it. Destroy the runtime and remove any run-owned directory registrations before removing the budget foundation. Verify both Azure and Graph inventory.
 
 The gateway diagnostics send metadata to Log Analytics and Application Insights with body capture set to zero. The service needs a runtime telemetry adapter before a live reviewer can query all three hops. The mock tests cover foundation state and route attachments. Azure has yet to validate the expressions, native MCP API behavior or managed-identity token claims for this route.
+
+## Recover an interrupted compound run
+
+The runner records the attempt alias under `.local/scenarios/$RUN/protected-read/`. The private evidence directory under `evidence/$RUN/protected-<attempt>/` records the sign-in checkpoint, individual case responses and the completed probe summary. The summary is published after every case returns. An interruption during a request can leave an incomplete attempt.
+
+After an abnormal exit, use evidence-only recovery while the lease is active and before teardown begins.
+
+```sh
+python3 scripts/scenario.py protected-read --run "$RUN" --resume-evidence
+```
+
+Recovery checks the original probe summary against all eight case receipts. It reads the run-owned Records table and queries the scoped Azure logs. It performs no Terraform apply, interactive sign-in or tool invocation. If the evidence index was already exported, recovery verifies the saved digests and proceeds to teardown. An incomplete probe goes directly to cleanup with a failed proof status. Previous collection output stays in its original directory.
+
+A handled failure, timeout or cancellation enters cleanup immediately. When `teardown-started.json` exists or the lease has expired, use the scoped cleanup command and check the verified group and state receipts.
+
+```sh
+python3 scripts/protected_stage.py cleanup --run "$RUN"
+```
+
+The exported `evidence.json` index includes the private evidence paths and their SHA-256 digests. Copy the approved evidence to the designated store under the evidence retention policy. Source audit systems and enterprise tenant services belong to their separately managed environments.

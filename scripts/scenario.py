@@ -11,6 +11,7 @@ import re
 import shutil
 import subprocess
 import sys
+from tempfile import NamedTemporaryFile
 import time
 from uuid import UUID
 
@@ -43,6 +44,20 @@ def write_once(path, value):
     with path.open("x") as output:
         json.dump(value, output, indent=2)
         output.write("\n")
+
+
+def checkpoint_once(path, value):
+    """Publish a complete, private checkpoint without replacing an existing receipt."""
+    with NamedTemporaryFile(dir=path.parent, prefix=f".{path.name}-", mode="w", delete=False) as stream:
+        pending = Path(stream.name)
+        try:
+            json.dump(value, stream, indent=2)
+            stream.write("\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+            os.link(pending, path)
+        finally:
+            pending.unlink(missing_ok=True)
 
 
 def read(path):

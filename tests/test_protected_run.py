@@ -5,9 +5,11 @@ import sys
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
+from uuid import uuid4
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import protected_run
+from protected_evidence import CASES
 
 
 class ProtectedRunTest(unittest.TestCase):
@@ -48,6 +50,93 @@ class ProtectedRunTest(unittest.TestCase):
                 protected_run.execute(self.binding, journal, replay=Mock(return_value={}),
                                       invoke=Mock(return_value={"group_absent": False, "state_empty": True}))
             self.assertFalse((journal / "teardown.json").exists())
+
+    def test_resume_collects_only_existing_probe_then_cleans_up(self):
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            journal = root / "journal"
+            journal.mkdir()
+            run, attempt = self.binding["run"], uuid4().hex
+            protected_run.checkpoint_once(journal / "started.json", {"run": run, "attempt": attempt})
+            folder = root / "evidence" / run / f"protected-{attempt}"
+            joined = folder / "join-recovered"
+            joined.mkdir(parents=True)
+            cases = [{"case": case, "verified_response": True,
+                      "gateway_request": None if case == "b_direct" else str(uuid4())}
+                     for case in CASES]
+            for case in cases:
+                protected_run.checkpoint_once(folder / f"{case['case']}.json", case)
+            protected_run.checkpoint_once(folder / "probe.json",
+                                          {"run": run, "cases": cases, "all_expected_responses": True})
+            records = folder.parent / "records-recovered.json"
+            protected_run.checkpoint_once(records, {"run": run})
+            protected_run.checkpoint_once(joined / "linked.json", {"run": run, "links": cases})
+            invoke = Mock(side_effect=[{"evidence": str(records)}, {"evidence": str(joined), "links": len(cases)},
+                                       self.cleanup])
+            replay, provision = Mock(), Mock()
+
+            with patch.object(protected_run, "ROOT", root):
+                result = protected_run.execute(self.binding, journal, resume=True, invoke=invoke,
+                                               replay=replay, provision=provision)
+
+            self.assertTrue(result["teardown_verified"])
+            self.assertEqual([call.args[0] for call in invoke.call_args_list],
+                             ["export_records.py", "protected_evidence.py", "protected_stage.py"])
+            saved = protected_run.read(journal / "evidence.json")
+            self.assertEqual(saved["attempt"], attempt)
+            self.assertEqual(saved["sha256"][f"protected-{attempt}/probe.json"],
+                             protected_run.digest(folder / "probe.json"))
+            replay.assert_not_called()
+            provision.assert_not_called()
+
+    def test_missing_probe_on_resume_goes_to_cleanup_without_a_client_request(self):
+        with TemporaryDirectory() as temporary:
+            journal = Path(temporary).resolve()
+            protected_run.checkpoint_once(journal / "started.json",
+                                          {"run": self.binding["run"], "attempt": uuid4().hex})
+            invoke = Mock(return_value=self.cleanup)
+            with self.assertRaisesRegex(ValueError, "private run"):
+                protected_run.execute(self.binding, journal, resume=True, invoke=invoke)
+            self.assertTrue((journal / "teardown.json").is_file())
+            invoke.assert_called_once_with("protected_stage.py", "cleanup", "--run", self.binding["run"],
+                                           timeout=2400)
+
+    def test_resume_recognizes_durable_export_and_checks_its_digest(self):
+        for tampered in (False, True):
+            with self.subTest(tampered=tampered), TemporaryDirectory() as temporary:
+                root = Path(temporary).resolve()
+                run, attempt = self.binding["run"], uuid4().hex
+                folder = root / "evidence" / run
+                folder.mkdir(parents=True)
+                path = folder / "probe.json"
+                protected_run.checkpoint_once(path, {})
+                protected_run.checkpoint_once(root / "started.json", {"run": run, "attempt": attempt})
+                protected_run.checkpoint_once(root / "evidence.json", {"run": run, "attempt": attempt,
+                                                                      "sha256": {path.name: protected_run.digest(path)}})
+                if tampered:
+                    path.write_text('{"changed":true}')
+                invoke = Mock(return_value=self.cleanup)
+                with patch.object(protected_run, "ROOT", root):
+                    if tampered:
+                        with self.assertRaisesRegex(ValueError, "differs from its checkpoint"):
+                            protected_run.execute(self.binding, root, resume=True, invoke=invoke)
+                    else:
+                        result = protected_run.execute(self.binding, root, resume=True, invoke=invoke)
+                        self.assertEqual(result["linked_evidence"], 1)
+                invoke.assert_called_once_with("protected_stage.py", "cleanup", "--run", run, timeout=2400)
+
+    def test_resume_refuses_a_run_in_teardown(self):
+        with TemporaryDirectory() as temporary:
+            journal = Path(temporary).resolve()
+            with self.assertRaises(KeyboardInterrupt):
+                protected_run.execute(self.binding, journal, replay=Mock(return_value={}),
+                                      invoke=Mock(side_effect=KeyboardInterrupt))
+            self.assertTrue((journal / "teardown-started.json").is_file())
+            self.assertFalse((journal / "teardown.json").exists())
+            invoke = Mock()
+            with self.assertRaisesRegex(ValueError, "teardown starts"):
+                protected_run.execute(self.binding, journal, resume=True, invoke=invoke)
+            invoke.assert_not_called()
 
     def test_refuses_probe_from_another_attempt_before_collecting(self):
         invoke = Mock(return_value={"all_expected_responses": True, "evidence": "different-attempt"})

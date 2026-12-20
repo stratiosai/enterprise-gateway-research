@@ -11,7 +11,8 @@ import subprocess
 import sys
 from uuid import uuid4
 
-from scenario import ROOT, RUNS, digest, lab_cost, read, run_lock, utc, write_once
+from protected_evidence import known_cases
+from scenario import ROOT, RUNS, checkpoint_once, digest, lab_cost, read, run_lock, utc
 
 PROFILE = "apim-developer-mcp"
 
@@ -106,34 +107,73 @@ def run_replay(binding, attempt, *, invoke=child, verify_file=evidence_file):
     probe_path = verify_file(root, Path(probe["evidence"]) / "probe.json")
     if probe_path != expected_probe or probe["all_expected_responses"] is not True:
         raise ValueError("probe did not verify every response in this protected attempt")
+    return collect_replay(binding, attempt, invoke=invoke, verify_file=verify_file)
 
+
+def collect_replay(binding, attempt, *, invoke=child, verify_file=evidence_file):
+    """Collect read-only evidence for the original attempt, even if its stdout was lost."""
+    if not re.fullmatch(r"[a-f0-9]{32}", attempt):
+        raise ValueError("invalid protected attempt ID")
+    run = binding["run"]
+    root = ROOT / "evidence" / run
+    folder = root / f"protected-{attempt}"
+    probe_path = verify_file(root, folder / "probe.json")
+    probe = read(probe_path)
+    cases = known_cases(probe)
+    if (probe["run"] != run or probe["all_expected_responses"] is not True
+            or any(case["verified_response"] is not True for case in cases)):
+        raise ValueError("protected attempt did not verify every response")
+    case_files = [verify_file(root, folder / f"{case['case']}.json") for case in cases]
+    if any(read(path) != case for path, case in zip(case_files, cases, strict=True)):
+        raise ValueError("probe summary differs from an individual case receipt")
     records = invoke("export_records.py", "--run", run, "--json", timeout=lease_limit(binding, 150))
     records_path = verify_file(root, records["evidence"])
     joined = invoke("protected_evidence.py", "--run", run, "--probe", str(probe_path), "--records",
                     str(records_path), timeout=lease_limit(binding, 360))
     linked_path = verify_file(root, Path(joined["evidence"]) / "linked.json")
-    if linked_path.parent.parent != probe_path.parent or joined["links"] != probe["cases"]:
+    links = read(linked_path)
+    if (linked_path.parent.parent != folder or joined["links"] != len(cases)
+            or links["run"] != run or [link["case"] for link in links["links"]] != [case["case"] for case in cases]):
         raise ValueError("evidence collector did not link every case in the protected attempt")
-    sources = sorted(path for path in probe_path.parent.rglob("*.json"))
-    sources.append(records_path)
-    return {str(file.relative_to(root)): digest(verify_file(root, file)) for file in sources}
+    sources = {records_path, linked_path, *folder.glob("*.json"), *linked_path.parent.glob("collection-*.json")}
+    return {str(file.relative_to(root)): digest(verify_file(root, file)) for file in sorted(sources)}
 
 
-def execute(binding, journal, *, provision=None, replay=run_replay, invoke=child):
+def execute(binding, journal, *, provision=None, replay=run_replay, invoke=child, resume=False):
     run = binding["run"]
-    attempt = uuid4().hex
-    write_once(journal / "started.json", {"run": run, "attempt": attempt, "started_utc": utc().isoformat()})
+    started = journal / "started.json"
+    cleanup_started = journal / "teardown-started.json"
+    if resume:
+        checkpoint = read(evidence_file(journal, started))
+        if checkpoint["run"] != run or cleanup_started.exists():
+            raise ValueError("attempt cannot resume after teardown starts or under a different binding")
+        attempt = checkpoint["attempt"]
+    else:
+        attempt = uuid4().hex
+        checkpoint_once(started, {"run": run, "attempt": attempt, "started_utc": utc().isoformat()})
     try:
-        if provision:
-            provision()
-        evidence = replay(binding, attempt)
-        write_once(journal / "evidence.json", {"run": run, "sha256": evidence})
+        index = journal / "evidence.json"
+        if resume and index.exists():
+            saved = read(evidence_file(journal, index))
+            evidence = saved["sha256"]
+            root = ROOT / "evidence" / run
+            if (saved["run"] != run or saved["attempt"] != attempt or not evidence
+                    or any(digest(evidence_file(root, root / path)) != value for path, value in evidence.items())):
+                raise ValueError("exported evidence differs from its checkpoint")
+        else:
+            if provision and not resume:
+                provision()
+            evidence = collect_replay(binding, attempt, invoke=invoke) if resume else replay(binding, attempt)
+            checkpoint_once(index, {"run": run, "attempt": attempt, "sha256": evidence})
     finally:
         try:
-            cleanup = invoke("protected_stage.py", "cleanup", "--run", run, timeout=2400)
+            try:
+                checkpoint_once(cleanup_started, {"run": run, "attempt": attempt, "utc": utc().isoformat()})
+            finally:
+                cleanup = invoke("protected_stage.py", "cleanup", "--run", run, timeout=2400)
             if cleanup["group_absent"] is not True or cleanup["state_empty"] is not True:
                 raise ValueError("teardown did not verify empty state and resource-group absence")
-            write_once(journal / "teardown.json", cleanup)
+            checkpoint_once(journal / "teardown.json", cleanup)
         except (OSError, ValueError, TypeError, KeyError, IndexError, subprocess.SubprocessError, KeyboardInterrupt):
             print(f"Teardown unverified. Recover with protected_stage.py cleanup --run {run}.",
                   file=sys.stderr, flush=True)
@@ -152,6 +192,8 @@ def main(argv):
     parser.add_argument("--profile", choices=(PROFILE,), default=PROFILE)
     parser.add_argument("--identity-inputs", type=Path)
     parser.add_argument("--runtime-inputs", type=Path)
+    parser.add_argument("--resume-evidence", action="store_true",
+                        help="collect a completed probe after an abnormal exit, without deployment or tool calls")
     args = parser.parse_args(argv)
     if not re.fullmatch(r"eg-[0-9a-f]{12}", args.run):
         parser.error("invalid run alias")
@@ -164,7 +206,7 @@ def main(argv):
         if binding["run"] != args.run:
             raise ValueError("run binding mismatch")
         provision = None
-        if not (directory / "publish-gateway.applied.json").is_file():
+        if not args.resume_evidence and not (directory / "publish-gateway.applied.json").is_file():
             if not sys.stdin.isatty() or not args.identity_inputs or not args.runtime_inputs:
                 raise ValueError("deployment needs a terminal and both approved input files")
             for path in (args.identity_inputs, args.runtime_inputs):
@@ -176,9 +218,11 @@ def main(argv):
                 raise ValueError("apply the reviewed budget and bind the estimate before deployment")
             provision = lambda: deploy(binding, directory, args.identity_inputs, args.runtime_inputs)
         with run_lock(journal):
-            if (directory / "cleanup.json").exists() or (journal / "started.json").exists():
+            if (directory / "cleanup.json").exists() or (journal / "teardown-started.json").exists():
+                raise ValueError("cleanup started. Verify its receipts or rerun the scoped cleanup")
+            if not args.resume_evidence and (journal / "started.json").exists():
                 raise ValueError("run already cleaned or attempted. Inspect evidence and use cleanup to recover")
-            result = execute(binding, journal, provision=provision)
+            result = execute(binding, journal, provision=provision, resume=args.resume_evidence)
         print(json.dumps(result))
         return 0
     except KeyboardInterrupt:
