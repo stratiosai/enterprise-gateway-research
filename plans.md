@@ -170,6 +170,9 @@ Start at the first unchecked, executable task below. Build and demonstrate the s
 
 #### Azure API Center implementation
 
+The [disposable Free foundation](infra/lab/api-center/) can be tested without an APIM route. Free supports one linked source. Run the two-source automatic synchronization case on a separately costed eligible Standard catalog. A curated Free catalog can present approved metadata for both gateways, with each source validated separately.
+
+
 **Decision for Q08** — Use Azure API Center as the shared design-time inventory for approved APIs and remote MCP servers across central and certified team gateways. Product teams own the declared service and support metadata in Git. Gateway owners control the effective route. The catalog lets a developer find the correct service and ask for access. It is outside the HTTPS request path. Neither a catalog role nor an agent registration authorizes a tool invocation. Start with API Center Free for the Basic v2 proof. Move to Standard for broader enterprise inventory if needed; Microsoft currently offers Standard at no additional charge while an eligible Standard v2, Standard, Premium or Premium v2 APIM remains linked. Verify current plan eligibility at run time.
 
 **Delivery order** — Build after the M01 protected read. Start with one approved APIM and one synthetic remote MCP server in the lab. Demonstrate discovery before onboarding a second team. Repeat on the separately operated gateway in M08. Do not introduce a second APIM hop to populate the catalog.
@@ -470,9 +473,10 @@ This is the intended first live cloud run after M00.05–M00.06 and M01.07 are i
 4. Apply once using the reviewed plan digest. Execute `protected-read` with fresh identities: A reads synthetic record R; B calls the same tool but is refused at the record ACL; B invokes a disallowed tool and the backend counter remains zero; an invalid audience receives 401. Collect APIM, HTTP span and backend decision evidence. API Center reader access alone must not authorize invocation.
 5. Export the signed evidence index and cost estimate to approved durable storage. Run the protected review receipt. Destroy the run resources immediately after the evidence is secured, not at the eight-hour expiry. Verify the resource group is absent, Terraform state is empty, temporary grants and app credentials are removed, and the inventory contains no orphan resources. Capture actual cost data when it becomes available and reconcile delayed consumption later.
 
-Copy [the quote template](examples/lab-cost-quote.json) into the private run directory. Enter dated USD totals for each named component across the full lease. Document the reason for a zero-cost component. The estimator retrieves the APIM hourly meter separately. Run the first two lines below to produce and check the estimate. Follow the [staged release runbook](infra/lab/protected/RUN.md) after the estimate passes.
+Generate a dated eight-hour Developer quote using `scripts/quote_developer.py`, or copy [the quote template](examples/lab-cost-quote.json) into the private run directory. Enter dated USD totals for each named component across the full lease. Document the reason for a zero-cost component. The estimator retrieves the APIM hourly meter separately. Run the first two lines below to produce and check the estimate. Follow the [staged release runbook](infra/lab/protected/RUN.md) after the estimate passes.
 
 ```sh
+python3 scripts/quote_developer.py --region "$LAB_REGION" --duration-hours 8 --out "$RUN_DIR/quote.json"
 python3 scripts/lab_cost.py estimate --profile apim-developer-mcp --region "$LAB_REGION" --duration-hours 8 --quote "$RUN_DIR/quote.json" --out "$RUN_DIR/cost-estimate.json"
 python3 scripts/lab_cost.py check --profile apim-developer-mcp --region "$LAB_REGION" --estimate "$RUN_DIR/cost-estimate.json" --ceiling-usd "$LAB_COST_CEILING_USD" --expires-at "$LAB_EXPIRES_AT"
 # Follow the linked staged runbook for reviewed apply and reverse-order cleanup.

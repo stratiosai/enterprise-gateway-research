@@ -75,3 +75,18 @@ class ProtectedStageTest(unittest.TestCase):
             protected_stage.validate_campaign_reservation(root / "eg-bbbbbbbbbbbb", Decimal("20.00"))
             with self.assertRaisesRegex(ValueError, "combined"):
                 protected_stage.validate_campaign_reservation(root / "eg-bbbbbbbbbbbb", Decimal("20.01"))
+
+    def test_free_catalog_cannot_change_plan_or_scope(self):
+        manifest = self.manifest | {"subscription_id": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"}
+        identity_scope = protected_stage.rg_scope(manifest)
+        row = self.change("azapi_resource", {
+            "type": "Microsoft.ApiCenter/services@2024-03-01",
+            "name": manifest["run"] + "-inventory", "parent_id": identity_scope,
+            "location": "eastus", "body": {"sku": {"name": "Free"}},
+        })
+        plan = {"variables": self.plan["variables"], "resource_changes": [row]}
+        self.assertEqual(protected_stage.review(plan, "catalog-free", manifest, self.parameters),
+                         ["azapi_resource.test"])
+        row["change"]["after"]["body"]["sku"]["name"] = "Standard"
+        with self.assertRaisesRegex(ValueError, "Free API Center"):
+            protected_stage.review(plan, "catalog-free", manifest, self.parameters)

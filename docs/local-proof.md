@@ -49,3 +49,11 @@ The Python suite passed 15 tests including ceiling, stale quote, region, lease a
 On December 19, 2026 Eastern time, budget-only run `eg-001842c3d978` used Post Proof Development in East US. The reviewed Terraform plan created exactly one disposable resource group and its $50 monthly Azure Cost Management budget. The ARM readback showed USD and both enabled actual-spend notifications at 50% and 100%. The recipient matched the signed-in lab operator. This verifies configuration. No spend threshold was crossed to test email delivery.
 
 Terraform cleanup completed at 00:09:21 UTC on December 20. The run receipt confirmed empty state and Azure independently returned ResourceGroupNotFound. No protected API, gateway, or app registration was part of this run. M00.06 remains open for workload cost binding, evidence and cleanup across the protected deployment.
+
+## East US quote and live API Center foundation
+
+The Azure Retail Prices API returned an eight-hour USD estimate of **$6.09** for the disposable Developer protected-read footprint. It includes $0.5264 for APIM, $1.55 for the two Consumption apps, $0.55 for the Basic registry, $3.00 for diagnostics, $0.24 for table and vault transactions, and $0.22 for egress. The quote uses paid rates, assumes both replicas stay active, includes an environment management meter as a contingency, and adds a 25% allowance to the ancillary line items. The estimate is time and usage bounded. It does not establish actual billed cost or a hard Azure cap. Refresh it before apply.
+
+The selected development subscription registered `Microsoft.ApiCenter`. A reviewed Terraform stage in run `eg-d7c847ce0318` created one empty service in East US under verified $25 and $50 actual-spend alerts. Independent ARM reads confirmed the Free SKU and the default workspace. No asset or APIM integration was published in that test. Q08 remains open for actual discovery, excluded-reader checks, separately authorized invocation, version update and retirement.
+
+The cleanup runner reported the catalog root destroyed, Terraform state empty, and the resource group absent at 00:40:38 UTC on December 20. An independent Azure resource group existence query returned false. The provider remains registered for future lab runs.

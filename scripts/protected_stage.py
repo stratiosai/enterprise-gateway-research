@@ -16,6 +16,7 @@ from scenario import (
 
 STAGES = {
     "identity": "infra/identity",
+    "catalog-free": "infra/lab/api-center",
     "gateway": "infra/lab/protected",
     "runtime": "infra/lab/runtime",
     "publish-runtime": "infra/lab/runtime",
@@ -23,12 +24,14 @@ STAGES = {
 }
 ROOT_FIELDS = {
     "identity": {"subjects"},
+    "catalog-free": set(),
     "gateway": set(),
     "runtime": {"image_publisher_id", "audit_reviewer_id"},
     "publish-runtime": {"digest", "audit_secret_version", "catalog_secret_version"},
     "publish-gateway": set(),
 }
 TYPES = {
+    "catalog-free": {"azapi_resource"},
     "identity": {"azuread_application", "azuread_service_principal", "azuread_application_identifier_uri",
                  "azuread_app_role_assignment", "azuread_service_principal_delegated_permission_grant", "random_uuid"},
     "gateway": {"azurerm_user_assigned_identity", "azuread_app_role_assignment", "azurerm_api_management",
@@ -41,6 +44,7 @@ TYPES = {
                         "azurerm_api_management_api_diagnostic"},
 }
 REQUIRED_TYPES = {
+    "catalog-free": TYPES["catalog-free"],
     "identity": {"azuread_application", "azuread_service_principal", "azuread_service_principal_delegated_permission_grant"},
     "gateway": {"azurerm_api_management", "azurerm_api_management_policy", "azuread_app_role_assignment"},
     "runtime": {"azurerm_container_registry", "azurerm_key_vault", "azurerm_container_app_environment", "azapi_resource"},
@@ -48,7 +52,7 @@ REQUIRED_TYPES = {
     "publish-gateway": TYPES["publish-gateway"],
 }
 CLOUD_PREREQUISITE = {
-    "identity": None, "gateway": "identity", "runtime": "gateway",
+    "identity": None, "catalog-free": None, "gateway": "identity", "runtime": "gateway",
     "publish-runtime": "runtime", "publish-gateway": "publish-runtime",
 }
 
@@ -134,6 +138,13 @@ def review(plan, stage, manifest, parameters):
             raise ValueError("resource targets a different Azure region")
         if item["type"] == "azurerm_api_management" and attrs["sku_name"] != "Developer_1":
             raise ValueError("protected-read uses one Developer APIM unit")
+        if stage == "catalog-free" and (
+            attrs["type"] != "Microsoft.ApiCenter/services@2024-03-01"
+            or attrs["name"] != manifest["run"] + "-inventory"
+            or attrs["parent_id"].lower() != rg_scope(manifest).lower()
+            or attrs["body"]["sku"]["name"] != "Free"
+        ):
+            raise ValueError("the isolated inventory must be a Free API Center")
         if item["type"] == "azuread_service_principal_delegated_permission_grant":
             if attrs["user_object_id"] not in parameters["subjects"].values():
                 raise ValueError("delegated grant does not target a named lab user")
@@ -165,6 +176,8 @@ def stage_inputs(directory, manifest, stage, supplied):
             raise ValueError("supply distinct approved subject IDs for A and B")
         return common | {"subjects": {key: guid(value) for key, value in subjects.items()}}
     common |= {"subscription_id": manifest["subscription_id"], "expires_at": manifest["expires_at"]}
+    if stage == "catalog-free":
+        return common
     if stage == "runtime":
         return common | {key: guid(value) for key, value in supplied.items()} | {"workload": None}
     identity = outputs(directory, "identity")["protected_route"]
@@ -258,7 +271,8 @@ def terraform_state(work):
 def review_removal(plan, manifest, stage, identity_ids):
     rows = managed_rows(plan, "delete")
     allowed = {"runtime": TYPES["runtime"] | TYPES["publish-runtime"], "identity": TYPES["identity"],
-               "gateway": TYPES["gateway"], "detach": TYPES["publish-gateway"]}[stage]
+               "gateway": TYPES["gateway"], "detach": TYPES["publish-gateway"],
+               "catalog-free": TYPES["catalog-free"]}[stage]
     applications = {
         resource["change"]["before"]["display_name"]
         for resource in rows if resource["type"] == "azuread_application"
@@ -314,7 +328,7 @@ def cleanup_stages(directory, manifest):
                 raise ValueError("gateway identity state refers to a different resource")
             identity_ids["gateway"].add(item["values"]["principal_id"])
 
-    stages = [("gateway", "detach"), ("runtime", "runtime"), ("gateway", "gateway"), ("identity", "identity")]
+    stages = [("catalog-free", "catalog-free"), ("gateway", "detach"), ("runtime", "runtime"), ("gateway", "gateway"), ("identity", "identity")]
     completed = []
     for root, stage in stages:
         work = directory / STAGES[root]
@@ -376,7 +390,7 @@ def main():
             elif args.action == "cleanup":
                 result = cleanup_stages(directory, manifest)
             else:
-                amount = cost_check(directory, manifest)
+                amount = (0 if args.stage == "catalog-free" else cost_check(directory, manifest))
                 cloud_preflight(manifest)
                 if args.action == "plan":
                     result = plan_stage(directory, manifest, args.stage, read(args.inputs) if args.inputs else {})
