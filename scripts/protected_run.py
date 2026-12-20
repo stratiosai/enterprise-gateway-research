@@ -268,8 +268,20 @@ def main(argv):
                 raise ValueError("run already cleaned or attempted. Inspect evidence and use cleanup to recover")
             def replay(selected_binding, attempt):
                 return run_replay(selected_binding, attempt, app_only_key=args.app_only_key)
-            result = execute(binding, journal, provision=provision, resume=args.resume_evidence,
-                             export=export, replay=replay)
+            try:
+                result = execute(binding, journal, provision=provision, resume=args.resume_evidence,
+                                 export=export, replay=replay)
+            finally:
+                subjects = directory / "subjects"
+                if (journal / "teardown.json").is_file() and (subjects / "intent.json").is_file():
+                    try:
+                        removed = child("protected_subjects.py", "cleanup", "--run", args.run, timeout=180)
+                        if removed["run"] != args.run or removed["active_subjects_remaining"] != 0:
+                            raise ValueError("synthetic account cleanup was not verified")
+                    except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError, KeyboardInterrupt):
+                        print("Azure teardown finished. Recover the directory with protected_subjects.py cleanup.",
+                              file=sys.stderr, flush=True)
+                        raise
         print(json.dumps(result))
         return 0
     except KeyboardInterrupt:

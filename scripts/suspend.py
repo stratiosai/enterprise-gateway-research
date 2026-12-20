@@ -94,8 +94,7 @@ def main():
                 operator = guid(profile["id"])
                 if operator != guid(runtime["security_operator_id"]):
                     raise ValueError("signed-in operator does not match the reviewed runtime assignment")
-            credential = AzureCliCredential(tenant_id=binding["tenant_id"],
-                                            subscription=binding["subscription_id"], process_timeout=15)
+            credential = AzureCliCredential(tenant_id=binding["tenant_id"], process_timeout=15)
             endpoint = f"https://eg{args.run[3:]}audit.table.core.windows.net"
             with table(endpoint, credential) as client:
                 result = change(client, args.run, args.action,

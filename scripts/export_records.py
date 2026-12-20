@@ -42,8 +42,7 @@ def read_run_table(manifest, *, limit=100):
     verify_account(manifest, az(manifest, "account", "show"))
     suffix = run[3:]
     endpoint = f"https://eg{suffix}audit.table.core.windows.net"
-    credential = AzureCliCredential(tenant_id=manifest["tenant_id"], subscription=manifest["subscription_id"],
-                                   process_timeout=15)
+    credential = AzureCliCredential(tenant_id=manifest["tenant_id"], process_timeout=15)
     with TableClient(endpoint, "decisions", credential=credential, retry_total=0,
                      connection_timeout=5, read_timeout=5) as table:
         rows = project(table.query_entities("PartitionKey eq @run", parameters={"run": run},

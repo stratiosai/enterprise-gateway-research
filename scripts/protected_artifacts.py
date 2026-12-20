@@ -135,8 +135,7 @@ def prepare(directory, binding):
     write_once(started, {"run": binding["run"], "started_utc": utc().isoformat()})
     digest = publish_image(binding, registry, server, image)
     before_expiry(expiry, 300)
-    credential = AzureCliCredential(tenant_id=binding["tenant_id"], subscription=binding["subscription_id"],
-                                    process_timeout=20)
+    credential = AzureCliCredential(tenant_id=binding["tenant_id"], process_timeout=20)
     vault_token = credential.get_token("https://vault.azure.net/.default").token
     application = application_url(identity)
     name = f"{binding['run']}-catalog-obo"

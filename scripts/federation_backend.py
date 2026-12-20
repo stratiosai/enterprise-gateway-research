@@ -77,7 +77,7 @@ def collect(plan, config, attempts, gateway_records):
             verify_account(sample, call("account", "show", "--subscription", subscription))
             table = call("resource", "show", "--ids", resource, "--subscription", subscription)
             require(table["id"].lower() == resource, "table resource scope readback mismatch")
-            credential = AzureCliCredential(tenant_id=tenant, subscription=subscription, process_timeout=15)
+            credential = AzureCliCredential(tenant_id=tenant, process_timeout=15)
             with TableClient(endpoint, "federationcalls", credential=credential, retry_total=0,
                              connection_timeout=5, read_timeout=5) as client:
                 receipts, issues = [], {}

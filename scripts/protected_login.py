@@ -12,14 +12,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from services.shared.entra import DelegatedTokens, Forbidden, SigningKeysUnavailable, Unauthorized, app_id
 
 
-def sign_in(manifest, label, *, client_factory=msal.PublicClientApplication):
+def sign_in(manifest, label, *, client_factory=msal.PublicClientApplication, timeout=180):
     tenant = app_id(manifest["tenant_id"])
     catalog = app_id(manifest["catalog_app_id"])
     public = app_id(manifest["public_client_id"])
     expected_oid = app_id(manifest["subjects"][label])
     client = client_factory(public, authority=f"https://login.microsoftonline.com/{tenant}", timeout=10)
     result = client.acquire_token_interactive(
-        scopes=[f"api://{catalog}/Catalog.Invoke"], prompt="select_account", timeout=180,
+        scopes=[f"api://{catalog}/Catalog.Invoke"], prompt="select_account", timeout=timeout,
     )
     access_token = result.get("access_token")
     if not access_token:
@@ -47,10 +47,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--as-subject", choices=["A", "B"], required=True)
+    parser.add_argument("--timeout-seconds", type=int, default=180, metavar="30..600")
     args = parser.parse_args()
+    if not 30 <= args.timeout_seconds <= 600:
+        parser.error("sign-in timeout must be between 30 and 600 seconds")
     try:
         config = load_config(args.config)
-        sign_in(config, args.as_subject)
+        sign_in(config, args.as_subject, timeout=args.timeout_seconds)
     except (OSError, ValueError, TypeError, KeyError, RuntimeError, Unauthorized, Forbidden,
             SigningKeysUnavailable) as error:
         parser.exit(2, f"Identity checkpoint failed: {error}\n")

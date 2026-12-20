@@ -202,8 +202,7 @@ def run_hold_check(client, directory, binding, api_id, runtime_stage):
 class ArmPolicy:
     def __init__(self, binding, api_id):
         self.resource = resource_id(binding, api_id)
-        self.credentials = AzureCliCredential(tenant_id=binding["tenant_id"],
-                                              subscription=binding["subscription_id"], process_timeout=15)
+        self.credentials = AzureCliCredential(tenant_id=binding["tenant_id"], process_timeout=15)
 
     def request(self, method, *, body=None, expected=None):
         url = "https://management.azure.com" + self.resource

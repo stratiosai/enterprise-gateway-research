@@ -11,3 +11,21 @@ The owner supplies the two test-user object IDs as `subjects = { A = "...", B = 
 5. After the live proof, remove the Catalog credential and destroy this run's directory state from a reviewed destroy plan. Check that the three application and service-principal IDs and their delegated grants are absent. Preserve a redacted receipt. The two preexisting users remain untouched.
 
 The [mocked Terraform cases](tests/delegation.tftest.hcl) verify equal per-user grants and refusal of the same user in both roles. Platform behavior still needs a live Entra run. The separate public Hugging Face replay uses Reader/Analyst on its own resource and clients.
+
+## Provision optional disposable A/B members
+
+Use this only in the approved lab tenant. Use the regular identity input file when the tenant owner has already supplied two test users. For a new lab alias, plan the budget foundation first to establish the tenant, subscription and lease. No gateway deployment is needed to create the test members and prove delegated sign-in.
+
+```sh
+python3 scripts/protected_subjects.py create --run "$RUN"
+```
+
+The script uses the authenticated Azure CLI administrator in the verified tenant. It creates two run-owned, unlicensed members in the initial managed Entra domain. It requires password change at sign-in and uses the existing Entra authentication policies. The private run directory contains separate starter credential files and `subjects/identity-inputs.json`. Use that input to plan and apply the existing identity stage. The credentials are supplied to the human testers through the private run directory. Use the local browser for authentication and any required MFA.
+
+After applying the identity stage, run the independent Graph readback and the two existing browser sign-in checks before committing to billable APIM time.
+
+```sh
+python3 scripts/protected_subjects.py verify --run "$RUN"
+```
+
+The Graph readback requires separate user app-role assignments for Catalog and Records and exact per-user scope grants at both hops. It refuses tenant-wide consent and validates that the two temporary members still have no licenses. The protected-read runner verifies deletion of its run-owned users after Azure teardown. If you use staged deployment or stop at the preflight, tear down the identity stage and then run `python3 scripts/protected_subjects.py cleanup --run "$RUN"`. Teardown confirms both users are absent from the active directory and removes the local starter credential files. [Microsoft Graph user creation](https://learn.microsoft.com/en-us/graph/api/user-post-users?view=graph-rest-1.0)
