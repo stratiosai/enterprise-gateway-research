@@ -151,7 +151,9 @@ Terraform finished teardown at 19:21:23 UTC. Independent Azure readback confirme
 
 Run `eg-76a9f3992d76` used the approved lab tenant and Post Proof Development subscription. Azure verified actual-spend notifications at $25, $50, and $100. The isolated subject script created two enabled Member accounts with zero assigned licenses. Terraform applied three dedicated app registrations and the associated run-owned service principals and grants. A read-only Graph check independently confirmed two user-role assignments at each resource API and two per-principal grants at each hop. Both users had the same delegated Catalog permission in configuration. Microsoft Entra's signing-key endpoint was reachable with TLS verification.
 
-The protected resource handler, end-user token and record ACL still require the browser and live workload proof. The preflight established directory configuration before starting paid gateway or Container Apps resources.
+Both synthetic users changed their initial passwords and completed supported Entra authenticator enrollment in the browser. Each fresh browser sign-in issued a Catalog access token. The verification script checked the signature, tenant, audience, client, delegated scope, caller role and expected user object ID. It retained only a Boolean result and the subject label. The preflight provisioned no APIM or Container Apps resources. The live gateway, Catalog on-behalf-of exchange, Records ACL and cross-service evidence still need the combined run.
+
+Terraform removed the temporary app registrations and grants, then deleted the budget and resource group. At 19:57 UTC both Terraform roots were empty. An independent Azure read returned that the group was absent. Microsoft Graph verified zero active lab users, and cleanup removed both private credential files.
 
 ## Live Sentinel configuration fixture
 
