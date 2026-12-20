@@ -6,6 +6,15 @@
 
 [Engineering diagrams and connection details](diagrams/target-state/README.md) · [Editable implementation-level diagrams](diagrams/target-state/engineering-details.md) · [Azure API Center implementation](#azure-api-center-implementation)
 
+## Pause and next checkpoint
+
+**December 19, 2026 · 5 of 97 tasks checked off · 0 of 23 cloud acceptance decisions verified.**
+
+- **Stopped at M04.03 before a corrected cloud apply.** In East US, the first Standard v2 attempt created one gateway and Azure approved both the Gateway and Blob private endpoints. Its foundation failed because an AzAPI create collided with Azure's built-in default policy. The fix uses the same AzureRM policy upsert as the Developer foundation. The retry alias was reserved for budget review only. [Live attempt and receipts](docs/local-proof.md#live-standard-v2-private-network-foundation-attempt)
+- **Teardown verified.** The original Standard v2 run and the budget-only retry both have empty Terraform state and no Azure resource group. The original run's soft-deleted APIM entry was purged. Independent Azure reads found no gateway-lab groups or tagged resources in Post Proof Development or Local Missions Development. Actual charges already incurred have yet to be reconciled.
+- **Next checkpoint after an explicit resume.** Create a fresh Post Proof Development, East US run. Refresh the two-hour estimate and verify both actual-spend alerts at $25 and $50. Run the [private-network scenario](infra/lab/network/README.md#run-the-full-private-network-scenario) through its reviewed foundation stage. Require the corrected policy to read back as deny-by-default and both endpoint connections to be approved before closing public gateway access. Then publish the synthetic HTTPS probe, verify the inside VM and outside caller results against one snapshot, and tear down. Mark M04.03 only once the evidence meets its live requirements.
+- **M01 remains the first protected workload milestone.** It still needs two approved Entra lab accounts for the same MCP tool. A must read the synthetic record, B must receive a record denial, and the disallowed tool must stop at APIM with zero upstream invocations. Proceed with that proof when the account binding is available. [Protected-read runbook](infra/lab/protected/RUN.md)
+
 ### What the platform offers teams
 
 | Team | What they supply | What they receive |
