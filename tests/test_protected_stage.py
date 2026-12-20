@@ -258,7 +258,7 @@ class FederationCallbackTest(unittest.TestCase):
 
 
 class GeneratedActionGroupTest(unittest.TestCase):
-    def test_only_the_verified_foundation_generated_action_group_is_removed(self):
+    def test_only_the_verified_generated_action_group_is_removed(self):
         from tempfile import TemporaryDirectory
         from unittest.mock import patch
 
@@ -273,16 +273,20 @@ class GeneratedActionGroupTest(unittest.TestCase):
         group = {"id": scope, "tags": protected_stage.run_tags(manifest)}
         with TemporaryDirectory() as temporary:
             directory = Path(temporary)
-            protected_stage.write_once(directory / "gateway-foundation.applied.json", {"utc": "2026-12-20T03:00:00Z"})
-            protected_stage.write_once(directory / "gateway-foundation.started.json", {"utc": "2026-12-20T02:00:00Z"})
+            protected_stage.write_once(directory / "gateway.started.json", {"utc": "2026-12-20T02:00:00Z"})
             with patch.object(protected_stage, "az", side_effect=[[{"id": action_id}], group, record, history]), \
                     patch.object(protected_stage, "command") as run:
-                self.assertEqual(protected_stage.cleanup_foundation_action_group(directory, manifest), {action_id.lower()})
+                self.assertEqual(protected_stage.cleanup_generated_action_group(directory, manifest, "gateway"), {action_id.lower()})
                 args = run.call_args.args
                 self.assertEqual(args[:5], ("az", "resource", "delete", "--ids", action_id))
+            with patch.object(protected_stage, "command") as run:
+                self.assertEqual(protected_stage.cleanup_generated_action_group(directory, manifest, "gateway"),
+                                 {action_id.lower()})
+                run.assert_not_called()
+            (directory / "generated-action-group-cleanup.json").unlink()
             record["properties"]["emailReceivers"] = [dict(name="unexpected")]
             with patch.object(protected_stage, "az", side_effect=[[{"id": action_id}], group, record, history]), \
                     patch.object(protected_stage, "command") as run:
                 with self.assertRaisesRegex(ValueError, "cannot establish ownership"):
-                    protected_stage.cleanup_foundation_action_group(directory, manifest)
+                    protected_stage.cleanup_generated_action_group(directory, manifest, "gateway")
                 run.assert_not_called()
