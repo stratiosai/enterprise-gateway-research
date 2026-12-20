@@ -1,0 +1,185 @@
+"""Read-only MCP handler for the disposable lab, with a delegated Records API call."""
+import http.client
+import json
+import logging
+import os
+import re
+from urllib.parse import urlsplit
+from uuid import UUID, uuid4
+
+import msal
+
+from services.shared.entra import (
+    DelegatedTokens, Forbidden, SigningKeysUnavailable, Unauthorized, app_id,
+)
+
+VERSION = "2025-06-18"
+TOOL = {
+    "name": "read_record",
+    "description": "Read the synthetic record R using the caller's delegated rights.",
+    "inputSchema": {
+        "type": "object", "properties": {"record_id": {"type": "string", "enum": ["R"]}},
+        "required": ["record_id"], "additionalProperties": False,
+    },
+}
+MAX_BYTES = 16_384
+LOG = logging.getLogger("catalog_mcp")
+
+
+class DownstreamUnavailable(RuntimeError):
+    pass
+
+
+def send(start, status, payload=None, *, challenge=None, allow=None):
+    headers = [("Cache-Control", "no-store")]
+    if challenge:
+        headers.append(("WWW-Authenticate", challenge))
+    if allow:
+        headers.append(("Allow", allow))
+    body = b"" if payload is None else json.dumps(payload, separators=(",", ":")).encode()
+    headers.append(("Content-Type", "application/json" if payload is not None else "text/plain"))
+    headers.append(("Content-Length", str(len(body))))
+    start(status, headers)
+    return [body]
+
+
+def rpc(start, request_id, *, result=None, error=None):
+    return send(start, "200 OK", {"jsonrpc": "2.0", "id": request_id,
+                                  **({"error": error} if error is not None else {"result": result})})
+
+
+def parse(environ):
+    size = int(environ.get("CONTENT_LENGTH") or "0")
+    if not 0 < size <= MAX_BYTES:
+        raise ValueError("invalid request size")
+    payload = json.loads(environ["wsgi.input"].read(size).decode("utf-8"))
+    if not isinstance(payload, dict) or payload.get("jsonrpc") != "2.0":
+        raise ValueError("invalid JSON-RPC request")
+    if not isinstance(payload.get("method"), str):
+        raise ValueError("invalid method")
+    if "id" in payload and type(payload["id"]) not in (str, int):
+        raise ValueError("invalid request ID")
+    return payload
+
+
+def create_app(verify, read_record, *, allowed_origin=None, resource_metadata=None):
+    challenge = "Bearer"
+    if resource_metadata:
+        if not re.fullmatch(r"https://[^\s\x22\\]+", resource_metadata):
+            raise ValueError("resource metadata must use an HTTPS URL")
+        challenge += f' resource_metadata="{resource_metadata}"'
+
+    def application(environ, start):
+        path, method = environ["PATH_INFO"], environ["REQUEST_METHOD"]
+        if path == "/healthz" and method == "GET":
+            return send(start, "200 OK", {"ready": True})
+        if path != "/mcp":
+            return send(start, "404 Not Found")
+        origin = environ.get("HTTP_ORIGIN")
+        if origin is not None and origin != allowed_origin:
+            return send(start, "403 Forbidden")
+        try:
+            _, token = verify(environ.get("HTTP_AUTHORIZATION", ""))
+        except Unauthorized:
+            return send(start, "401 Unauthorized", challenge=challenge)
+        except Forbidden:
+            return send(start, "403 Forbidden")
+        except SigningKeysUnavailable:
+            return send(start, "503 Service Unavailable")
+        if method != "POST":
+            return send(start, "405 Method Not Allowed", allow="POST")
+        if environ.get("CONTENT_TYPE", "").split(";", 1)[0].strip().lower() != "application/json":
+            return send(start, "415 Unsupported Media Type")
+        if environ.get("HTTP_MCP_PROTOCOL_VERSION", VERSION) != VERSION:
+            return send(start, "400 Bad Request")
+        try:
+            message = parse(environ)
+        except (ValueError, RecursionError):
+            return send(start, "400 Bad Request")
+        name, request_id = message["method"], message.get("id")
+        params = message.get("params", {})
+        if request_id is None:
+            if name == "notifications/initialized" and isinstance(params, dict):
+                return send(start, "202 Accepted")
+            return send(start, "400 Bad Request")
+        if name == "initialize" and isinstance(params, dict) and isinstance(params.get("protocolVersion"), str):
+            return rpc(start, request_id, result={"protocolVersion": VERSION, "capabilities": {"tools": {}},
+                                                 "serverInfo": {"name": "records-lab", "version": "1"}})
+        if name == "tools/list":
+            return rpc(start, request_id, result={"tools": [TOOL]})
+        if name != "tools/call":
+            return rpc(start, request_id, error={"code": -32601, "message": "Method not found"})
+        if (not isinstance(params, dict) or params.get("name") != TOOL["name"]
+                or params.get("arguments") != {"record_id": "R"}):
+            return rpc(start, request_id, error={"code": -32602, "message": "Invalid tool or arguments"})
+        call_id = str(uuid4())
+        try:
+            record, backend_id = read_record(token)
+            result = {"content": [{"type": "text", "text": json.dumps(record)}]} if record else {
+                "isError": True, "content": [{"type": "text", "text": "Record access denied."}]
+            }
+            outcome = "allow" if record else "deny_record_acl"
+        except DownstreamUnavailable:
+            backend_id, outcome = None, "downstream_unavailable"
+            result = {"isError": True, "content": [{"type": "text", "text": "Record service unavailable."}]}
+        LOG.info(json.dumps({"catalog_call": call_id, "record_request": backend_id, "outcome": outcome}))
+        result["_meta"] = {"labCallId": call_id}
+        return rpc(start, request_id, result=result)
+
+    return application
+
+
+class RecordsClient:
+    def __init__(self, base_url, client, scope):
+        endpoint = urlsplit(base_url)
+        if (endpoint.scheme != "https" or not endpoint.hostname or endpoint.username or endpoint.password
+                or endpoint.path not in ("", "/") or endpoint.query or endpoint.fragment):
+            raise ValueError("Records API must be configured as an HTTPS origin")
+        self.host, self.port = endpoint.hostname, endpoint.port
+        self.client, self.scope = client, scope
+
+    def read(self, assertion):
+        connection = http.client.HTTPSConnection(self.host, self.port, timeout=8)
+        try:
+            exchange = self.client.acquire_token_on_behalf_of(user_assertion=assertion, scopes=[self.scope])
+            access_token = exchange.get("access_token")
+            if not access_token:
+                raise DownstreamUnavailable()
+            connection.request("GET", "/records/R", headers={"Authorization": "Bearer " + access_token,
+                                                              "Accept": "application/json"})
+            response = connection.getresponse()
+            if response.status not in (200, 403):
+                raise DownstreamUnavailable()
+            body = response.read(MAX_BYTES + 1)
+            if len(body) > MAX_BYTES:
+                raise DownstreamUnavailable()
+            data = json.loads(body)
+            request_id = str(UUID(data["request_id"]))
+            if response.status == 403:
+                return None, request_id
+            record = data["record"]
+            if record["id"] != "R" or not isinstance(record["value"], str):
+                raise DownstreamUnavailable()
+            return {"id": "R", "value": record["value"]}, request_id
+        except (OSError, http.client.HTTPException, ValueError, TypeError, KeyError, AttributeError) as error:
+            raise DownstreamUnavailable() from error
+        finally:
+            connection.close()
+
+
+def from_environment():
+    tenant, catalog, public = (app_id(os.environ[key]) for key in
+                               ("LAB_TENANT_ID", "CATALOG_APP_ID", "PUBLIC_CLIENT_ID"))
+    records = app_id(os.environ["RECORDS_APP_ID"])
+    if len({catalog, public, records}) != 3:
+        raise ValueError("use distinct Catalog, Records and public client registrations")
+    tokens = DelegatedTokens(tenant, catalog, public, "Catalog.Invoke")
+    client = msal.ConfidentialClientApplication(
+        catalog, authority=f"https://login.microsoftonline.com/{tenant}",
+        client_credential=os.environ["CATALOG_CLIENT_SECRET"], timeout=8,
+    )
+    logging.basicConfig(level=logging.INFO)
+    backend = RecordsClient(os.environ["RECORDS_ORIGIN"], client, f"api://{records}/Records.Read")
+    return create_app(tokens.verify, backend.read,
+                      allowed_origin=os.getenv("CATALOG_ALLOWED_ORIGIN"),
+                      resource_metadata=os.getenv("CATALOG_RESOURCE_METADATA"))

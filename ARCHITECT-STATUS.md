@@ -8,7 +8,7 @@
 
 ## What we have established
 
-**3 of 97 tasks complete · 0 of 23 cloud decisions verified in this campaign.** The [local run](docs/local-proof.md) sent 24 client requests through two simulated gateways. The 18-case matrix produced 12 allows and 6 refusals. Two users reached the same tool. Only one read the record. The other four checks covered invalid identity, unknown tool and suspension on both paths. Both pinned transport Terraform roots validated offline. The separate lab budget foundation was planned and applied in East US. Azure confirmed USD billing and the configured $25 and $50 actual-spend alerts. No gateway, identity or tenant service was deployed in that check.
+**4 of 97 tasks complete · 0 of 23 cloud decisions verified in this campaign.** The [local run](docs/local-proof.md) sent 24 client requests through two simulated gateways. The 18-case matrix produced 12 allows and 6 refusals. Two users reached the same tool. Only one read the record. The other four checks covered invalid identity, unknown tool and suspension on both paths. Both pinned transport Terraform roots validated offline. The separate lab budget foundation was planned and applied in East US. Azure confirmed USD billing and the configured $25 and $50 actual-spend alerts. The Records ACL and Catalog handler now have local tests. The live gateway, Entra delegation and records assurance remain open.
 
 | [Decision IDs](plans.md#acceptance-contracts) | Current evidence and next acceptance test |
 |---|---|
@@ -26,7 +26,9 @@ Run the demo, plan check and offline tests from the checkout with Python 3.11+.
 ```sh
 python3 scripts/demo.py
 python3 scripts/verify.py
-python3 -m unittest discover -s tests -v
+python3 -m venv .local/service-tests
+.local/service-tests/bin/python -m pip install -r services/requirements.txt
+.local/service-tests/bin/python -m unittest discover -s tests -v
 ```
 
 **Lab** — Start with the no-cost local path. The first intended live profile is classic Developer APIM for protected MCP, Entra, policy, backend decision and record ACL. The cost estimator and budget foundation are in the repo. The protected workload, deployment and request automation remain open under M00.06 and M01.07. Use Basic v2 separately for Agent 365 inventory/server block and Standard v2 separately for network. Basic v2 does not provide Agent 365 tool-level blocking or tool activity telemetry; those require the AI Gateway preview. The existing `lab.py` Developer fixture uses public Hugging Face and is transport-only, so it is not the protected-read proof. Use API Center Free for Developer and Basic v2 profiles. WAF is optional and separately costed. Every run needs a dated estimate, ceiling, expiry, evidence export and verified cleanup. See [the profile matrix and target runbook](plans.md#disposable-lab-profiles-and-cost-guardrails) and [implementation-level diagrams](diagrams/target-state/engineering-details.md).

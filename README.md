@@ -17,7 +17,9 @@ Run these commands from the repository root with Python 3.11 or newer. They need
 ```sh
 python3 scripts/demo.py
 python3 scripts/verify.py
-python3 -m unittest discover -s tests -v
+python3 -m venv .local/service-tests
+.local/service-tests/bin/python -m pip install -r services/requirements.txt
+.local/service-tests/bin/python -m unittest discover -s tests -v
 ```
 
 The demo exercises two local gateway paths, tool permissions and record-level access. For the staged Terraform replay, delegated client tests, log collection and cleanup, follow the [lab runbook](plans.md#runbook). Check [administrator handoffs](plans.md#administrator-handoffs) before requesting access. A local pass never counts as a tenant result.

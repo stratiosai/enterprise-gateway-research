@@ -22,7 +22,9 @@
 
 ```sh
 python3 scripts/demo.py
-python3 -m unittest discover -s tests -v
+python3 -m venv .local/service-tests
+.local/service-tests/bin/python -m pip install -r services/requirements.txt
+.local/service-tests/bin/python -m unittest discover -s tests -v
 python3 scripts/verify.py
 ```
 
