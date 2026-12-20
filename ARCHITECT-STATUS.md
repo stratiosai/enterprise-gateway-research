@@ -41,4 +41,6 @@ python3 -m venv .local/service-tests
 
 **Stryker** — Reported Azure Owner, Groups Administrator and M365 AI Administrator enable scoped discovery. App registrations, consent and security systems need their respective owners. Transfer reviewed changes through internal GitLab and repeat the proof in SCR. Lab rights and results do not transfer.
 
+**Agent 365** — The [lab readback](docs/agent365-readback.md) reports two assigned Agent 365 seats and both Microsoft service principals. The current Graph client was denied catalog inventory. Confirm the actual agent registration, selected export authorization and Defender and Purview telemetry for a fresh call.
+
 [Engineering drawings](diagrams/target-state/README.md) · [Delivery checklist](plans.md) · [23 decisions](PLATFORM-UPGRADES.md) · [Earlier Observable-MCP findings](docs/observable-mcp.md)
