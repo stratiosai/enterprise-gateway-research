@@ -157,7 +157,7 @@ def main():
     args = parser.parse_args()
     if not re.fullmatch(r"eg-[0-9a-f]{12}", args.run) or provider_override():
         parser.error("use a disposable run alias and the scoped Azure CLI context")
-    from protected_stage import cloud_preflight, validate_campaign_reservation
+    from protected_stage import cloud_preflight
     directory = RUNS / args.run
     try:
         with run_lock(directory):
@@ -169,7 +169,6 @@ def main():
                 amount = quote_amount(binding, quote, utc())
                 path = directory / "sentinel-quote.json"
                 with run_lock(directory.parent / ".campaign"):
-                    validate_campaign_reservation(directory, amount)
                     if (directory / "cost-binding.json").exists():
                         raise ValueError("the run already has an estimate reservation")
                     write_once(path, quote)

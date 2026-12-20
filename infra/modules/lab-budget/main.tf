@@ -35,9 +35,9 @@ variable "month_start_utc" {
 }
 
 resource "azurerm_consumption_budget_resource_group" "run" {
-  name              = "gateway-lab-50"
+  name              = "gateway-lab-100"
   resource_group_id = var.resource_group_id
-  amount            = 50
+  amount            = 100
   time_grain        = "Monthly"
 
   time_period {
@@ -46,7 +46,7 @@ resource "azurerm_consumption_budget_resource_group" "run" {
   }
 
   dynamic "notification" {
-    for_each = toset([50, 100])
+    for_each = toset([25, 50, 100])
     content {
       enabled        = true
       threshold      = notification.value

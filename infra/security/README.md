@@ -22,7 +22,7 @@ For an **enabled operational rule**, set `workspace_review_file` and `workspace_
 
 ## Prepare and validate
 
-1. Use the [tenant preflight](../../docs/tenant-preflight.md) and workspace inventory with the exact workspace ARM ID. Confirm Sentinel onboarding, the authorized region and retention, the effective operator roles, and who will review the test incident. Confirm applicable ingestion and Sentinel charges before a live run, with the $25 and $50 spend alerts active for the disposable workload.
+1. Use the [tenant preflight](../../docs/tenant-preflight.md) and workspace inventory with the exact workspace ARM ID. Confirm Sentinel onboarding, the authorized region and retention, the effective operator roles, and who will review the test incident. Confirm applicable ingestion and Sentinel charges before a live run, with the $25, $50, and $100 spend alerts active for the disposable workload.
 2. In private Terraform inputs set `tenant_id`, `subscription_id`, `workspace_id`, `workspace_region`, and `source_components` to the approved full App Insights resource IDs. Review that their gateway traces and native APIM logs land in the selected workspace. Check the rule query against the effective tables and permissions in that workspace.
 3. Run init, validate and the mocked tests. Save and review the real plan before apply. Confirm it contains the single analytics rule on the approved target.
 

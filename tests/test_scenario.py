@@ -35,9 +35,9 @@ class FoundationTest(unittest.TestCase):
 
     def test_actual_spend_readback_enforces_both_alerts(self):
         receipt = {"id": scenario.budget_scope(self.manifest),
-                   "properties": {"amount": 50, "timeGrain": "Monthly", "category": "Cost",
+                   "properties": {"amount": 100, "timeGrain": "Monthly", "category": "Cost",
                                   "currentSpend": {"unit": "USD"}, "notifications": {}}}
-        for threshold in (50, 100):
+        for threshold in (25, 50, 100):
             receipt["properties"]["notifications"][str(threshold)] = {
                 "enabled": True, "threshold": threshold, "thresholdType": "Actual",
                 "operator": "GreaterThanOrEqualTo", "contactEmails": ["op@example.com"]}

@@ -42,7 +42,7 @@ class CampaignCostTest(TestCase):
         write_once(directory / "cost-binding.json", {"reserved_usd": usd})
         return directory
 
-    def test_posted_cost_does_not_release_reserved_amount(self):
+    def test_posted_cost_and_active_estimate_remain_separate(self):
         with TemporaryDirectory() as temp:
             root = Path(temp)
             run = self.make_run(root, self.alias, "41.58")
@@ -59,9 +59,9 @@ class CampaignCostTest(TestCase):
             with patch("campaign_cost.federation_boundary"):
                 report = campaign_report(root, self.now, next_estimate=Decimal("8.53"), query=query)
             self.assertEqual(report["posted_pre_tax_usd"], "1.03")
-            self.assertEqual(report["available_to_reserve_usd"], "0.05")
-            self.assertEqual(report["reserved_usd"], "49.95")
-            self.assertFalse(report["next_estimate"]["fits_ceiling"])
+            self.assertEqual(report["notification_levels_usd"], [25, 50, 100])
+            self.assertEqual(report["active_estimated_usd"], "8.37")
+            self.assertEqual(report["next_estimate"], {"usd": "8.53"})
             self.assertIsNone(report["runs"][other.name]["posted_usd"])
             self.assertIsNone(report["runs"][other.name]["verified_teardown_utc"])
 

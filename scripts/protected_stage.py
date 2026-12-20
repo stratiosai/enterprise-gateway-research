@@ -144,7 +144,6 @@ EDGE_STAGE_CREATES = {
     "module.employee_edge[0].azurerm_web_application_firewall_policy.employee",
     "module.employee_edge[0].azurerm_monitor_diagnostic_setting.employee",
 }
-CAMPAIGN_CEILING_USD = Decimal("50")
 DEFAULT_NETWORK_VM = "Standard_B2ats_v2"
 ALTERNATE_NETWORK_VM = "Standard_D2ls_v6"
 NETWORK_VM_QUOTA_FAMILIES = {
@@ -212,11 +211,9 @@ def scoped_federation_stage(directory, manifest, stage):
         raise ValueError("protected-read, foundation, federation and private-network proofs must use separate run state")
 
 
-def campaign_reservations(root, *, exclude=None):
+def campaign_reservations(root):
     reservations = {}
     for path in sorted(root.glob("eg-*/cost-binding.json")):
-        if path.parent == exclude:
-            continue
         binding = read(path)
         amount = lab_cost.number(binding["reserved_usd"])
         release = path.parent / "unused-cost-release.json"
@@ -229,13 +226,6 @@ def campaign_reservations(root, *, exclude=None):
                 raise ValueError("unused reservation release does not match the closed run")
         reservations[path.parent.name] = (amount, Decimal("0") if released else amount)
     return reservations
-
-
-def validate_campaign_reservation(directory, requested):
-    reservations = campaign_reservations(directory.parent, exclude=directory)
-    total = requested + sum(amount for _, amount in reservations.values())
-    if total > CAMPAIGN_CEILING_USD:
-        raise ValueError("combined gateway lab estimates exceed the USD 50 campaign ceiling")
 
 
 def release_unused_cost(directory, manifest):
@@ -298,20 +288,15 @@ def cost_check(directory, manifest, profile="apim-developer-mcp"):
         federation_boundary(manifest)
     spec = read(lab_cost.PROFILES)[profile]
     ceiling = lab_cost.number(binding["ceiling_usd"])
-    if ceiling > 50:
-        raise ValueError("protected-read campaign ceiling exceeds $50")
     amount = lab_cost.check(read(estimate), spec, profile, manifest["region"], ceiling,
                             lab_cost.timestamp(manifest["expires_at"]), utc())
     if amount != lab_cost.number(binding["reserved_usd"]):
-        raise ValueError("cost estimate differs from its campaign reservation")
-    validate_campaign_reservation(directory, amount)
+        raise ValueError("cost estimate differs from its reviewed run binding")
     return amount
 
 
 def bind_cost(directory, manifest, estimate, ceiling, profile="apim-developer-mcp"):
     limit = lab_cost.number(ceiling)
-    if limit > 50:
-        raise ValueError("protected-read campaign ceiling exceeds $50")
     if profile not in {*PROTECTED_PROFILES, NETWORK_PROFILE, EDGE_PROFILE}:
         raise ValueError("select a supported deployment estimate")
     if profile == lab_cost.BASIC_AGENT_PROFILE:
@@ -320,7 +305,6 @@ def bind_cost(directory, manifest, estimate, ceiling, profile="apim-developer-mc
     amount = lab_cost.check(json.loads(raw), read(lab_cost.PROFILES)[profile], profile, manifest["region"], limit,
                             lab_cost.timestamp(manifest["expires_at"]), utc())
     with run_lock(directory.parent / ".campaign"):
-        validate_campaign_reservation(directory, amount)
         path = directory / "cost-estimate.json"
         with path.open("xb") as output:
             output.write(raw)
@@ -1095,7 +1079,7 @@ def main():
     parser.add_argument("--estimate", type=Path)
     parser.add_argument("--profile", choices=[*PROTECTED_PROFILES, NETWORK_PROFILE, EDGE_PROFILE],
                         default="apim-developer-mcp")
-    parser.add_argument("--ceiling-usd", default="50")
+    parser.add_argument("--ceiling-usd", help="reviewed estimate limit for this individual deployment")
     parser.add_argument("--inputs", type=Path)
     parser.add_argument("--plan-sha256")
     args = parser.parse_args()
@@ -1105,8 +1089,8 @@ def main():
         parser.error("unset alternate Terraform and Azure provider configuration")
     directory = RUNS / args.run
     try:
-        if args.action == "bind-cost" and args.estimate is None:
-            raise ValueError("--estimate is required")
+        if args.action == "bind-cost" and (args.estimate is None or args.ceiling_usd is None):
+            raise ValueError("--estimate and a reviewed per-run --ceiling-usd are required")
         if args.action in ("plan", "apply") and not args.stage:
             raise ValueError("--stage is required")
         if args.action == "apply" and not args.plan_sha256:

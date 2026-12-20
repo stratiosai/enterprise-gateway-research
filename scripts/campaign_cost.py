@@ -9,8 +9,8 @@ from pathlib import Path
 import re
 
 import lab_cost
-from protected_stage import CAMPAIGN_CEILING_USD, campaign_reservations, federation_boundary
-from scenario import RUNS, az, read, run_lock, utc, verify_account, write_once
+from protected_stage import campaign_reservations, federation_boundary
+from scenario import BUDGET_THRESHOLDS, RUNS, az, read, run_lock, utc, verify_account, write_once
 
 QUERY_API = "2023-03-01"
 COST_COLUMNS = {"PreTaxCost", "ResourceGroup", "Currency"}
@@ -96,18 +96,17 @@ def campaign_report(root, now, *, next_estimate=None, query=subscription_cost):
         groups_with_cost += len(posted)
         total += sum(posted.values())
 
-    reserved = sum(amount for _, amount in reservations.values())
-    available = max(Decimal("0"), CAMPAIGN_CEILING_USD - reserved)
+    active_estimate = sum((Decimal(row["reserved_usd"]) for row in runs.values()
+                           if row["verified_teardown_utc"] is None), Decimal("0"))
     report = {
         "observed_at": now.isoformat(), "query_from": start.isoformat(), "currency": "USD",
         "posted_pre_tax_usd": f"{total:.2f}" if groups_with_cost else None,
         "groups_with_posted_cost": groups_with_cost, "groups_in_ledger": len(runs),
-        "campaign_ceiling_usd": f"{CAMPAIGN_CEILING_USD:.2f}", "reserved_usd": f"{reserved:.2f}",
-        "available_to_reserve_usd": f"{available:.2f}",
+        "notification_levels_usd": BUDGET_THRESHOLDS, "active_estimated_usd": f"{active_estimate:.2f}",
         "invoice_status": "posted_cost_only", "runs": runs,
     }
     if next_estimate is not None:
-        report["next_estimate"] = {"usd": f"{next_estimate:.2f}", "fits_ceiling": reserved + next_estimate <= CAMPAIGN_CEILING_USD}
+        report["next_estimate"] = {"usd": f"{next_estimate:.2f}"}
     return report
 
 

@@ -9,10 +9,9 @@ import subprocess
 import sys
 
 from protected_run import child, evidence_file, execute, interrupt, lease_limit, review_digest
-from scenario import ROOT, RUNS, digest, read, run_lock, write_once
+from scenario import BUDGET_AMOUNT_USD, BUDGET_THRESHOLDS, ROOT, RUNS, digest, read, run_lock, write_once
 
 STAGE = "catalog-free"
-BUDGET_THRESHOLDS = [50, 100]
 CHECKPOINTS = {
     "asset.json": {"schemas": ["owner", "supportQueue", "toolContractSha256"]},
     "verify-fixture-v1.json": {"version": "fixture-v1", "wrong_version_refused": True,
@@ -45,7 +44,7 @@ def version_receipts(binding, *, invoke=child, resolve=evidence_file):
 
 
 def budget_is_verified(budget):
-    return (budget.get("budget_amount") == 50 and budget.get("thresholds_percent") == BUDGET_THRESHOLDS
+    return (budget.get("budget_amount") == BUDGET_AMOUNT_USD and budget.get("thresholds_percent") == BUDGET_THRESHOLDS
             and budget.get("recipient_verified") is True and budget.get("currency") == "USD")
 
 
@@ -57,7 +56,7 @@ def provision(binding, journal, budget_digest, *, invoke=child, approve=review_d
     else:
         budget = read(RUNS / binding["run"] / "budget.json")
     if not budget_is_verified(budget):
-        raise ValueError("expected verified USD 50 budget with enabled actual-spend alerts at USD 25 and USD 50")
+        raise ValueError("expected verified USD notifications at $25, $50, and $100 of actual spend")
     write_once(journal / "budget.json", budget)
 
     scope = (*run_scope, "--stage", STAGE)

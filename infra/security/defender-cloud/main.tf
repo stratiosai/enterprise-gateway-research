@@ -73,10 +73,8 @@ locals {
   paid_review_valid = try(
     filesha256(var.paid_review.cost_report_path) == var.paid_review.cost_report_sha256 &&
     can(regex("^[a-f0-9]{64}$", var.paid_review.billing_review_sha256)) &&
-    local.cost.currency == "USD" && tonumber(local.cost.campaign_ceiling_usd) == 50 &&
-    local.cost.next_estimate.fits_ceiling == true && tonumber(local.cost.next_estimate.usd) > 0 &&
-    tonumber(local.cost.reserved_usd) >= 0 &&
-    tonumber(local.cost.reserved_usd) + tonumber(local.cost.next_estimate.usd) <= 50 &&
+    local.cost.currency == "USD" && toset(local.cost.notification_levels_usd) == toset([25, 50, 100]) &&
+    tonumber(local.cost.next_estimate.usd) > 0 &&
     timecmp(local.cost.observed_at, timeadd(plantimestamp(), "1s")) <= 0 &&
     timecmp(timeadd(local.cost.observed_at, "30m"), plantimestamp()) >= 0,
     false
@@ -101,14 +99,14 @@ data "azapi_resource" "budget" {
     }
     postcondition {
       condition = try(
-        self.output.properties.amount == 50 && self.output.properties.timeGrain == "Monthly" &&
+        self.output.properties.amount == 100 && self.output.properties.timeGrain == "Monthly" &&
         self.output.properties.category == "Cost" && self.output.properties.currentSpend.unit == "USD" &&
         length(keys(try(self.output.properties.filter, {}))) == 0 &&
         toset([for item in values(self.output.properties.notifications) : item.threshold
           if item.enabled && item.thresholdType == "Actual" && item.operator == "GreaterThanOrEqualTo" &&
           length(try(item.contactEmails, [])) > 0
-      ]) == toset([50, 100]), false)
-      error_message = "The bound subscription requires an unfiltered monthly USD 50 budget with enabled actual-spend email alerts at USD 25 and USD 50."
+      ]) == toset([25, 50, 100]), false)
+      error_message = "The bound subscription requires an unfiltered monthly USD 100 notification budget with enabled actual-spend email alerts at USD 25, USD 50 and USD 100."
     }
   }
 }
@@ -141,7 +139,7 @@ resource "azapi_resource" "pricing" {
     prevent_destroy = true
     precondition {
       condition     = each.value.tier == "Free" || local.paid_review_valid
-      error_message = "Paid Defender requires fresh cost headroom and reviewed billing and $25/$50 notification evidence."
+      error_message = "Paid Defender requires a fresh estimate, reviewed billing, and verified $25, $50, and $100 notifications."
     }
     precondition {
       condition = try(

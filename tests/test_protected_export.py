@@ -124,8 +124,8 @@ class ProtectedExportTest(unittest.TestCase):
         checkpoint_once(self.root / "cost-binding.json", {"estimate_sha256": sha256(quote.read_bytes()).hexdigest(),
                                                           "profile": "apim-developer-mcp",
                                                           "ceiling_usd": "50", "reserved_usd": "6.09"})
-        checkpoint_once(self.root / "budget.json", {"budget_amount": 50, "currency": "USD",
-                                                    "thresholds_percent": [50, 100], "recipient_verified": True})
+        checkpoint_once(self.root / "budget.json", {"budget_amount": 100, "currency": "USD",
+                                                    "thresholds_percent": [25, 50, 100], "recipient_verified": True})
         self.assertEqual(read_cost_controls(self.root, self.scope)["cost-estimate.json"], quote.read_bytes())
         quote.write_text(json.dumps(estimate | {"estimate_usd": "1.00"}))
         with self.assertRaisesRegex(ValueError, "cost controls differ"):

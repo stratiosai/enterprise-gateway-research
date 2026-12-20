@@ -12,12 +12,12 @@ The optional estimate is the projected cost of the next scenario. Refresh it bef
 | Report field | How to read it |
 |---|---|
 | `posted_pre_tax_usd` | The amount Azure currently reports before tax for the selected groups. A null per-run `posted_usd` means Azure returned no cost row for that group. |
-| `reserved_usd` | The estimates the lab still counts toward its ceiling. Each run with an attempted workload remains reserved pending cost reconciliation. A verified budget-only release has a zero reservation. |
-| `available_to_reserve_usd` | The amount the existing $50 deployment guard can accept for a fresh run. |
-| `next_estimate.fits_ceiling` | Whether this estimate fits at the time of reporting. The deployment runner checks the ledger again before applying. |
+| `active_estimated_usd` | The estimates associated with runs that lack a verified teardown receipt. |
+| `notification_levels_usd` | USD $25, $50, and $100 email notifications for each disposable resource group. |
+| `next_estimate.usd` | The current estimate for the next deployment under review. |
 | `verified_teardown_utc` | The timestamp on the run's receipt for absent group and empty Terraform state. |
 
-An authorized billing owner uses settled invoice or equivalent billing records and teardown evidence to reconcile closed runs. The current ledger supports verified budget-only releases. Paid workload reconciliation still requires the billing record and a reviewed ledger decision before another deployment can use that capacity. The reporter reads Azure and writes a private receipt. The deployment runner enforces reservations and the $25 and $50 alert configuration separately.
+An authorized billing owner uses settled invoice or equivalent billing records and teardown evidence to reconcile closed runs. The ledger retains the earlier reviewed estimates and supports verified budget-only releases. The runner checks the individual profile's quoted scope and expiry and verifies the live $25, $50, and $100 notifications. On December 20 the user clarified that these thresholds are notifications only, so the earlier campaign-wide estimate stop was removed.
 
 The December 20 read at 15:52 UTC returned **$1.03 posted before tax** across two of nine reserved groups. All nine runs had teardown receipts. The guard had **$49.95 reserved and $0.05 available**. The $8.53 M04.03 estimate fell outside that available amount. [Network checkpoint](../plans.md#current-checkpoint)
 
@@ -43,4 +43,4 @@ python3 scripts/lab_cost.py estimate --profile apim-basic-v2-agent365 --region e
   --duration-hours 2 --quote "$PRIVATE_FULL_QUOTE" --out "$PRIVATE_ESTIMATE"
 ```
 
-The full estimate validates the paid request and archive lines and includes the reviewed license increment. The Azure-only quote cannot pass the complete profile estimate. The live stage still needs its own reviewed deployment plan, budget reservation, $25 and $50 actual-spend alerts, entitlement confirmation and teardown receipts.
+The full estimate validates the paid request and archive lines and includes the reviewed license increment. The Azure-only quote cannot pass the complete profile estimate. The live stage still needs its own reviewed deployment plan, reviewed run estimate, $25, $50, and $100 actual-spend notifications, entitlement confirmation and teardown receipts.

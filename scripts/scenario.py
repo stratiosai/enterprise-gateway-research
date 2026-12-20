@@ -104,8 +104,13 @@ def run_tags(manifest):
     return {"purpose": PURPOSE, "run": manifest["run"], "expires_at": manifest["expires_at"]}
 
 
+BUDGET_AMOUNT_USD = 100
+BUDGET_THRESHOLDS = [25, 50, 100]
+
+
 def budget_scope(manifest):
-    return rg_scope(manifest) + "/providers/Microsoft.Consumption/budgets/gateway-lab-50"
+    amount = manifest.get("notification_amount_usd", 50)
+    return rg_scope(manifest) + f"/providers/Microsoft.Consumption/budgets/gateway-lab-{amount}"
 
 
 def az(manifest, *args):
@@ -150,9 +155,9 @@ def inspect_plan(plan, manifest, action):
         return
     budget = changes[BUDGET]
     alerts = budget["notification"]
-    if (budget["name"], budget["amount"], budget["time_grain"]) != ("gateway-lab-50", 50, "Monthly"):
+    if (budget["name"], budget["amount"], budget["time_grain"]) != ("gateway-lab-100", BUDGET_AMOUNT_USD, "Monthly"):
         raise ValueError("unexpected budget setup")
-    if len(alerts) != 2 or {item["threshold"] for item in alerts} != {50, 100} or any(
+    if len(alerts) != len(BUDGET_THRESHOLDS) or {item["threshold"] for item in alerts} != set(BUDGET_THRESHOLDS) or any(
         not item["enabled"] or item["operator"] != "GreaterThanOrEqualTo"
         or item["threshold_type"] != "Actual" or item["contact_emails"] != [manifest["contact_email"]]
         for item in alerts
@@ -165,9 +170,9 @@ def verify_budget(response, manifest):
     if ("/" + response["id"].lstrip("/")).lower() != budget_scope(manifest).lower():
         raise ValueError("budget readback has the wrong scope")
     alerts = [item for item in properties["notifications"].values() if item["enabled"]]
-    if properties["amount"] != 50 or properties["category"] != "Cost" or properties["timeGrain"] != "Monthly":
+    if properties["amount"] != BUDGET_AMOUNT_USD or properties["category"] != "Cost" or properties["timeGrain"] != "Monthly":
         raise ValueError("budget amount or period differs from the plan")
-    if len(alerts) != 2 or {item["threshold"] for item in alerts} != {50, 100} or any(
+    if len(alerts) != len(BUDGET_THRESHOLDS) or {item["threshold"] for item in alerts} != set(BUDGET_THRESHOLDS) or any(
         item["operator"] != "GreaterThanOrEqualTo" or item["thresholdType"] != "Actual"
         or item["contactEmails"] != [manifest["contact_email"]] for item in alerts
     ):
@@ -175,7 +180,7 @@ def verify_budget(response, manifest):
     currency = (properties.get("currentSpend") or {}).get("unit")
     if currency and currency != "USD":
         raise ValueError("budget billing currency is not USD")
-    return {"thresholds_percent": [50, 100], "budget_amount": 50, "currency": currency,
+    return {"thresholds_percent": BUDGET_THRESHOLDS, "budget_amount": BUDGET_AMOUNT_USD, "currency": currency,
             "recipient_verified": True}
 
 
@@ -198,7 +203,8 @@ def create_plan(args, directory):
     manifest = {"run": args.run, "subscription_id": guid(args.subscription),
                 "tenant_id": guid(args.tenant), "region": args.region,
                 "expires_at": args.expires_at, "contact_email": args.contact_email,
-                "month_start_utc": now.strftime("%Y-%m-01T00:00:00Z")}
+                "month_start_utc": now.strftime("%Y-%m-01T00:00:00Z"),
+                "notification_amount_usd": BUDGET_AMOUNT_USD}
     verify_account(manifest, az(manifest, "account", "show"))
     if group_exists(manifest):
         raise ValueError("refusing to adopt an existing resource group")

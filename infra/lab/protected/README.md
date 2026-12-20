@@ -49,7 +49,7 @@ python3 scripts/protected_export.py --run "$RUN" \
   --approval "$PRIVATE_RETENTION_BINDING" --approval-sha256 "$APPROVED_BINDING_SHA256"
 ```
 
-Save the JSON delivery receipt with the private run records. The archive contains the bound cost estimate and the verified $25 and $50 budget alert receipt. Source audit systems and enterprise tenant services belong to their separately managed environments.
+Save the JSON delivery receipt with the private run records. The archive contains the bound cost estimate and the verified $25, $50, and $100 budget alert receipt. Source audit systems and enterprise tenant services belong to their separately managed environments.
 
 ## Sign the delivery and teardown closeout
 

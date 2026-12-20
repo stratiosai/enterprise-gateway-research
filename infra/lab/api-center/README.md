@@ -82,6 +82,6 @@ python3 scripts/scenario.py budget-plan --run "$RUN" \
 python3 scripts/scenario.py catalog-deployment --run "$RUN" --budget-plan-sha256 "$REVIEWED_BUDGET_SHA"
 ```
 
-The scenario applies the reviewed foundation, checks the USD $25 and $50 alert thresholds, then pauses in the terminal for the digest of the generated single-resource Free catalog plan. It verifies both synthetic versions and both withdrawals, hashes all six checkpoints, and tears down the run even if review is declined or the rehearsal fails. An already-applied budget can be reused by omitting `--budget-plan-sha256`. Use only the budget from the same reserved run.
+The scenario applies the reviewed foundation, checks the USD $25, $50, and $100 alert thresholds, then pauses in the terminal for the digest of the generated single-resource Free catalog plan. It verifies both synthetic versions and both withdrawals, hashes all six checkpoints, and tears down the run even if review is declined or the rehearsal fails. An already-applied budget can be reused by omitting `--budget-plan-sha256`. Use only the budget from the same reserved run.
 
 The private `.local/scenarios/<run>/catalog-deployment/` journal contains the budget confirmation, catalog plan and apply receipts, source checkpoint hashes and verified teardown. If the process is killed or teardown cannot be verified, run `python3 scripts/protected_stage.py cleanup --run "$RUN"` after inspecting the run state. A resumed attempt uses a fresh alias so earlier evidence remains intact.

@@ -13,6 +13,14 @@ variable "tenant_id" { type = string }
 variable "region" { type = string }
 variable "expires_at" { type = string }
 variable "month_start_utc" { type = string }
+
+variable "notification_amount_usd" {
+  type = number
+  validation {
+    condition     = var.notification_amount_usd == 100
+    error_message = "The disposable budget uses a USD 100 notification base."
+  }
+}
 variable "contact_email" {
   type      = string
   sensitive = true

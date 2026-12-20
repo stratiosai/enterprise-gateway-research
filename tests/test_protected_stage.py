@@ -85,15 +85,14 @@ class ProtectedStageTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "outside the run group"):
             review_removal({"resource_changes": [row]}, manifest, "runtime", {})
 
-    def test_campaign_reservation_combines_prior_run_estimates(self):
+    def test_campaign_estimate_preserves_historical_spend_context(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
             prior = root / "eg-aaaaaaaaaaaa"
             prior.mkdir()
             (prior / "cost-binding.json").write_text('{"reserved_usd":"30.00"}')
-            protected_stage.validate_campaign_reservation(root / "eg-bbbbbbbbbbbb", Decimal("20.00"))
-            with self.assertRaisesRegex(ValueError, "combined"):
-                protected_stage.validate_campaign_reservation(root / "eg-bbbbbbbbbbbb", Decimal("20.01"))
+            self.assertEqual(protected_stage.campaign_reservations(root)[prior.name],
+                             (Decimal("30.00"), Decimal("30.00")))
 
     def test_only_verified_budget_activity_releases_unused_reservation(self):
         manifest = self.manifest | {"subscription_id": "lab-sub", "tenant_id": "lab-tenant"}
@@ -116,7 +115,6 @@ class ProtectedStageTest(unittest.TestCase):
             (run / "apply-started.json").write_text('{"utc":"2026-12-20T04:00:00Z"}')
             cost = run / "cost-binding.json"
             cost.write_text('{"reserved_usd":"8.37"}')
-            next_run = root / "eg-bbbbbbbbbbbb"
             with patch("protected_stage.group_exists", return_value=False), patch("protected_stage.terraform_state", return_value={}):
                 with patch("protected_stage.az", side_effect=[account, events + [events[0] | {"resourceId": "/other"}]]):
                     with self.assertRaisesRegex(ValueError, "outside the budget foundation"):
@@ -124,10 +122,10 @@ class ProtectedStageTest(unittest.TestCase):
                 with patch("protected_stage.az", side_effect=[account, events]):
                     receipt = protected_stage.release_unused_cost(run, manifest)
             self.assertEqual(receipt["released_usd"], "8.37")
-            protected_stage.validate_campaign_reservation(next_run, Decimal("50"))
+            self.assertEqual(protected_stage.campaign_reservations(root)[run.name][1], Decimal("0"))
             cost.write_text('{"reserved_usd":"0.01"}')
             with self.assertRaisesRegex(ValueError, "does not match"):
-                protected_stage.validate_campaign_reservation(next_run, Decimal("50"))
+                self.assertEqual(protected_stage.campaign_reservations(root)[run.name][1], Decimal("0"))
 
     def test_free_catalog_cannot_change_plan_or_scope(self):
         manifest = self.manifest | {"subscription_id": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"}
