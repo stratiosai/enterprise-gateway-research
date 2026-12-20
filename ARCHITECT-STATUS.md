@@ -12,7 +12,7 @@
 
 | [Decision IDs](plans.md#acceptance-contracts) | Current evidence and next acceptance test |
 |---|---|
-| 01, 03, 05, 08, 10 | Two simulated routes, a verified Free catalog foundation in East US, and local manifest and inventory drift checks. Prove [Azure API Center](plans.md#azure-api-center-implementation) discovery, scoped publishing, drift detection and independent retirement. Use Free with Developer or Basic v2; Standard can be no-additional-cost only while linked to eligible APIM. |
+| 01, 03, 05, 08, 10 | Two simulated routes, a verified Free catalog and metadata lifecycle in East US, and local manifest and inventory drift checks. Prove [Azure API Center](plans.md#azure-api-center-implementation) discovery, scoped publishing, drift detection and live route withdrawal. Use Free with Developer or Basic v2; Standard can be no-additional-cost only while linked to eligible APIM. |
 | 02, 09, 15, 22 | Local record checks. Prove delegated and app-only rights, single-use writes and offboarding with Entra. |
 | 04, 07, 14, 17, 21 | Design only. Test private origins, streaming, regional failure, client continuity and safe reversal. |
 | 06, 16, 19, 20 | Collection scripts ready for trial. Match 18 real calls across two subscriptions, scoped logs and a linked incident. |
@@ -35,7 +35,7 @@ python3 -m venv .local/service-tests
 
 **API Center** — It is included because federated teams need a shared service inventory, discoverability and lifecycle metadata. It is design-time governance. It does not route requests or authorize tools. APIM integration is one-way and synchronization can take up to 24 hours. Never block or authorize live traffic based on catalog state.
 
-**Security integration** — Follow [H1–H8](plans.md#administrator-handoffs). Register approved clients and agents. Enable supported Agent 365 telemetry and Purview Audit. Connect Azure Monitor and Sentinel to Defender XDR, verify Cloud Apps activity and onboard managed test devices to Defender for Endpoint. Check Defender for Cloud coverage. Join IDs and retain regional evidence pointers. Missing records stay open.
+**Security integration** — The [read-only preflight](docs/tenant-preflight.md) verified two lab subscriptions and Microsoft 365 license inventory. It surfaced a denied directory role query and missing Defender for Cloud provider registration in the second subscription. Follow [H1–H8](plans.md#administrator-handoffs) for approved agent registration, the Agent 365 and Purview telemetry proof, Azure Monitor and Sentinel evidence in Defender XDR, and Cloud Apps, Defender for Endpoint and Defender for Cloud coverage.
 
 **Stryker** — Reported Azure Owner, Groups Administrator and M365 AI Administrator enable scoped discovery. App registrations, consent and security systems need their respective owners. Transfer reviewed changes through internal GitLab and repeat the proof in SCR. Lab rights and results do not transfer.
 
