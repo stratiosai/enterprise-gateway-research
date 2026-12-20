@@ -1,0 +1,10 @@
+// Use complete UTC hours, and run for each comparison window in the same approved workspace.
+Usage
+| where StartTime >= datetime(<start-utc>) and EndTime <= datetime(<end-utc>)
+| where IsBillable
+| where DataType in ("ApiManagementGatewayLogs", "AppRequests", "AppTraces", "AGWAccessLogs", "AGWFirewallLogs",
+                     "AZFWApplicationRule", "AZFWNetworkRule", "AZFWDnsQuery", "ContainerAppConsoleLogs",
+                     "ContainerAppSystemLogs", "ContainerAppConsoleLogs_CL", "ContainerAppSystemLogs_CL",
+                     "AzureDiagnostics")
+| summarize Quantity=sum(Quantity) by DataType, Plan, QuantityUnit, MeterId
+| order by Quantity desc

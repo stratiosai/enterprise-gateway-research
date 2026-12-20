@@ -1,0 +1,9 @@
+// Substitute the exact approved App Insights component, native MCP server, and UTC run bounds.
+AppRequests
+| where TimeGenerated >= datetime(<start-utc>) and TimeGenerated < datetime(<end-utc>)
+| where _ResourceId =~ "<app-insights-arm-id>"
+| where tostring(Properties["api.type"]) == "Mcp" and tostring(Properties["service.name"]) == "<mcp-server>"
+| where tostring(Properties["gen_ai.operation.name"]) == "tools/call"
+| project TimeGenerated, OperationId, Id, ParentId, ResultCode, DurationMs, Success,
+          tool=tostring(Properties["gen_ai.tool.name"])
+| take 501

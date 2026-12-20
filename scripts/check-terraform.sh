@@ -12,6 +12,7 @@ roots=(
   infra/modules/edge
   infra/modules/egress-canary
   infra/modules/lab-budget
+  infra/modules/regional-diagnostics
   infra/security
 )
 
