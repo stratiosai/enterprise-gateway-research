@@ -1,7 +1,10 @@
 from copy import deepcopy
+from decimal import Decimal
 from pathlib import Path
 import sys
+from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import protected_stage
@@ -65,8 +68,6 @@ class ProtectedStageTest(unittest.TestCase):
             review_removal({"resource_changes": [row]}, manifest, "runtime", {})
 
     def test_campaign_reservation_combines_prior_run_estimates(self):
-        from decimal import Decimal
-        from tempfile import TemporaryDirectory
         with TemporaryDirectory() as directory:
             root = Path(directory)
             prior = root / "eg-aaaaaaaaaaaa"
@@ -75,6 +76,40 @@ class ProtectedStageTest(unittest.TestCase):
             protected_stage.validate_campaign_reservation(root / "eg-bbbbbbbbbbbb", Decimal("20.00"))
             with self.assertRaisesRegex(ValueError, "combined"):
                 protected_stage.validate_campaign_reservation(root / "eg-bbbbbbbbbbbb", Decimal("20.01"))
+
+    def test_only_verified_budget_activity_releases_unused_reservation(self):
+        manifest = self.manifest | {"subscription_id": "lab-sub", "tenant_id": "lab-tenant"}
+        account = {"id": "lab-sub", "tenantId": "lab-tenant", "state": "Enabled", "environmentName": "AzureCloud"}
+        operations = {
+            protected_stage.rg_scope(manifest): "Microsoft.Resources/subscriptions/resourceGroups",
+            protected_stage.budget_scope(manifest): "Microsoft.Consumption/budgets",
+        }
+        events = [{"resourceId": resource, "operationName": {"value": operation + "/" + action},
+                   "status": {"value": "Succeeded"}}
+                  for resource, operation in operations.items() for action in ("write", "delete")]
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            run = root / manifest["run"]
+            bootstrap = run / "infra/lab/bootstrap"
+            bootstrap.mkdir(parents=True)
+            (bootstrap / "terraform.tfstate").touch()
+            (run / "budget.json").touch()
+            (run / "cleanup.json").write_text('{"group_absent":true,"state_empty":true}')
+            (run / "apply-started.json").write_text('{"utc":"2026-12-20T04:00:00Z"}')
+            cost = run / "cost-binding.json"
+            cost.write_text('{"reserved_usd":"8.37"}')
+            next_run = root / "eg-bbbbbbbbbbbb"
+            with patch("protected_stage.group_exists", return_value=False), patch("protected_stage.terraform_state", return_value={}):
+                with patch("protected_stage.az", side_effect=[account, events + [events[0] | {"resourceId": "/other"}]]):
+                    with self.assertRaisesRegex(ValueError, "outside the budget foundation"):
+                        protected_stage.release_unused_cost(run, manifest)
+                with patch("protected_stage.az", side_effect=[account, events]):
+                    receipt = protected_stage.release_unused_cost(run, manifest)
+            self.assertEqual(receipt["released_usd"], "8.37")
+            protected_stage.validate_campaign_reservation(next_run, Decimal("50"))
+            cost.write_text('{"reserved_usd":"0.01"}')
+            with self.assertRaisesRegex(ValueError, "does not match"):
+                protected_stage.validate_campaign_reservation(next_run, Decimal("50"))
 
     def test_free_catalog_cannot_change_plan_or_scope(self):
         manifest = self.manifest | {"subscription_id": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"}

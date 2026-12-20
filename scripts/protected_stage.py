@@ -12,7 +12,7 @@ import lab_cost
 from federation import CLIENTS
 import sentinel_fixture
 from scenario import (
-    ROOT, RUNS, az, budget_scope, command, digest, guid, read, rg_scope,
+    ROOT, RUNS, az, budget_scope, command, digest, group_exists, guid, read, rg_scope,
     provider_override, run_lock, run_tags, utc, verify_account, verify_budget, write_once,
 )
 
@@ -179,9 +179,59 @@ def validate_campaign_reservation(directory, requested):
     total = requested
     for path in directory.parent.glob("eg-*/cost-binding.json"):
         if path.parent != directory:
+            release = path.parent / "unused-cost-release.json"
+            if release.exists():
+                receipt = read(release)
+                if (receipt["run"] != path.parent.name or receipt["cost_binding_sha256"] != digest(path)
+                        or receipt["cleanup_sha256"] != digest(path.parent / "cleanup.json")
+                        or receipt["released_usd"] != read(path)["reserved_usd"]):
+                    raise ValueError("unused reservation release does not match the closed run")
+                continue
             total += lab_cost.number(read(path)["reserved_usd"])
     if total > 50:
         raise ValueError("combined gateway lab estimates exceed the USD 50 campaign ceiling")
+
+
+def release_unused_cost(directory, manifest):
+    """Retire a closed budget-only reservation without crediting any workload estimate."""
+    cleanup_path = directory / "cleanup.json"
+    cost_path = directory / "cost-binding.json"
+    bootstrap = directory / "infra/lab/bootstrap"
+    if (not cleanup_path.is_file() or not cost_path.is_file() or not (directory / "budget.json").is_file()
+            or not (bootstrap / "terraform.tfstate").is_file()
+            or list(directory.glob("*.started.json")) or list(directory.glob("*.applied.json"))
+            or any((directory / relative).exists() for relative in STAGES.values())):
+        raise ValueError("only a closed budget-only run can release its unused estimate")
+    cleanup = read(cleanup_path)
+    if cleanup["group_absent"] is not True or cleanup["state_empty"] is not True:
+        raise ValueError("unused estimate requires a verified teardown receipt")
+    verify_account(manifest, az(manifest, "account", "show"))
+    if group_exists(manifest) or terraform_state(bootstrap):
+        raise ValueError("unused estimate requires an absent group and empty budget Terraform state")
+    started = lab_cost.timestamp(read(directory / "apply-started.json")["utc"])
+    events = az(manifest, "monitor", "activity-log", "list", "--resource-group", "rg-" + manifest["run"],
+                "--start-time", started.isoformat(), "--max-events", "100")
+    allowed = {
+        rg_scope(manifest).lower(): "microsoft.resources/subscriptions/resourcegroups",
+        budget_scope(manifest).lower(): "microsoft.consumption/budgets",
+    }
+    required = {(resource, operation + "/" + action) for resource, operation in allowed.items()
+                for action in ("write", "delete")}
+    observed = set()
+    for event in events:
+        pair = (event["resourceId"].lower(), event["operationName"]["value"].lower())
+        if pair not in required:
+            raise ValueError("activity log contains an operation outside the budget foundation")
+        if event["status"]["value"] == "Succeeded":
+            observed.add(pair)
+    if len(events) >= 100 or observed != required:
+        raise ValueError("activity log lacks a complete budget-only create and delete record")
+    receipt = {"run": manifest["run"], "cost_binding_sha256": digest(cost_path),
+               "cleanup_sha256": digest(cleanup_path), "released_usd": read(cost_path)["reserved_usd"],
+               "activity_events": len(events), "utc": utc().isoformat()}
+    with run_lock(directory.parent / ".campaign"):
+        write_once(directory / "unused-cost-release.json", receipt)
+    return receipt
 
 
 def cost_check(directory, manifest, profile="apim-developer-mcp"):
@@ -758,7 +808,7 @@ def cleanup_stages(directory, manifest):
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["bind-cost", "plan", "apply", "cleanup"])
+    parser.add_argument("action", choices=["bind-cost", "release-unused-cost", "plan", "apply", "cleanup"])
     parser.add_argument("--run", required=True)
     parser.add_argument("--stage", choices=STAGES)
     parser.add_argument("--estimate", type=Path)
@@ -781,13 +831,17 @@ def main():
             raise ValueError("--plan-sha256 is required")
         with run_lock(directory):
             manifest = read(directory / "binding.json")
-            if manifest["run"] != args.run or (args.action != "cleanup" and (directory / "cleanup.json").exists()):
+            if (manifest["run"] != args.run
+                    or (args.action not in {"cleanup", "release-unused-cost"} and (directory / "cleanup.json").exists())):
                 raise ValueError("missing active budget foundation")
             if args.action == "bind-cost":
                 bind_cost(directory, manifest, args.estimate, args.ceiling_usd, args.profile)
                 result = {"cost_binding_created": True}
             elif args.action == "cleanup":
                 result = cleanup_stages(directory, manifest)
+            elif args.action == "release-unused-cost":
+                federation_boundary(manifest)
+                result = release_unused_cost(directory, manifest)
             else:
                 if args.stage == "catalog-free":
                     amount = 0
