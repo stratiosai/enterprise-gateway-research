@@ -57,3 +57,9 @@ The Azure Retail Prices API returned an eight-hour USD estimate of **$6.09** for
 The selected development subscription registered `Microsoft.ApiCenter`. A reviewed Terraform stage in run `eg-d7c847ce0318` created one empty service in East US under verified $25 and $50 actual-spend alerts. Independent ARM reads confirmed the Free SKU and the default workspace. No asset or APIM integration was published in that test. Q08 remains open for actual discovery, excluded-reader checks, separately authorized invocation, version update and retirement.
 
 The cleanup runner reported the catalog root destroyed, Terraform state empty, and the resource group absent at 00:40:38 UTC on December 20. An independent Azure resource group existence query returned false. The provider remains registered for future lab runs.
+
+## Live API Center metadata lifecycle
+
+Run `eg-5c14356e5cbd` used API Center Free in Post Proof Development, East US, with independently verified $25 and $50 actual-spend alerts. The scripted ARM readbacks confirmed a metadata-only asset of kind `mcp`, design versions `v1` and `v2`, retirement by deletion, preservation of an unrelated REST control during retirement, and removal of both fixtures. The original Swagger Petstore sample was preserved until resource-group teardown. Q08 still requires a deployed APIM route, portal discovery and excluded-reader checks, separate authorization to invoke, and live route withdrawal and reconciliation.
+
+The cleanup receipt at 00:50:36 UTC on December 20 recorded empty Terraform state and an absent resource group. A separate Azure CLI query returned `false` for resource-group existence.

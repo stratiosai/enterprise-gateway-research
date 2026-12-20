@@ -172,6 +172,8 @@ Start at the first unchecked, executable task below. Build and demonstrate the s
 
 The [disposable Free foundation](infra/lab/api-center/) can be tested without an APIM route. Free supports one linked source. Run the two-source automatic synchronization case on a separately costed eligible Standard catalog. A curated Free catalog can present approved metadata for both gateways, with each source validated separately.
 
+Run `python3 scripts/catalog_fixture.py --run "$RUN"` against the applied Free foundation to rehearse create, version, and retire over ARM. The [live fixture evidence](docs/local-proof.md#live-api-center-metadata-lifecycle) covers design metadata only. Keep M03.07 and M03.12 open until the promoted endpoint, reader access, live invocation, and withdrawal pass.
+
 
 **Decision for Q08** — Use Azure API Center as the shared design-time inventory for approved APIs and remote MCP servers across central and certified team gateways. Product teams own the declared service and support metadata in Git. Gateway owners control the effective route. The catalog lets a developer find the correct service and ask for access. It is outside the HTTPS request path. Neither a catalog role nor an agent registration authorizes a tool invocation. Start with API Center Free for the Basic v2 proof. Move to Standard for broader enterprise inventory if needed; Microsoft currently offers Standard at no additional charge while an eligible Standard v2, Standard, Premium or Premium v2 APIM remains linked. Verify current plan eligibility at run time.
 
