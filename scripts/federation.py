@@ -182,6 +182,10 @@ def read(path):
 
 
 def main(argv):
+    if argv[:1] == ["journal"]:
+        from federation_journal import main as journal
+
+        return journal(argv[1:])
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=["plan", "collect-azure", "collect-backend", "verify"])
     parser.add_argument("--bindings", required=True, type=Path)

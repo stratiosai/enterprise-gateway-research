@@ -1,0 +1,93 @@
+from datetime import timedelta
+from hashlib import sha256
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import json
+import unittest
+
+import test_federation
+import federation_journal as journal
+
+
+class FederationJournalTest(unittest.TestCase):
+    def setUp(self):
+        binding = test_federation.fixture()[0] | {"environment": "lab"}
+        self.binding = binding
+        self.plan = journal.make_plan(binding)
+        self.now = journal.utc()
+        self.pair = {"environment": "lab", "verified_at": (self.now - timedelta(minutes=2)).isoformat(),
+                     "expires_at": (self.now + timedelta(minutes=10)).isoformat()}
+        self.settings = {"connections": {f"{side}/{client}": {"observed_utc": (self.now - timedelta(minutes=1)).isoformat()}
+                                         for side in journal.GATEWAYS for client in journal.CLIENTS}}
+
+    def call(self, slot, index, *, outcome=None, unmatched=False):
+        case = self.plan["cases"][slot]
+        intent = journal.begin(self.plan, self.pair, self.settings, slot, f"client-session-{index}", self.now)
+        row = {key: case[key] for key in ("surface", "actor_id", "client_id", "connection_ref", "tool")}
+        row.update(attempt_id=intent["attempt_id"], session_ref=intent["session_ref"], source_ref="private-source",
+                   started_utc=self.now.isoformat(), finished_utc=(self.now + timedelta(seconds=1)).isoformat(),
+                   status=None if unmatched else case["status"], request_id=None if unmatched else test_federation.ident(index),
+                   case_ref=None if unmatched else test_federation.ident(index + 200),
+                   protocol_result=outcome or ("tool_result" if case["status"] == 200 else "tool_denied"),
+                   tool_arguments=intent["planned_arguments"])
+        return intent, row
+
+    def test_preserves_retry_and_setup_observation_without_counting_them_as_primary(self):
+        intents, receipts, selection = {}, {}, {}
+        for index, slot in enumerate(self.plan["cases"], 1):
+            intent, row = self.call(slot, index)
+            current = intent["attempt_id"]
+            selection[slot] = current
+            intents[current] = intent
+            receipts[current] = journal.normalize(intent, row, "source", self.pair, self.now + timedelta(seconds=1))
+        slot = next(iter(selection))
+        for index, outcome in ((50, "unmatched"), (51, "not_invoked")):
+            intent, row = self.call(slot, index, outcome=outcome, unmatched=True)
+            if outcome == "not_invoked":
+                row["tool_arguments"] = None
+            intents[intent["attempt_id"]] = intent
+            receipts[intent["attempt_id"]] = journal.normalize(intent, row, "source", self.pair,
+                                                               self.now + timedelta(seconds=1))
+        bundle = journal.export(self.plan, intents, receipts, selection)
+        self.assertEqual(sum(row["primary"] for row in bundle["attempts"]), 18)
+        self.assertEqual(len(bundle["attempts"]), 19)
+        self.assertEqual(len(bundle["setup_interruptions"]), 1)
+        self.assertNotIn("tool_arguments", bundle["attempts"][0])
+        intents[next(iter(intents))] |= {"slot": "wrong"}
+        with self.assertRaisesRegex(ValueError, "reviewed identity"):
+            journal.export(self.plan, intents, receipts, selection)
+
+    def test_cli_creates_private_attempt_then_refuses_to_overwrite_it(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            binding = root / "bindings.json"
+            pair = root / "pair.json"
+            settings = root / "settings.json"
+            state = root / "journal"
+
+            def put(path, obj):
+                path.write_text(json.dumps(obj))
+                path.chmod(0o600)
+                return sha256(path.read_bytes()).hexdigest()
+
+            binding_hash = put(binding, self.binding)
+            pair_hash = put(pair, self.pair | {"bindings_sha256": binding_hash})
+            put(settings, self.settings | {"binding_sha256": binding_hash, "pair_sha256": pair_hash})
+            command = ["journal", "--pair-dir", folder, "--native-settings-receipt", str(settings), "--journal", str(state)]
+            self.assertEqual(test_federation.federation.main(command + ["init"]), 0)
+            slot = next(iter(self.plan["cases"]))
+            self.assertEqual(test_federation.federation.main(command + ["begin", "--slot", slot, "--session", "live-session"]), 0)
+            intent_file = next((state / "intents").glob("*.json"))
+            intent = json.loads(intent_file.read_text())
+            observation = root / "observation.json"
+            _, row = self.call(slot, 55)
+            row.update(attempt_id=intent["attempt_id"], session_ref="live-session",
+                       started_utc=intent["began_utc"], finished_utc=journal.utc().isoformat())
+            put(observation, row)
+            args = command + ["record", "--observation", str(observation)]
+            self.assertEqual(test_federation.federation.main(args), 0)
+            result_file = next((state / "results").glob("*.json"))
+            previous = result_file.read_bytes()
+            with self.assertRaises(SystemExit):
+                test_federation.federation.main(args)
+            self.assertEqual(result_file.read_bytes(), previous)

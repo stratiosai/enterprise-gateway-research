@@ -190,6 +190,28 @@ The backend records arrivals before independently evaluating the caller's role. 
 
 ## Receipt import contract
 
+### Record live attempts before collection
+
+After both gateway and Entra handoff checks succeed, verify all six native connection settings. Initialize one protected journal using that settings receipt and the same handoff. Complete OAuth sign-in and setup in the intended native session before `begin`. Each `begin` writes an intent and returns an attempt ID, exact tool and planned arguments for the operator to use. Each `record` writes a separate immutable receipt from observed evidence. Run `begin` again for any retry and keep the original attempt. Use the native product or approved browser workflow to obtain its exact session, observed tool arguments, result and request references.
+
+```sh
+python3 scripts/scenario.py federation journal --pair-dir "$HANDOFF_DIR" \
+  --native-settings-receipt "$SETTINGS_RECEIPT" --journal "$PRIVATE_JOURNAL" init
+python3 scripts/scenario.py federation journal --pair-dir "$HANDOFF_DIR" \
+  --native-settings-receipt "$SETTINGS_RECEIPT" --journal "$PRIVATE_JOURNAL" \
+  begin --slot 'foundry/platform/reader-lookup' --session "$NATIVE_SESSION_REF"
+python3 scripts/scenario.py federation journal --pair-dir "$HANDOFF_DIR" \
+  --native-settings-receipt "$SETTINGS_RECEIPT" --journal "$PRIVATE_JOURNAL" \
+  record --observation "$PRIVATE_OBSERVATION"
+python3 scripts/scenario.py federation journal --pair-dir "$HANDOFF_DIR" \
+  --native-settings-receipt "$SETTINGS_RECEIPT" --journal "$PRIVATE_JOURNAL" \
+  export --primary "$REVIEWED_PRIMARY_ATTEMPT_IDS" --out "$ATTEMPTS_JSON"
+```
+
+Use the client-side fields in the attempts table below for the private observation, with `tool_arguments` from the actual recorded invocation in place of `arguments_sha256`. The journal calculates the digest and stores a hash of the source projection. Supply `started_utc` and `finished_utc` within the leased run. The journal assigns `slot` from the intent and `primary` from the reviewed JSON map of all 18 slot names to selected attempt UUIDs. A request with no returned correlation reference can be recorded as an unmatched retry. A setup interruption with no invocation uses `protocol_result` set to `not_invoked`, carries a source reference, and keeps request ID, case reference, status and tool arguments empty. Setup interruptions remain in a separate audit list. Unknown outcomes after an intent stay unresolved until the operator recovers and records the source evidence. Export stops when an intent has no result, a primary is missing, or selected calls and observed arguments differ from the reviewed plan.
+
+### Bundle fields and provenance
+
 The bundle is a JSON object with `environment` from the binding and the three arrays below. Use lowercase APIM resource IDs and canonical UUID strings for binding-derived IDs. Each `source_ref` points to the raw record, private query result, or scoped evidence object underpinning that specific observation. The verifier requires separate references from the client, gateway and independent backend.
 
 | Array | Fields and provenance |
