@@ -62,3 +62,24 @@ Save the projected rows as a private JSON array and add `--dependencies "$PRIVAT
 ## Observed in the lab
 
 The scoped readback reported two consumed seats on the enabled Agent 365 SKU. The Microsoft-managed CLI enterprise application and Observability service principal were present and enabled. The local CLI executable was absent. Graph denied package inventory to the current CLI session. The browser reached the Microsoft 365 account picker. A separate Entra read could not resolve the two former Observable-MCP test accounts cached in that browser. This run made no Azure or tenant changes. Keep the Agent 365 registration, package visibility, scoped export and downstream evidence gates open.
+## Reconcile APIM servers with Agent 365 and team ownership
+
+Use the separate read-only inventory to list the current MCP APIs in explicitly approved Azure subscriptions. Repeat `--gateway` with full ARM IDs when the review covers specific gateways. The script reads APIM control-plane metadata over ARM and stores the private receipt under `.local/tenant-preflight/<run>/apim-mcp-inventory.json`. It omits backend URLs and policy bodies. [APIM MCP inventory API](https://learn.microsoft.com/en-us/azure/api-management/manage-mcp-servers-rest-api#list-mcp-servers)
+
+```sh
+python3 scripts/apim_mcp_inventory.py --run lab-apim-mcp-01 --lane lab \
+  --tenant "$LAB_TENANT" --subscription "$LAB_PLATFORM_SUBSCRIPTION" \
+  --subscription "$LAB_DOMAIN_SUBSCRIPTION" \
+  --owners "$PRIVATE_APIM_OWNER_MAP" --registry-observation "$PRIVATE_A365_INVENTORY"
+```
+
+Both files are optional. The owner map has `tenant_id` and `resources`, an array of objects containing the full APIM service or MCP API ARM `id` and an approved team `owner` alias. Supply both gateway and API entries where different teams own the gateway and tool. The registrar's observation has `tenant_id`, a UTC `observed_at` timestamp within 24 hours, and `servers`. Each entry contains the exact discovered MCP API ARM `id`, `registry_reference` and a `state` of `available`, `blocked`, `pending` or `unknown`. The registrar must verify the ARM-to-registry mapping from authoritative metadata. An entry that can be matched only by display name stays unresolved. The receipt records a digest of each supplied file.
+
+| Result | Interpretation |
+| --- | --- |
+| No visible gateways or MCP servers | The authenticated Azure read returned an empty scoped set. Check the intended subscriptions, gateway IDs and reader role. |
+| Permission denied or unsupported request | Visibility or API support needs owner review. An incomplete page read cannot establish which servers are present. |
+| Registry row has no Azure match | The owner observation and Azure view disagree or Azure visibility is incomplete. Inspect scope, identity, timestamps and the exact ARM mapping. |
+| Supported v2 tier and matching Agent 365 row | Eligible server-level controls and a recorded registry observation. Run the isolated block, restore and direct-origin controls to prove traffic enforcement. |
+
+Agent 365 does not configure agent traffic to traverse a gateway. Microsoft's documented integration consent has tenant-level reach across current and future subscriptions, including API policy writes. Use a separately authorized owner for that consent and an isolated route for the runtime proof. Classic Developer MCP support does not imply Agent 365 integration support. [Agent 365 consent and APIM tier capabilities](https://learn.microsoft.com/en-us/azure/api-management/agent-365)
