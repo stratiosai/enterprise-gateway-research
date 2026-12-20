@@ -1,0 +1,37 @@
+# Reconcile an MCP incident
+
+Use this after collection to join a known set of attempts to the exact client, APIM, workload, optional agent and durable commit evidence. The command accepts reviewed private projections. The reviewer checks the underlying queries and receipts before using the result for milestone acceptance.
+
+```sh
+umask 077
+python3 scripts/reconcile.py incident --binding "$PRIVATE_INCIDENT_BINDING" \
+  --packet "$PRIVATE_NORMALIZED_RECEIPTS" --out "$PRIVATE_EVIDENCE/incident.json"
+```
+
+## Bind the expected attempts
+
+The binding contains `run`, `gateway_id`, an exact UTC `start` and `end`, and `attempts`. Give each attempt its own `case_ref`, the expected signed `actor_id` and `client_id`, the `tool`, and the approved `policy_revision`. The gateway's case reference connects the client attempt to APIM. It carries no authority by itself. For an attempt requiring the Agent 365 join, include its expected `agent_id`. For an approved write recovery, include the same `operation_id` on the original and its retries.
+
+| `expected` | Required result |
+|---|---|
+| `read_result` | One gateway forward, one backend arrival and a tool result in the HTTP 200 response. Two identical queries retain distinct request IDs and spans. |
+| `read_tool_error` | HTTP 200 with an actual protocol or tool error and one backend arrival that reports the error. |
+| `denied_before_forward` | Explicit gateway 403 and zero backend arrivals in a complete counter window. |
+| `timeout_after_commit` | A client timeout, the original gateway forward and a single durable commit before the client outcome. The client may lack a response request ID. Use its reviewed case reference, plus signed gateway identity and the independent workload receipt. |
+| `write_replay` | A distinct attempt for the same business operation, returning the original durable receipt and showing no additional commit. |
+
+## Normalize evidence from each system
+
+Every packet row includes the same `run`, the source event's UTC `utc` within the bound window, and a private `source_ref` that identifies the original record. Keep each source's evidence independent. For live checks, export only the approved fields and review the full source records in their regional stores.
+
+| Packet array | Additional fields and sources |
+|---|---|
+| `client` | `case_ref`, `request_id` (null if the response was lost), `http_status`, `protocol_result` (`tool_result`, `tool_error`, `gateway_denied`, `timeout` or `receipt`), and `receipt_id` for a write retry. Use the exact attempt's client receipt. |
+| `gateway` | `case_ref`, `request_id`, `gateway_id`, `policy_revision`, `actor_id`, `client_id`, `tool`, `trace_id`, `span_id`, `decision` (`allow` or `deny_before_forward`), `forwarded` and `http_status`. Establish forwarding from the effective gateway and backend evidence for the attempt. |
+| `backend` | `request_id`, `window_complete`, integer `calls` and `outcome` (`result`, `tool_error`, `not_invoked`, `committed` or `replayed`). Add `operation_id` and `receipt_id` for writes. Use an independently queried arrival and outcome ledger even for a zero-call control. |
+| `agent` | For bound agent cases, `request_id`, `status`, `agent_id`, `actor_id`, `gateway_decision`, `invocation_record_id` and `tool_record_id`. Retain the approved agent binding and underlying [exact agent-audit match](agent365-readback.md#match-a-delegated-agent-call-to-apim). |
+| `commits` | For each write operation, `operation_id`, `receipt_id`, integer `commits` and `original_request_id`. Set `utc` to the actual transaction time. Query the committed state independently of app and client logs. |
+
+The report records matched, missing, ambiguous and conflicting attempts. It also counts unassigned source rows. It refuses to reconcile a run with any unresolved attempt, a reused APIM request or HTTP span, or a reused agent tool record. Only a same-operation retry can share the durable commit receipt. The existing two-call gateway command still supports the legacy transport workflow.
+
+Local tests exercise identical concurrent invocations through the synthetic backend, an HTTP 200 tool error, a gateway denial with a zero backend count, and conflicting normalized receipts. The existing loopback write proof closes the connection after committing and verifies exactly one durable change across concurrent retries. Live APIM, Agent 365 and write-ledger evidence remains required for M05.05.

@@ -3,8 +3,10 @@ import argparse
 from hashlib import sha256
 import json
 import os
+import sys
 from uuid import uuid4
 
+import incident_reconcile
 from collect import check
 from lab import ROOT, guid
 from verify import require
@@ -99,4 +101,6 @@ def main():
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["incident"]:
+        sys.exit(incident_reconcile.main(sys.argv[2:]))
     main()

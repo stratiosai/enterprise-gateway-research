@@ -1,6 +1,8 @@
 import io
 import json
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
+from threading import Barrier
 from unittest import TestCase
 from unittest.mock import Mock, patch
 from uuid import uuid4
@@ -24,13 +26,15 @@ class FixtureTest(TestCase):
         self.app = validator(fixture.create_app(self.gateway, self.user, {"approved"}, fixture.Ledger(self.table)))
         self.rid = str(uuid4())
 
-    def call(self, method, params, rpc_id=1):
+    def call(self, method, params, rpc_id=1, *, request_id=None):
         request = {"jsonrpc": "2.0", "method": method, "params": params}
         if rpc_id is not None:
             request["id"] = rpc_id
         body = json.dumps(request).encode()
+        rid = request_id or self.rid
         environ = {"SCRIPT_NAME": "", "QUERY_STRING": "", "REQUEST_METHOD": "POST", "PATH_INFO": "/mcp", "CONTENT_TYPE": "application/json",
-                   "CONTENT_LENGTH": str(len(body)), "wsgi.input": io.BytesIO(body), "HTTP_X_MCP_REQUEST_ID": self.rid, "HTTP_X_MCP_CASE_REF": self.rid}
+                   "CONTENT_LENGTH": str(len(body)), "wsgi.input": io.BytesIO(body),
+                   "HTTP_X_MCP_REQUEST_ID": rid, "HTTP_X_MCP_CASE_REF": rid}
         setup_testing_defaults(environ)
         outer = {}
 
@@ -63,6 +67,33 @@ class FixtureTest(TestCase):
         self.assertEqual(self.counts("hf_repo_info"), (1, 1))
         self.call("tools/call", {"name": "hf_repo_info", "arguments": fixture.LOOKUP})
         self.assertEqual(self.counts("hf_repo_info"), (2, 2))
+
+    def test_parallel_identical_queries_keep_distinct_execution_ids(self):
+        ready = Barrier(2, timeout=3)
+        requests = [str(uuid4()), str(uuid4())]
+        params = {"name": "hf_repo_info", "arguments": fixture.LOOKUP}
+
+        def lookup(request_id):
+            ready.wait()
+            return self.call("tools/call", params, request_id=request_id)
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            results = list(executor.map(lookup, requests))
+        evidence = [body["result"]["_meta"] for status, body in results if status == "200 OK"]
+        self.assertEqual([row["gatewayRequestId"] for row in evidence], requests)
+        self.assertEqual(len({row["labExecutionId"] for row in evidence}), 2)
+        now = datetime.now(timezone.utc)
+        for request_id in requests:
+            partition = [row for row in self.rows() if row["PartitionKey"] == request_id]
+            self.assertEqual(summarize(partition, request_id, "hf_repo_info",
+                                       now - timedelta(seconds=30), now + timedelta(seconds=30)), (1, 1))
+
+    def test_http_200_tool_error_does_not_increment_completion(self):
+        status, body = self.call("tools/call", {"name": "hf_repo_info", "arguments": {}})
+        self.assertEqual(status, "200 OK")
+        self.assertEqual(body["error"]["code"], -32602)
+        self.assertNotIn("result", body)
+        self.assertEqual(self.counts("hf_repo_info"), (1, 0))
 
     def test_misrouted_reader_search_is_counted_as_an_arrival(self):
         response, _ = self.call("tools/call", {"name": "hf_models_search", "arguments": fixture.SEARCH})
