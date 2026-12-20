@@ -14,7 +14,7 @@ import requests
 from azure.core.exceptions import AzureError
 from azure.identity import AzureCliCredential
 
-from protected_stage import cloud_preflight, cost_check, outputs, scoped_federation_stage
+from protected_stage import cloud_preflight, cost_check, outputs, protected_profile, scoped_federation_stage
 from scenario import ROOT, RUNS, az, command, guid, lab_cost, provider_override, read, rg_scope, run_lock, utc, write_once
 
 GRAPH = "https://graph.microsoft.com/v1.0"
@@ -119,7 +119,7 @@ def before_expiry(expiry, minimum_seconds):
 def prepare(directory, binding):
     expiry = lab_cost.timestamp(binding["expires_at"])
     before_expiry(expiry, 1800)
-    cost_check(directory, binding)
+    cost_check(directory, binding, protected_profile(directory))
     cloud_preflight(binding)
     identity = outputs(directory, "identity")["protected_route"]
     registry, server, vault = verify_targets(binding, outputs(directory, "runtime")["bootstrap"], identity)

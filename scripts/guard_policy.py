@@ -14,7 +14,7 @@ from azure.core.exceptions import AzureError
 from azure.identity import AzureCliCredential
 import requests
 
-from protected_stage import cloud_preflight, cost_check
+from protected_stage import cloud_preflight, cost_check, protected_profile
 from scenario import RUNS, provider_override, read, rg_scope, run_lock, utc, write_once
 
 MAX_XML = 256 * 1024
@@ -192,7 +192,7 @@ def main():
             if (binding["run"] != args.run or (directory / "cleanup.json").exists()
                     or not (directory / "publish-gateway.applied.json").is_file()):
                 raise ValueError("policy review requires the published gateway for this disposable run")
-            cost_check(directory, binding)
+            cost_check(directory, binding, protected_profile(directory))
             cloud_preflight(binding)
             client = ArmPolicy(binding, args.api_id)
             if args.action == "plan":

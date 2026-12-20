@@ -75,6 +75,13 @@ FOUNDATION_CREATES = {
     "azurerm_log_analytics_workspace.lab", "azurerm_application_insights.lab",
     "azurerm_api_management_logger.lab", "azurerm_monitor_diagnostic_setting.gateway",
 }
+AGENT365_ROUTE_CREATES = {
+    "azurerm_api_management_backend.catalog[0]", "azapi_resource.catalog[0]",
+    "azurerm_api_management_api_policy.catalog[0]", "azurerm_api_management_api_diagnostic.catalog[0]",
+    "azapi_resource.agent365_control[0]", "azurerm_api_management_api_policy.agent365_control[0]",
+}
+PROTECTED_PROFILES = ("apim-developer-mcp", lab_cost.BASIC_AGENT_PROFILE)
+PROTECTED_WORKLOAD_STAGES = {"identity", "gateway", "runtime", "publish-runtime", "publish-gateway"}
 
 
 FEDERATION_STAGES = {
@@ -267,6 +274,13 @@ def release_unused_cost(directory, manifest):
     return receipt
 
 
+def protected_profile(directory):
+    profile = read(directory / "cost-binding.json").get("profile", PROTECTED_PROFILES[0])
+    if profile not in PROTECTED_PROFILES:
+        raise ValueError("expected a protected workload cost profile")
+    return profile
+
+
 def cost_check(directory, manifest, profile="apim-developer-mcp"):
     binding = read(directory / "cost-binding.json")
     estimate = directory / "cost-estimate.json"
@@ -274,6 +288,8 @@ def cost_check(directory, manifest, profile="apim-developer-mcp"):
         raise ValueError("cost estimate changed after binding")
     if binding.get("profile", "apim-developer-mcp") != profile:
         raise ValueError("cost reservation was created for a different infrastructure profile")
+    if profile == lab_cost.BASIC_AGENT_PROFILE:
+        federation_boundary(manifest)
     spec = read(lab_cost.PROFILES)[profile]
     ceiling = lab_cost.number(binding["ceiling_usd"])
     if ceiling > 50:
@@ -290,8 +306,10 @@ def bind_cost(directory, manifest, estimate, ceiling, profile="apim-developer-mc
     limit = lab_cost.number(ceiling)
     if limit > 50:
         raise ValueError("protected-read campaign ceiling exceeds $50")
-    if profile not in {"apim-developer-mcp", NETWORK_PROFILE, EDGE_PROFILE}:
+    if profile not in {*PROTECTED_PROFILES, NETWORK_PROFILE, EDGE_PROFILE}:
         raise ValueError("select a supported deployment estimate")
+    if profile == lab_cost.BASIC_AGENT_PROFILE:
+        federation_boundary(manifest)
     raw = estimate.read_bytes()
     amount = lab_cost.check(json.loads(raw), read(lab_cost.PROFILES)[profile], profile, manifest["region"], limit,
                             lab_cost.timestamp(manifest["expires_at"]), utc())
@@ -349,11 +367,18 @@ def review(plan, stage, manifest, parameters):
         raise ValueError("Terraform plan variables differ from the inspected input")
     if stage == "federation-callbacks":
         return review_callbacks(plan, manifest, parameters)
+    agent365 = parameters.get("agent365_server_control") is True
+    wanted_sku = "BasicV2_1" if agent365 else "Developer_1"
+    if agent365 and stage not in {"gateway", "publish-gateway"}:
+        raise ValueError("the Agent 365 profile is limited to the protected gateway")
     added = []
     types = set()
     for item in plan.get("resource_changes", []):
         change = item["change"]
         actions = change["actions"]
+        if item["mode"] == "managed" and item["type"] == "azurerm_api_management" and (
+                actions in (["create"], ["no-op"]) and change["after"]["sku_name"] != wanted_sku):
+            raise ValueError("APIM plan differs from the reserved one-unit gateway profile")
         if item["mode"] == "data" and actions in (["read"], ["no-op"]):
             continue
         if item["mode"] == "managed" and actions == ["no-op"]:
@@ -378,8 +403,13 @@ def review(plan, stage, manifest, parameters):
                                 and attrs.get("type", "").partition("@")[0] in regionless_types.get(stage, set()))
         if "location" in attrs and attrs["location"] != manifest["region"] and not regionless_extension:
             raise ValueError("resource targets a different Azure region")
-        if item["type"] == "azurerm_api_management" and attrs["sku_name"] != "Developer_1":
-            raise ValueError("protected-read uses one Developer APIM unit")
+        if item["address"] in {"azapi_resource.catalog[0]", "azapi_resource.agent365_control[0]"} and agent365:
+            path = "catalog" if item["address"] == "azapi_resource.catalog[0]" else "agent365-control"
+            props = attrs["body"]["properties"]
+            if (attrs["name"] != path or props["path"] != path or props["type"] != "mcp"
+                    or props["protocols"] != ["https"] or props["backendId"] != "catalog"
+                    or props["mcpProperties"] != {"endpoints": {"mcp": {"uriTemplate": "/mcp"}}}):
+                raise ValueError("Agent 365 test routes must share the reviewed protected Catalog origin")
         if stage in NETWORK_STAGES:
             scope = rg_scope(manifest).lower()
             if item["address"] == "azapi_resource.gateway" and (
@@ -447,6 +477,10 @@ def review(plan, stage, manifest, parameters):
         raise ValueError("employee edge stage differs from the three approved resources")
     if stage == FOUNDATION_STAGE and set(added) != FOUNDATION_CREATES:
         raise ValueError("gateway foundation must contain only the reviewed APIM and diagnostic resources")
+    if agent365:
+        expected = FOUNDATION_CREATES | {"azuread_app_role_assignment.forward[0]"} if stage == "gateway" else AGENT365_ROUTE_CREATES
+        if set(added) != expected:
+            raise ValueError("Agent 365 stage differs from the reviewed isolated resources")
     if stage in FEDERATION_CREATES and set(added) != FEDERATION_CREATES[stage]:
         raise ValueError("federation stage differs from the approved isolated resources")
     if stage == "sentinel-fixture" and set(added) != set(sentinel_fixture.ADDRESS_TYPES):
@@ -586,9 +620,12 @@ def stage_inputs(directory, manifest, stage, supplied):
                     raise ValueError("edge identity and workspace references must be in the bound subscription")
         return params
     if stage == FOUNDATION_STAGE:
-        return common | {"publisher_email": manifest["contact_email"], "catalog_app_id": None,
+        params = common | {"publisher_email": manifest["contact_email"], "catalog_app_id": None,
                          "catalog_principal_id": None, "catalog_gateway_role_id": None,
                          "public_client_id": None, "catalog_origin": None, "federation": None}
+        if (directory / STAGES[stage] / "agent365.tf").is_file():
+            params["agent365_server_control"] = False
+        return params
     if stage in ("runtime", "federation-runtime"):
         normalized = {key: guid(value) for key, value in supplied.items()}
         operator = normalized.get("security_operator_id")
@@ -608,12 +645,15 @@ def stage_inputs(directory, manifest, stage, supplied):
             if stage == "federation-publish-gateway":
                 backend = outputs(directory, "federation-publish-runtime")["federation_backend"]
                 federation = {"origin": backend["origin"], "client_ids": client_ids}
-            return common | {key: identity[key] for key in (
+            params = common | {key: identity[key] for key in (
                 "catalog_app_id", "catalog_principal_id", "catalog_gateway_role_id",
             )} | {
                 "publisher_email": manifest["contact_email"], "catalog_origin": None, "federation": federation,
                 "public_client_id": identity["clients"]["codex-desktop"]["client_id"],
             }
+            if (directory / STAGES[stage] / "agent365.tf").is_file():
+                params["agent365_server_control"] = False
+            return params
         runtime = read(directory / "federation-runtime.inputs.json")
         artifact = read(directory / "federation-image.json")
         if (artifact["run"] != manifest["run"] or artifact["subscription_id"] != manifest["subscription_id"]
@@ -634,6 +674,10 @@ def stage_inputs(directory, manifest, stage, supplied):
         }
         if (directory / STAGES[stage] / "federation.tf").is_file():
             params["federation"] = None
+        if (directory / STAGES[stage] / "agent365.tf").is_file():
+            params["agent365_server_control"] = protected_profile(directory) == lab_cost.BASIC_AGENT_PROFILE
+        elif protected_profile(directory) == lab_cost.BASIC_AGENT_PROFILE:
+            raise ValueError("Basic v2 needs a fresh protected Terraform root")
         return params
     runtime = read(directory / "runtime.inputs.json")
     if runtime.get("security_operator_id") and not (directory / "suspension-initialized.json").is_file():
@@ -756,6 +800,10 @@ def apply_stage(directory, manifest, stage, reviewed_digest):
         raise ValueError(f"finish {previous} before applying {stage}")
     work = directory / STAGES[stage]
     params = read(directory / f"{stage}.inputs.json")
+    if stage in {"gateway", "publish-gateway"} and (
+        params.get("agent365_server_control", False) != (protected_profile(directory) == lab_cost.BASIC_AGENT_PROFILE)
+    ):
+        raise ValueError("saved gateway plan differs from the reserved APIM profile")
     saved = work / f"{stage}.tfplan"
     if digest(saved) != reviewed_digest:
         raise ValueError("plan digest differs from the reviewed digest")
@@ -997,7 +1045,7 @@ def main():
     parser.add_argument("--run", required=True)
     parser.add_argument("--stage", choices=STAGES)
     parser.add_argument("--estimate", type=Path)
-    parser.add_argument("--profile", choices=["apim-developer-mcp", NETWORK_PROFILE, EDGE_PROFILE],
+    parser.add_argument("--profile", choices=[*PROTECTED_PROFILES, NETWORK_PROFILE, EDGE_PROFILE],
                         default="apim-developer-mcp")
     parser.add_argument("--ceiling-usd", default="50")
     parser.add_argument("--inputs", type=Path)
@@ -1034,8 +1082,11 @@ def main():
                 elif args.stage == "sentinel-fixture":
                     amount = sentinel_fixture.cost_check(directory, manifest)
                 else:
-                    profile = (network_profile_for_stage(directory, args.stage)
-                               if args.stage in NETWORK_STAGES or args.stage == EDGE_STAGE else "apim-developer-mcp")
+                    profile = "apim-developer-mcp"
+                    if args.stage in NETWORK_STAGES or args.stage == EDGE_STAGE:
+                        profile = network_profile_for_stage(directory, args.stage)
+                    elif args.stage in PROTECTED_WORKLOAD_STAGES:
+                        profile = protected_profile(directory)
                     amount = cost_check(directory, manifest, profile)
                 cloud_preflight(manifest)
                 if (args.stage in NETWORK_STAGES or args.stage == EDGE_STAGE) and profile == EDGE_PROFILE:

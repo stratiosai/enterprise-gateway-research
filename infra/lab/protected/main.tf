@@ -89,10 +89,14 @@ resource "azurerm_api_management" "lab" {
   resource_group_name = data.azurerm_resource_group.run.name
   publisher_name      = "Disposable enterprise gateway lab"
   publisher_email     = var.publisher_email
-  sku_name            = "Developer_1"
+  sku_name            = var.agent365_server_control ? "BasicV2_1" : "Developer_1"
   tags                = local.tags
 
   lifecycle {
+    precondition {
+      condition     = !var.agent365_server_control || (var.catalog_app_id != null && var.federation == null)
+      error_message = "Basic v2 is reserved for the isolated protected Catalog and Agent 365 control routes."
+    }
     precondition {
       condition = var.catalog_app_id == null ? alltrue([
         var.catalog_principal_id == null, var.catalog_gateway_role_id == null,

@@ -202,3 +202,42 @@ run "foundation_rehearsal_refuses_unbound_route" {
 
   expect_failures = [azurerm_api_management.lab]
 }
+
+run "agent365_basic_v2_keeps_gateway_closed_before_publication" {
+  command = plan
+
+  variables {
+    agent365_server_control = true
+  }
+
+  assert {
+    condition = (
+      azurerm_api_management.lab.sku_name == "BasicV2_1" &&
+      length(azapi_resource.catalog) == 0 &&
+      length(azapi_resource.agent365_control) == 0 &&
+      strcontains(azurerm_api_management_policy.foundation.xml_content, "403")
+    )
+    error_message = "The one-unit Agent 365 gateway must start in default deny without either route."
+  }
+}
+
+run "agent365_publishes_an_independently_addressable_protected_control" {
+  command = plan
+
+  variables {
+    agent365_server_control = true
+    catalog_origin          = "https://catalog.some-environment.eastus.azurecontainerapps.io"
+  }
+
+  assert {
+    condition = (
+      azurerm_api_management.lab.sku_name == "BasicV2_1" &&
+      azapi_resource.catalog[0].body.properties.path == "catalog" &&
+      azapi_resource.agent365_control[0].body.properties.path == "agent365-control" &&
+      azapi_resource.agent365_control[0].body.properties.backendId == azapi_resource.catalog[0].body.properties.backendId &&
+      strcontains(azurerm_api_management_api_policy.agent365_control[0].xml_content, "validate-azure-ad-token") &&
+      strcontains(azurerm_api_management_api_policy.agent365_control[0].xml_content, "agent365-control")
+    )
+    error_message = "The unrelated branch must have its own API and authentication policy on the same protected origin."
+  }
+}

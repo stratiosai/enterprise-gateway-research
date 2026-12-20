@@ -35,6 +35,24 @@ class ProtectedStageTest(unittest.TestCase):
     def test_one_developer_gateway_review(self):
         self.assertEqual(len(self.verify()), 3)
 
+    def test_basic_v2_gateway_requires_exact_sku_and_isolated_footprint(self):
+        params = self.parameters | {"agent365_server_control": True}
+        plan = {"variables": {name: {"value": value} for name, value in params.items()}, "resource_changes": []}
+        expected = protected_stage.FOUNDATION_CREATES | {"azuread_app_role_assignment.forward[0]"}
+        for address in sorted(expected):
+            kind = address.split(".")[0]
+            item = self.change(kind, {"sku_name": "BasicV2_1"} if kind == "azurerm_api_management" else {})
+            item["address"] = address
+            plan["resource_changes"].append(item)
+        self.assertEqual(protected_stage.review(plan, "gateway", self.manifest, params), sorted(expected))
+        gateway = next(row for row in plan["resource_changes"] if row["type"] == "azurerm_api_management")
+        gateway["change"]["after"]["sku_name"] = "BasicV2_2"
+        with self.assertRaisesRegex(ValueError, "reserved one-unit"):
+            protected_stage.review(plan, "gateway", self.manifest, params)
+        gateway["change"]["after"]["sku_name"] = "BasicV2_1"
+        with self.assertRaisesRegex(ValueError, "limited to the protected gateway"):
+            protected_stage.review(plan, protected_stage.FOUNDATION_STAGE, self.manifest, params)
+
     def test_rejects_shared_group_wrong_region_and_higher_sku(self):
         for key, value in (("resource_group_name", "production"), ("location", "westus"),
                            ("sku_name", "Premium_1")):

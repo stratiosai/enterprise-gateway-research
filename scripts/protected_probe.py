@@ -14,7 +14,7 @@ from uuid import UUID, uuid4
 import msal
 
 from protected_login import sign_in
-from protected_stage import cloud_preflight, cost_check, outputs
+from protected_stage import cloud_preflight, cost_check, outputs, protected_profile
 from scenario import ROOT, RUNS, az, checkpoint_once, lab_cost, read, run_lock, utc, write_once
 from tool_contract import schema_digest, verify_tool_list
 from services.catalog_mcp.app import TOOL
@@ -171,7 +171,7 @@ def main():
             binding = read(directory / "binding.json")
             if binding["run"] != args.run or (directory / "cleanup.json").exists():
                 raise ValueError("no active workload")
-            cost_check(directory, binding)
+            cost_check(directory, binding, protected_profile(directory))
             cloud_preflight(binding)
             gateway, direct = endpoints(directory, args.run)
             identity = outputs(directory, "identity")["protected_route"] | {

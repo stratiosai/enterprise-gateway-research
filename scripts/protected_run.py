@@ -237,6 +237,9 @@ def main(argv):
         binding = read(directory / "binding.json")
         if binding["run"] != args.run:
             raise ValueError("run binding mismatch")
+        reservation = directory / "cost-binding.json"
+        if reservation.is_file() and read(reservation).get("profile", PROFILE) != PROFILE:
+            raise ValueError("the compound runner requires Developer APIM. Use staged deployment for an Agent 365 owner drill")
         provision = None
         if not args.resume_evidence and not (directory / "publish-gateway.applied.json").is_file():
             if not sys.stdin.isatty() or not args.identity_inputs or not args.runtime_inputs:

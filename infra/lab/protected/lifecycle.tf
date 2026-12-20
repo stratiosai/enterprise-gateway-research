@@ -10,7 +10,11 @@ locals {
     error         = { stage = "error", forwarding = null, outcome = null, status = null }
   }
   mcp_lifecycle = {
-    for route, revision in { catalog = local.catalog_policy_revision, federation = local.federation_revision } :
+    for route, revision in {
+      catalog          = local.catalog_policy_revision
+      federation       = local.federation_revision
+      agent365-control = local.catalog_policy_revision
+    } :
     route => {
       for alias, event in local.mcp_lifecycle_events :
       alias => templatefile(local.mcp_lifecycle_template, merge(event, {

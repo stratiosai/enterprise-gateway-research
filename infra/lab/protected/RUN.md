@@ -47,3 +47,18 @@ python3 scripts/prove_gateway_foundation.py --run "$RUN" --tenant "$LAB_TENANT" 
 The runner retrieves the Developer retail quote, applies and verifies the USD 50 budget with $25 and $50 actual-spend alerts, reserves the estimate, and reviews a saved plan against the seven expected foundation resource addresses. It applies one Developer APIM unit, its dedicated workload identity, a global deny policy, and scoped diagnostic resources. It polls through the Terraform apply, independently reads the live Azure configuration, checks the unpublished MCP path, saves evidence, and removes the test. Developer provisioning can take 30–40 minutes. [Microsoft Developer deployment guidance](https://learn.microsoft.com/en-us/azure/api-management/quickstart-arm-template)
 
 This rehearsal exercises the actual APIM foundation. It publishes neither MCP route, creates no Entra apps, and does not prove that a forwarded tool call or its logs are available. The protected-record and federation routes still need a separate approved run. If the process stops before cleanup, use `python3 scripts/protected_stage.py cleanup --run "$RUN"` and verify the budget group and Terraform state. Retain any Azure soft-deletion metadata and associated follow-up owner in the closeout. [Azure APIM soft deletion](https://learn.microsoft.com/en-us/azure/api-management/soft-delete)
+
+## Stage the Basic v2 Agent 365 server-control lab
+
+Use a fresh run in one of the two approved lab subscriptions. Before starting, confirm the [complete Basic v2 cost estimate](../../../docs/campaign-cost.md#basic-v2-agent-365-test-quote), available campaign reservation, license approval, and the Agent 365 owner's approved window. Keep the same USD budget foundation with the $25 and $50 actual-spend alerts. Bind the reviewed Basic v2 estimate after creating the reviewed budget foundation.
+
+```sh
+python3 scripts/protected_stage.py bind-cost --run "$RUN" --profile apim-basic-v2-agent365 \
+  --estimate "$PRIVATE_ESTIMATE" --ceiling-usd "$APPROVED_CEILING"
+```
+
+Follow the staged `identity`, `gateway`, `runtime`, `publish-runtime` and `publish-gateway` workflow above. The cost binding selects one `BasicV2_1` unit and the reviewer checks the exact create set. Keep the developer compound runner for the separate protected-read proof. The Agent 365 workflow needs an explicit pause for the owner to operate the isolated server.
+
+Before publication the Basic v2 gateway has a default-deny policy. Publication adds the protected `catalog` MCP route and a separately addressed `agent365-control` MCP route. Both require the same approved caller and gateway credentials and use the same synthetic backend. The second route proves that a block on the first API leaves another API functioning on the same gateway. Direct access to the synthetic origin must still fail at its gateway identity check. Basic v2 does not supply the private-network isolation proof. [Azure APIM tier capabilities](https://learn.microsoft.com/en-us/azure/api-management/api-management-features)
+
+After publishing, correlate the exact API ID with the owner’s Agent 365 inventory. The owner blocks and restores only `catalog` while the operator gathers the [five-case drill evidence](../../../docs/agent365-readback.md#verify-the-isolated-server-block-and-restoration). Export the approved evidence and run the same scoped cleanup command immediately afterward, including on failure. Leave reusable tenant consent to its owner. Verify the group is absent and the original Terraform state is empty.
