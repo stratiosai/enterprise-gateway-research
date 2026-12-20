@@ -97,7 +97,7 @@ def verify_live(directory, manifest, route, identity, actors):
     expected_mi = rg_scope(manifest).lower() + f"/providers/microsoft.managedidentity/userassignedidentities/{manifest['run']}-gateway"
     managed = {key.lower(): value for key, value in service["identity"]["userAssignedIdentities"].items()}
     require(service["sku"]["name"] == "Developer" and service["sku"]["capacity"] == 1
-            and service["location"].lower() == manifest["region"] and service["tags"] == run_tags(manifest)
+            and service["location"].replace(" ", "").lower() == manifest["region"] and service["tags"] == run_tags(manifest)
             and properties["provisioningState"] == "Succeeded"
             and properties["gatewayUrl"].rstrip("/") + "/hf-lab/mcp" == route["endpoint"],
             "live gateway differs from the reviewed Developer lab service")

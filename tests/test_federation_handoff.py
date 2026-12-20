@@ -93,7 +93,7 @@ class FederationHandoffTest(unittest.TestCase):
                 "mcpProperties": {"transportType": "streamable", "endpoints": [{"name": "message", "uriTemplate": "/mcp"}]}}
         principal, client = test_federation.ident(7), test_federation.ident(8)
         mi = handoff.rg_scope(manifest).lower() + f"/providers/microsoft.managedidentity/userassignedidentities/{run}-gateway"
-        service = {"sku": {"name": "Developer", "capacity": 1}, "location": "eastus", "tags": handoff.run_tags(manifest),
+        service = {"sku": {"name": "Developer", "capacity": 1}, "location": "East US", "tags": handoff.run_tags(manifest),
                    "properties": {"provisioningState": "Succeeded", "gatewayUrl": f"https://{run}-apim.azure-api.net"},
                    "identity": {"type": "UserAssigned", "userAssignedIdentities": {
                        mi: {"principalId": principal, "clientId": client}}}}
