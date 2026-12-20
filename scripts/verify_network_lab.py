@@ -1,5 +1,6 @@
 """Verify the Standard v2 private-network lab from Azure and two client vantage points."""
 import argparse
+import ast
 from datetime import timedelta
 from hashlib import sha256
 from ipaddress import IPv4Address, IPv4Network
@@ -125,6 +126,18 @@ def private(target):
 
 
 def serial_receipt(log, manifest, target, expected, started):
+    # Azure CLI can render boot-log bytes as a single escaped Python literal in TSV output.
+    raw = log.strip()
+    if len(raw) > 2_000_000:
+        raise ValueError("Azure boot diagnostics exceeded the serial log limit")
+    if raw.startswith(("b'", 'b"')):
+        try:
+            decoded = ast.literal_eval(raw)
+        except (ValueError, SyntaxError) as error:
+            raise ValueError("Azure CLI returned a malformed boot diagnostics byte literal") from error
+        if not isinstance(decoded, bytes):
+            raise ValueError("Azure CLI boot diagnostics did not contain a byte string")
+        log = decoded.decode("utf-8", errors="replace")
     rows = [line.removeprefix("NETWORK_PROOF_V1 ") for line in log.splitlines()
             if line.startswith("NETWORK_PROOF_V1 ")]
     if not rows:

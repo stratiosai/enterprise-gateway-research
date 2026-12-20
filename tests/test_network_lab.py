@@ -112,6 +112,10 @@ class NetworkLabTest(TestCase):
                              "storage_dns": self.target["storage_private_ip"]}}
         log = "boot message\nNETWORK_PROOF_V1 " + json.dumps(data) + "\n"
         self.assertEqual(serial_receipt(log, manifest, self.target, expected, started), data["observed"])
+        escaped_log = repr(log.replace("\n", "\r\n").encode() + b"\x00")
+        self.assertEqual(serial_receipt(escaped_log, manifest, self.target, expected, started), data["observed"])
+        with self.assertRaisesRegex(ValueError, "malformed boot diagnostics"):
+            serial_receipt("b'broken", manifest, self.target, expected, started)
         with self.assertRaisesRegex(ValueError, "repeated VM probe"):
             serial_receipt(log + log, manifest, self.target, expected, started)
         with self.assertRaisesRegex(ValueError, "nonce and lease"):
