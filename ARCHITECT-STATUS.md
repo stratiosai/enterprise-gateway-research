@@ -19,6 +19,8 @@
 | 13, 23 | Two simulated stops, local conditional release tests, and a [security-owned runtime backstop](docs/suspension.md). Live revocation timing, Agent 365 policy preservation, and rollback on both gateways are open. |
 | 11, 12, 18 | Measure cost, workload isolation and failure handling before deciding whether a separate platform is justified. |
 
+**Acceptance review** — The verifier now accepts separate producer and reviewer signatures against an approved registry and pins the exact decision row and evidence hashes. Corporate promotion still requires the approved reviewer keys and independently reviewed live evidence. See the [signed review runbook](docs/acceptance-review.md).
+
 ## How to run and expand
 
 Run the demo, plan check and offline tests from the checkout with Python 3.11+.

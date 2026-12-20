@@ -348,7 +348,7 @@ Each scenario must support a read-only plan, an explicit reviewed apply, test-on
 
 ## Acceptance contracts
 
-Run `python3 scripts/verify.py` to check the structure of this plan. Each Q row is executable via `python3 scripts/verify.py --scope lab --run "$RUN" --q Q01` with the relevant Q number. The script reads **measured, reviewed receipts**. It checks scope, artifact hashes and predicates. It does not run the cloud experiment, validate a reviewer's identity or convert a fixture into external proof. Build missing producers in the milestones above. Empty, failed or mismatched receipts keep the gate open.
+Run `python3 scripts/verify.py` to check the structure of this plan. Each Q row is executable via `python3 scripts/verify.py --scope lab --run "$RUN" --q Q01` with the relevant Q number. The script reads **measured, reviewed receipts**. It checks scope, artifact hashes and predicates. The [signed review gate](docs/acceptance-review.md) also checks separate producer and reviewer signatures against pinned trust. Corporate acceptance requires the signed gate. The verifier does not run cloud experiments or independently inspect source evidence. Build missing producers in the milestones above. Empty, failed or mismatched receipts keep the gate open.
 
 | ID | Gate | Decision | Test to run and evidence to retain | Required observed integers |
 |---|---|---|---|---|
@@ -384,7 +384,7 @@ A count of zero needs a working positive control and coverage of the full test w
 - Capture signed tenant and effective principal type, subject alias, authorized application, agent and model if evidenced, service/tool/schema, gateway/subscription, region, action, policy, result, reason, forwarding state, protocol error, backend principal, opaque record and committed transaction reference. Exclude secrets, raw bearer claims, prompts, arguments, responses and private record content. Preserve only approved identifiers in regional protected storage.
 - Join APIM decisions to HTTP spans by operation and parent span, then to the corresponding agent event using supported IDs. Record exact, contextual, ambiguous, missing and unsupported separately. A time match alone is insufficient. Device process activity is context. HTTP 200 may contain a tool error. Vendor success needs a valid result and, for writes, a committed effect.
 - Store `evidence/<run>/<lane>/Qnn.json` next to reviewed supporting files. Use an immutable campaign index for multiple subruns, attest environment and revision for each, and rerun affected cases after changes. Record the run generator, query version, filters, source, limitation, selection reason, protected source reference, exported digest and collector exit code. De-duplicate by source event ID. Keep raw regional evidence in place where required and hash an approved signed pointer instead.
-- Use an approved reviewer identity and audit trail outside Git. A protected reviewer verifies the underlying evidence before marking a milestone. The local verifier checks integrity and numerical thresholds only. Implement a signed receipt issuer and independent review enforcement before production promotion.
+- Use an approved reviewer identity and audit trail outside Git. A protected reviewer verifies the underlying evidence before marking a milestone. The [signed receipt issuer and verifier](docs/acceptance-review.md) bind the artifact digests, measured criteria and the current decision row to separate producer and reviewer signatures. Keep the trust registry and its approved digest under platform security control. The corporate release pipeline still needs the approved signer registry and independent source review.
 
 ## Administrator handoffs
 
@@ -554,7 +554,7 @@ python3 scripts/verify.py --scope lab --run "$RUN" --q Q02
 python3 scripts/verify.py --scope lab --run "$RUN"
 ```
 
-The template prints one JSON object with blank measurements. Store the reviewed receipt as `evidence/<run>/lab/Q02.json`. Populate `utc` (ISO UTC), `revision`, `reviewer`, `observed` integers and `artifacts` as a map of relative filenames to SHA-256 digests, e.g. compute a file digest using `shasum -a 256 result.json`. Set `status` to `measured` only after observation. Use `blocked`, `unsupported`, `inconclusive` or `failed` otherwise. Exit 2 is expected for incomplete campaigns. Use `--scope corporate` only in the approved internal copy with its own evidence. Never copy lab receipts into that lane.
+The template prints one JSON object with blank measurements. Store the reviewed receipt as `evidence/<run>/lab/Q02.json`. Populate `utc` (ISO UTC), `revision`, `reviewer`, `observed` integers and `artifacts` as a map of relative filenames to SHA-256 digests, e.g. compute a file digest using `shasum -a 256 result.json`. Set `status` to `measured` only after observation. Use `blocked`, `unsupported`, `inconclusive` or `failed` otherwise. Exit 2 is expected for incomplete campaigns. Use `--scope corporate` only in the approved internal copy with its own evidence and follow the [signed review runbook](docs/acceptance-review.md). Never copy lab receipts into that lane.
 
 ## Cleanup
 
