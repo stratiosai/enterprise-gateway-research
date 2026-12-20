@@ -5,12 +5,14 @@ import http.client
 import json
 import os
 import re
+import ssl
 import subprocess
 import sys
 import time
 from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
+import certifi
 import msal
 from azure.core.exceptions import AzureError
 from azure.identity import CertificateCredential
@@ -29,6 +31,8 @@ from services.shared.entra import AccessTokens, DelegatedTokens, app_id
 VERSION = "2025-06-18"
 LIMIT = 65_536
 READ = {"name": "read_record", "arguments": {"record_id": "R"}}
+TLS_CONTEXT = ssl.create_default_context()
+TLS_CONTEXT.load_verify_locations(cafile=certifi.where())
 
 
 def exchange_for_records(binding, identity, workload, token):
@@ -100,7 +104,7 @@ def request(endpoint, token, method, params=None, *, notification=False, attempt
     if token:
         headers["Authorization"] = "Bearer " + token
     started = utc()
-    connection = http.client.HTTPSConnection(parts.hostname, timeout=timeout)
+    connection = http.client.HTTPSConnection(parts.hostname, timeout=timeout, context=TLS_CONTEXT)
     try:
         connection.request("POST", parts.path, json.dumps(call), headers=headers)
         response = connection.getresponse()
@@ -192,7 +196,7 @@ def wait_for_catalog(direct, expires_at):
     for attempt in range(12):
         if (expires_at - utc()).total_seconds() <= 20:
             break
-        connection = http.client.HTTPSConnection(host, timeout=5)
+        connection = http.client.HTTPSConnection(host, timeout=5, context=TLS_CONTEXT)
         try:
             connection.request("GET", "/healthz")
             response = connection.getresponse()
