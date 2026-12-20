@@ -19,7 +19,7 @@ class GatewayFoundationTest(TestCase):
         logger = self.gateway + "/providers/microsoft.insights/diagnosticsettings/protected-read"
         self.rows = {
             self.gateway: {
-                "id": self.gateway, "tags": run_tags(self.manifest), "location": "eastus",
+                "id": self.gateway, "tags": run_tags(self.manifest), "location": "East US",
                 "sku": {"name": "Developer", "capacity": 1}, "identity": {"type": "UserAssigned", "userAssignedIdentities": {
                     group + "/providers/microsoft.managedidentity/userassignedidentities/eg-123456789abc-gateway": {},
                 }},

@@ -38,7 +38,7 @@ def inspect_live(manifest):
 
     service = fetch(f"{ARM}{gateway}?api-version=2024-05-01")
     require(service["id"].lower() == gateway and service["tags"] == run_tags(manifest)
-            and service["location"].lower() == manifest["region"]
+            and service["location"].replace(" ", "").lower() == manifest["region"]
             and service["sku"]["name"] == "Developer" and service["sku"]["capacity"] == 1
             and service["properties"]["provisioningState"] == "Succeeded"
             and service["properties"]["gatewayUrl"].rstrip("/") == "https://" + host,
