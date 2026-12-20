@@ -385,7 +385,7 @@ Use the following as the setup guide and as the checklist for work that must hap
 
 ## Runbook
 
-Commands below are implemented except those expressly marked as future work. Run from this repository root with Python 3.11+ and a private working directory. No cloud setup is needed for the local demo. Use isolated credentials, never production variables, for a disposable replay. The lowest-cost profile commands in section B1 are implementation targets until M00.05 and M00.06 are checked off.
+Commands below are implemented except those expressly marked as future work. Run from this repository root with Python 3.11+ and a private working directory. No cloud setup is needed for the local demo. Use isolated credentials, never production variables, for a disposable replay. The cost estimator in B1 is implemented. The scenario commands remain implementation targets under M00.06 and M01.07.
 
 ### A. Start now without cloud access
 
@@ -455,18 +455,18 @@ This is the intended first live cloud run after M00.05–M00.06 and M01.07 are i
 4. Apply once using the reviewed plan digest. Execute `protected-read` with fresh identities: A reads synthetic record R; B calls the same tool but is refused at the record ACL; B invokes a disallowed tool and the backend counter remains zero; an invalid audience receives 401. Collect APIM, HTTP span and backend decision evidence. API Center reader access alone must not authorize invocation.
 5. Export the signed evidence index and cost estimate to approved durable storage. Run the protected review receipt. Destroy the run resources immediately after the evidence is secured, not at the eight-hour expiry. Verify the resource group is absent, Terraform state is empty, temporary grants and app credentials are removed, and the inventory contains no orphan resources. Capture actual cost data when it becomes available and reconcile delayed consumption later.
 
-The planned interface is:
+Copy [the quote template](examples/lab-cost-quote.json) into the private run directory. Enter dated USD totals for each named component across the full lease. Document the reason for a zero-cost component. The estimator retrieves the APIM hourly meter separately. Run the first two lines below to produce and check the estimate. The remaining lines describe the planned scenario interface.
 
 ```sh
-python3 scripts/lab_cost.py estimate --profile apim-developer-mcp --region "$LAB_REGION" --duration-hours 8 --out "$RUN_DIR/cost-estimate.json"
-python3 scripts/lab_cost.py check --profile apim-developer-mcp --estimate "$RUN_DIR/cost-estimate.json" --ceiling-usd "$LAB_COST_CEILING_USD"
+python3 scripts/lab_cost.py estimate --profile apim-developer-mcp --region "$LAB_REGION" --duration-hours 8 --quote "$RUN_DIR/quote.json" --out "$RUN_DIR/cost-estimate.json"
+python3 scripts/lab_cost.py check --profile apim-developer-mcp --region "$LAB_REGION" --estimate "$RUN_DIR/cost-estimate.json" --ceiling-usd "$LAB_COST_CEILING_USD" --expires-at "$LAB_EXPIRES_AT"
 python3 scripts/scenario.py plan protected-read --profile apim-developer-mcp --run "$RUN" --expires-at "$LAB_EXPIRES_AT" --ceiling-usd "$LAB_COST_CEILING_USD"
 # Review the plan and record its digest before applying.
 python3 scripts/scenario.py execute protected-read --profile apim-developer-mcp --run "$RUN" --reviewed-plan-sha256 "$PLAN_SHA256"
 python3 scripts/scenario.py cleanup --run "$RUN" --verify-empty
 ```
 
-The exact CLI contract is implemented in M00.05–M00.06. Until then, these lines describe the required interface and must not be copied as executable commands.
+Before starting any billable deployment, use [the budget module](infra/modules/lab-budget/) in the disposable scope and read back both enabled **actual spend** alerts. For this campaign, confirm USD billing, a $50 budget, thresholds of 50% and 100% ($25 and $50), and the operator's approved recipient address. Reserve against the shared $50 estimate ceiling across all test runs, including the federation pair. Budget evaluation may lag actual usage. Preserve the alert configuration while the run is active and record its removal during teardown.
 
 ### B2. Basic v2 Agent 365 server-governance proof
 

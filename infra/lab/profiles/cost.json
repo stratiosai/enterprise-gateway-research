@@ -1,0 +1,23 @@
+{
+  "local": {"apim_meter": null, "quoted_components": []},
+  "apim-developer-mcp": {
+    "apim_meter": "Developer Unit",
+    "quoted_components": ["runtime", "registry", "diagnostics", "storage", "egress"]
+  },
+  "apim-basic-v2-agent365": {
+    "apim_meter": "Basic v2 Unit",
+    "quoted_components": ["runtime", "registry", "diagnostics", "storage", "egress", "gateway_calls", "agent_licenses"]
+  },
+  "apim-ai-gateway-preview": {
+    "apim_meter": null,
+    "quoted_components": ["ai_gateway", "runtime", "registry", "diagnostics", "storage", "egress", "agent_licenses"]
+  },
+  "apim-standard-v2-network": {
+    "apim_meter": "Standard v2 Unit",
+    "quoted_components": ["runtime", "registry", "diagnostics", "storage", "egress", "gateway_calls", "private_endpoint", "private_dns", "runner", "peering"]
+  },
+  "edge-waf": {
+    "apim_meter": "Standard v2 Unit",
+    "quoted_components": ["runtime", "registry", "diagnostics", "storage", "egress", "gateway_calls", "private_endpoint", "private_dns", "runner", "peering", "waf", "public_ip", "certificates"]
+  }
+}

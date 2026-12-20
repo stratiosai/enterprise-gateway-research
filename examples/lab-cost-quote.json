@@ -1,0 +1,13 @@
+{
+  "currency": "USD",
+  "region": "eastus",
+  "duration_hours": "8",
+  "as_of": "REPLACE_WITH_UTC_TIMESTAMP",
+  "components": {
+    "runtime": {"usd": "REPLACE", "source": "Approved runtime SKU and usage estimate"},
+    "registry": {"usd": "REPLACE", "source": "Approved image registry SKU and usage estimate"},
+    "diagnostics": {"usd": "REPLACE", "source": "Projected Log Analytics and Application Insights ingestion and retention"},
+    "storage": {"usd": "REPLACE", "source": "Projected deployment and evidence storage and transactions"},
+    "egress": {"usd": "REPLACE", "source": "Projected outbound traffic and transfer rate"}
+  }
+}

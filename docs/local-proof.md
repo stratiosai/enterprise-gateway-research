@@ -33,3 +33,11 @@ All 12 offline tests passed. They separately check listener shutdown, absence of
 Using the [pinned Observable-MCP revision](https://github.com/stratiosai/Observable-MCP/tree/ba8c0172d8bb09b356f6251c92a081efb3034117), the lab helper extracted only the two root configurations, local modules, policies and lock files. Terraform 1.15.7 initialized both roots using `-backend=false -lockfile=readonly` and validated `personal-a` and `route-a` with AzureRM 4.57.0 and AzAPI 2.8.0 where required. This step needs a local Git checkout and provider downloads or cache. No Azure deployment, saved plan or tenant configuration was performed.
 
 Follow [the runbook](../plans.md#runbook) through the **validate** command to repeat. Validation needs only the checkout path in a private copy of the example config. Stop before plan when reviewing locally. The next proof is a protected route using two test users with different source permissions.
+
+## Execution checkpoint
+
+A fresh Git archive of `d2ccbbe` ran the local proof again with Python 3.14.4 on macOS 26.4.1. It returned 24 cases, including 12 allowed and 6 denied in the primary matrix, and all four listeners closed. All 12 baseline unit tests passed. M00.04 remains open for an independent reviewer.
+
+The next implementation added the region-scoped cost estimator and resource-group budget module. The East US public USD hourly APIM rates returned by Azure Retail Prices were $0.06580 for Developer, $0.20548 for Basic v2, and $0.95890 for Standard v2. These observations cover only APIM capacity. Private runtime, registry, logs, network, and optional tenant services must be priced before approval.
+
+The Python suite passed 15 tests including ceiling, stale quote, region, lease and footprint checks. Two mocked Terraform tests passed for the $25/$50 alert configuration and refusal of a shared resource group. APIM is registered in the selected development subscription, and initial provider discovery listed East US. The secondary development subscription does not yet have APIM registered. A live budget and a protected MCP route remain unverified.
