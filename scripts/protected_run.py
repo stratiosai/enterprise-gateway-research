@@ -139,7 +139,7 @@ def collect_replay(binding, attempt, *, invoke=child, verify_file=evidence_file)
     return {str(file.relative_to(root)): digest(verify_file(root, file)) for file in sorted(sources)}
 
 
-def execute(binding, journal, *, provision=None, replay=run_replay, invoke=child, resume=False):
+def execute(binding, journal, *, provision=None, replay=run_replay, invoke=child, resume=False, export=None):
     run = binding["run"]
     started = journal / "started.json"
     cleanup_started = journal / "teardown-started.json"
@@ -151,7 +151,21 @@ def execute(binding, journal, *, provision=None, replay=run_replay, invoke=child
     else:
         attempt = uuid4().hex
         checkpoint_once(started, {"run": run, "attempt": attempt, "started_utc": utc().isoformat()})
+    delivered = False
     try:
+        export_checkpoint = journal / "export-approval.json"
+        if resume and export_checkpoint.exists():
+            prior = read(evidence_file(journal, export_checkpoint))
+            if export and export["sha256"] != prior["sha256"]:
+                raise ValueError("evidence delivery approval differs from the original attempt")
+            export = export or prior
+        elif export:
+            checkpoint_once(export_checkpoint, export)
+        if export:
+            export_args = ("--run", run, "--approval", export["path"], "--approval-sha256", export["sha256"])
+            preflight = invoke("protected_export.py", *export_args, "--check-only", timeout=lease_limit(binding, 180))
+            if preflight != {"run": run, "approval_sha256": export["sha256"], "destination_verified": True}:
+                raise ValueError("durable evidence destination preflight failed")
         index = journal / "evidence.json"
         if resume and index.exists():
             saved = read(evidence_file(journal, index))
@@ -165,6 +179,17 @@ def execute(binding, journal, *, provision=None, replay=run_replay, invoke=child
                 provision()
             evidence = collect_replay(binding, attempt, invoke=invoke) if resume else replay(binding, attempt)
             checkpoint_once(index, {"run": run, "attempt": attempt, "sha256": evidence})
+        if export:
+            delivery = journal / "durable-export.json"
+            receipt = (read(evidence_file(journal, delivery)) if delivery.exists() else
+                       invoke("protected_export.py", *export_args, timeout=lease_limit(binding, 300)))
+            if (receipt["run"] != run or receipt["attempt"] != attempt or receipt["source_count"] != len(evidence)
+                    or receipt["index_sha256"] != digest(index)
+                    or receipt["approval_sha256"] != export["sha256"] or not re.fullmatch(r"[a-f0-9]{64}", receipt["sha256"])):
+                raise ValueError("durable export did not verify this evidence attempt")
+            if not delivery.exists():
+                checkpoint_once(delivery, receipt)
+            delivered = True
     finally:
         try:
             try:
@@ -178,7 +203,8 @@ def execute(binding, journal, *, provision=None, replay=run_replay, invoke=child
             print(f"Teardown unverified. Recover with protected_stage.py cleanup --run {run}.",
                   file=sys.stderr, flush=True)
             raise
-    return {"run": run, "linked_evidence": len(evidence), "teardown_verified": True}
+    return {"run": run, "linked_evidence": len(evidence), "durable_export_verified": delivered,
+            "teardown_verified": True}
 
 
 def interrupt(_signal, _frame):
@@ -194,9 +220,15 @@ def main(argv):
     parser.add_argument("--runtime-inputs", type=Path)
     parser.add_argument("--resume-evidence", action="store_true",
                         help="collect a completed probe after an abnormal exit, without deployment or tool calls")
+    parser.add_argument("--export-approval", type=Path, help="approved regional evidence retention binding")
+    parser.add_argument("--export-approval-sha256", help="independently approved digest of the export binding")
     args = parser.parse_args(argv)
     if not re.fullmatch(r"eg-[0-9a-f]{12}", args.run):
         parser.error("invalid run alias")
+    if bool(args.export_approval) != bool(args.export_approval_sha256):
+        parser.error("provide both the export approval and its independently approved SHA-256")
+    export = ({"path": str(args.export_approval.absolute()), "sha256": args.export_approval_sha256}
+              if args.export_approval else None)
 
     directory = RUNS / args.run
     journal = directory / "protected-read"
@@ -222,7 +254,7 @@ def main(argv):
                 raise ValueError("cleanup started. Verify its receipts or rerun the scoped cleanup")
             if not args.resume_evidence and (journal / "started.json").exists():
                 raise ValueError("run already cleaned or attempted. Inspect evidence and use cleanup to recover")
-            result = execute(binding, journal, provision=provision, resume=args.resume_evidence)
+            result = execute(binding, journal, provision=provision, resume=args.resume_evidence, export=export)
         print(json.dumps(result))
         return 0
     except KeyboardInterrupt:

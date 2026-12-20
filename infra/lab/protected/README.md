@@ -28,7 +28,28 @@ A handled failure, timeout or cancellation enters cleanup immediately. When `tea
 python3 scripts/protected_stage.py cleanup --run "$RUN"
 ```
 
-The exported `evidence.json` index includes the private evidence paths and their SHA-256 digests. Copy the approved evidence to the designated store under the evidence retention policy. Source audit systems and enterprise tenant services belong to their separately managed environments.
+## Deliver the evidence packet to the approved store
+
+Use the [private regional retention binding](../../../docs/evidence-retention.md#read-the-effective-policy) and its independently approved SHA-256. Run from an approved network path to the store with the designated Entra principal. That principal needs read access to the configured storage and workspace controls and blob create, properties and read access in the approved prefix. The destination must be in the run's tenant and region and outside its disposable group.
+
+Add both options to `scenario.py protected-read` alongside the normal run options.
+
+```sh
+--export-approval "$PRIVATE_RETENTION_BINDING" \
+--export-approval-sha256 "$APPROVED_BINDING_SHA256"
+```
+
+The runner checks the live retention and access settings before deployment. After collection, it verifies the indexed source files and creates a deterministic ZIP. It uploads one content-addressed block blob with an insert-only condition, reads the exact ETag version back, checks the full SHA-256 and records `durable-export.json` before teardown. An upload with a lost acknowledgement can be recovered from matching remote bytes. The completion receipt reports whether durable delivery was verified. The separately signed acceptance receipt remains part of the acceptance review. [Azure CLI blob commands](https://learn.microsoft.com/en-us/cli/azure/storage/blob?view=azure-cli-latest)
+
+If delivery fails, the runner preserves the private local index and evidence files and proceeds with teardown. After the store issue is resolved, deliver the saved packet directly without redeploying or invoking any tool.
+
+```sh
+umask 077
+python3 scripts/protected_export.py --run "$RUN" \
+  --approval "$PRIVATE_RETENTION_BINDING" --approval-sha256 "$APPROVED_BINDING_SHA256"
+```
+
+Save the JSON delivery receipt with the private run records. Source audit systems and enterprise tenant services belong to their separately managed environments.
 
 ### Inventory expired labs
 

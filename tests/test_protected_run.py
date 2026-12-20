@@ -32,6 +32,41 @@ class ProtectedRunTest(unittest.TestCase):
             self.assertTrue(result["teardown_verified"])
             self.assertTrue((journal / "teardown.json").is_file())
 
+    def test_durable_export_runs_before_cleanup_and_failure_preserves_the_local_index(self):
+        for failed in (False, True):
+            with self.subTest(failed=failed), TemporaryDirectory() as temporary:
+                journal = Path(temporary)
+                export = {"path": "/approved/evidence.json", "sha256": "a" * 64}
+                run = self.binding["run"]
+                calls = []
+
+                def invoke(script, *args, timeout):
+                    if script == "protected_stage.py":
+                        calls.append("cleanup")
+                        self.assertTrue((journal / "evidence.json").is_file())
+                        self.assertEqual((journal / "durable-export.json").exists(), not failed)
+                        return self.cleanup
+                    self.assertEqual(script, "protected_export.py")
+                    if args[-1] == "--check-only":
+                        calls.append("preflight")
+                        return {"run": run, "approval_sha256": export["sha256"], "destination_verified": True}
+                    calls.append("export")
+                    if failed:
+                        raise ValueError("durable store unavailable")
+                    index = journal / "evidence.json"
+                    return {"run": run, "attempt": protected_run.read(index)["attempt"], "source_count": 1,
+                            "sha256": "b" * 64, "index_sha256": protected_run.digest(index),
+                            "approval_sha256": export["sha256"]}
+
+                replay = Mock(return_value={"probe.json": "hash"})
+                if failed:
+                    with self.assertRaisesRegex(ValueError, "durable store unavailable"):
+                        protected_run.execute(self.binding, journal, replay=replay, invoke=invoke, export=export)
+                else:
+                    result = protected_run.execute(self.binding, journal, replay=replay, invoke=invoke, export=export)
+                    self.assertTrue(result["durable_export_verified"])
+                self.assertEqual(calls, ["preflight", "export", "cleanup"])
+
     def test_cleans_up_after_failure_timeout_or_signin_interrupt(self):
         for error in (ValueError("missing probe"), subprocess.TimeoutExpired("probe", 1), KeyboardInterrupt()):
             with self.subTest(error=type(error).__name__), TemporaryDirectory() as temporary:
