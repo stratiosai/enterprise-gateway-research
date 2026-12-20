@@ -9,6 +9,7 @@ roots=(
   infra/lab/network
   infra/lab/protected
   infra/lab/runtime
+  infra/modules/edge
   infra/modules/lab-budget
   infra/security
 )

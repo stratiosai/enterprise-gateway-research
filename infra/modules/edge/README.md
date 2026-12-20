@@ -1,0 +1,32 @@
+# Regional employee ingress
+
+This Terraform module adds a private HTTPS Application Gateway v2 listener in front of a regional Standard v2 APIM gateway. Start by comparing the module's controls against the existing enterprise edge. The first disposable use is the employee listener on the separately budgeted `edge-waf` profile. Partner and public listeners require separate reviewed policies and routes.
+
+| Input | Binding |
+|---|---|
+| `deployment` | Regional group and tags, an existing dedicated subnet delegated to `Microsoft.Network/applicationGateways`, a reserved private frontend IP in that subnet and an approved Log Analytics workspace. |
+| `listener` | An exact employee DNS name covered by the certificate, an existing user-assigned identity, and a versionless Key Vault certificate secret URI. The certificate and its private key stay in the vault. |
+| `apim` | The exact default `.azure-api.net` hostname and the route's request timeout. The configured resolver must return the gateway private endpoint IP from the Application Gateway subnet. |
+
+The caller owns the network, DNS record, certificate lifecycle, scope approvals and the budget foundation. Require the private Application Gateway feature to read back as registered. Confirm that the identity can retrieve the certificate from the approved vault network path and that the WAF access and firewall logs may enter the chosen workspace. Reserve the frontend IP in the dedicated subnet and use the enterprise DNS workflow to point the employee hostname to it. [Private Application Gateway prerequisites](https://learn.microsoft.com/en-us/azure/application-gateway/application-gateway-private-deployment) · [Application Gateway Key Vault integration](https://learn.microsoft.com/en-us/azure/application-gateway/key-vault-certs)
+
+```sh
+az feature show --namespace Microsoft.Network --name EnableApplicationGatewayNetworkIsolation \
+  --subscription "$APPROVED_EDGE_SUBSCRIPTION" --query properties.state --output tsv
+```
+
+Both approved lab subscriptions returned `NotRegistered` on December 20. Registration is a subscription-owner change to coordinate for the WAF slice.
+
+Keep port 443 from the employee networks to the private WAF frontend. At the firewall or effective private endpoint subnet policy, allow the WAF subnet to reach the APIM private endpoint on 443 and deny direct access from employee source networks. The private endpoint policy used for this edge slice needs a distinct review because the direct network proof intentionally allows its test runner to call APIM. Keep the APIM public gateway disabled. Publish only the isolated API during the disposable proof. Preserve the APIM Bearer policy and backend authorization. Verify the effective route and scope before relying on forwarded headers. [APIM private endpoints](https://learn.microsoft.com/en-us/azure/api-management/private-endpoint)
+
+The module uses a single WAF v2 instance, one exact SNI listener, a TLS 1.2 minimum policy, and the default APIM hostname as the backend Host and SNI. The APIM health probe confirms the gateway path. Test a separate authorized API call to prove backend reachability. Request-body inspection stays enabled in Prevention mode and the edge response buffer is off. APIM forwarding on the tested SSE operation also needs response buffering disabled. [APIM health endpoint](https://learn.microsoft.com/en-us/azure/api-management/api-management-gateways-overview#gateway-health-check-endpoint) · [Application Gateway proxy buffers](https://learn.microsoft.com/en-us/azure/application-gateway/proxy-buffers) · [APIM SSE guidance](https://learn.microsoft.com/en-us/azure/api-management/how-to-server-sent-events)
+
+## Proof sequence
+
+1. Run `terraform test` in this module with the locked provider. Its plans use mock Azure resources.
+2. Use the [edge inventory](../../../docs/tenant-preflight.md#edge-and-dns-owner-walk-through) to resolve ownership and reusable ingress. In the disposable lane, attach the module to a separate reviewed edge root and lease, confirm both actual-spend alerts, and quote Standard v2 APIM, WAF, the certificate path, network, runner and diagnostics before any apply.
+3. Read back the live listener, WAF policy, private endpoint approvals, certificate metadata, health probe, public APIM setting and workspace categories. Confirm approved employee DNS and TLS. Exercise wrong SNI, direct private origin rejection from the employee subnet, and the existing outside negative control.
+4. Run the authorized API and [transport probe](../../../docs/transport-proof.md) through the employee listener. Preserve the matched WAF access event, APIM request ID, runtime outcome, and the server cancellation control. For WAF enforcement, use a reviewed synthetic header block on the isolated listener, confirm the prevention event and confirm absence of backend forwarding. Run certificate renewal and check the deployed certificate fingerprint independently of the secret reference.
+5. Export the approved evidence, remove the temporary DNS record by its owner workflow, and tear down the edge and its disposable dependencies. Verify the resource group contents and Terraform state.
+
+The module is locally validated. The separate disposable edge root, applied controls and partner/public listener evidence remain open. Use the existing Standard v2 network runbook for M04.03 without introducing an additional WAF meter.
