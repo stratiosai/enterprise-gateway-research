@@ -8,6 +8,8 @@ from pathlib import Path
 import sqlite3
 from uuid import uuid4
 
+from azure.core.exceptions import AzureError
+
 from services.shared.entra import (
     DelegatedTokens, Forbidden, SigningKeysUnavailable, Unauthorized, app_id,
 )
@@ -92,7 +94,7 @@ def create_app(verify, allowed_subject, denied_subject, decisions, operator_secr
                 return response(start, "401 Unauthorized", {"error": "unauthorized"}, authenticate=True)
             try:
                 return response(start, "200 OK", decisions.counts())
-            except sqlite3.Error:
+            except (sqlite3.Error, AzureError):
                 return response(start, "503 Service Unavailable", {"error": "audit_unavailable"})
         subject, outcome = "unknown", "deny_invalid_token"
         request_id = str(uuid4())
@@ -112,7 +114,7 @@ def create_app(verify, allowed_subject, denied_subject, decisions, operator_secr
 
         try:
             decisions.append(request_id, subject, outcome)
-        except sqlite3.Error:
+        except (sqlite3.Error, AzureError):
             return response(start, "503 Service Unavailable", {"error": "audit_unavailable"})
         if outcome == "allow":
             return response(start, "200 OK", {"request_id": request_id, "record": RECORD})
@@ -130,6 +132,11 @@ def create_app(verify, allowed_subject, denied_subject, decisions, operator_secr
 def from_environment():
     tokens = DelegatedTokens(os.environ["LAB_TENANT_ID"], os.environ["RECORDS_APP_ID"],
                              os.environ["CATALOG_APP_ID"], "Records.Read")
+    if endpoint := os.getenv("RECORDS_AUDIT_TABLE_ENDPOINT"):
+        from services.records.table_audit import managed_decisions
+        decisions = managed_decisions(endpoint, os.environ["LAB_RUN"],
+                                      app_id(os.environ["RECORDS_AUDIT_CLIENT_ID"]))
+    else:
+        decisions = Decisions(os.environ["RECORDS_AUDIT_DB"])
     return create_app(tokens.verify, app_id(os.environ["RECORDS_SUBJECT_A"]),
-                      app_id(os.environ["RECORDS_SUBJECT_B"]), Decisions(os.environ["RECORDS_AUDIT_DB"]),
-                      os.environ["RECORDS_AUDIT_SECRET"])
+                      app_id(os.environ["RECORDS_SUBJECT_B"]), decisions, os.environ["RECORDS_AUDIT_SECRET"])
