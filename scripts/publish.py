@@ -9,6 +9,11 @@ from uuid import UUID
 from jsonschema import Draft202012Validator, ValidationError
 import yaml
 
+from lab_cost import timestamp
+from receipt_signatures import bounded_file, unique_json
+from scenario import utc, write_once
+from tool_contract import complete_tool_list, verify_tool_list
+
 ROOT = Path(__file__).resolve().parents[1]
 SIZE_LIMIT = 256 * 1024
 TRANSPORTS = {
@@ -127,7 +132,8 @@ def promotion(manifest, registry):
             raise ValueError(f"{route['name']}: identity or permission differs from the approved backend")
         for tool in route.get("tools", []):
             reviewed = backend.get("tools", {}).get(tool["name"])
-            if reviewed != tool or len(set(tool["schema_sha256"])) < 3:
+            fingerprints = (value for key, value in tool.items() if key.endswith("schema_sha256"))
+            if reviewed != tool or any(len(set(value)) < 3 for value in fingerprints):
                 raise ValueError(f"{route['name']}: tool contract has no matching approval")
         for installed in registry.get("routes", []):
             same_route = installed["service"] == manifest["service"] and installed["name"] == route["name"]
@@ -154,31 +160,61 @@ def proposal(manifest, registry):
     }
 
 
+def verify_discovery(plan, route_name, reviewed_digest, observation, released_at, now):
+    if digest(plan) != reviewed_digest:
+        raise ValueError("promotion does not match the reviewed plan digest")
+    routes = [route for route in plan["routes"] if route["name"] == route_name and route["kind"] == "mcp"]
+    if len(routes) != 1:
+        raise ValueError("select one reviewed MCP route")
+    route = routes[0]
+    if set(observation) != {"endpoint", "observed_at", "pages"}:
+        raise ValueError("discovery evidence requires endpoint, timestamp and captured pages")
+    observed_at = timestamp(observation["observed_at"])
+    if observation["endpoint"] != route["endpoint"] or not released_at <= observed_at <= now:
+        raise ValueError("discovery evidence is outside the reviewed route or release window")
+    return {
+        "promotion_sha256": reviewed_digest, "route": route_name, "endpoint": route["endpoint"],
+        "observed_at": observed_at.isoformat(),
+        "tool_schemas": verify_tool_list(route["tools"], complete_tool_list(observation["pages"])),
+    }
+
+
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["validate", "plan"])
+    parser.add_argument("command", choices=["validate", "plan", "verify-tools"])
     parser.add_argument("manifest", type=Path)
     parser.add_argument("--phase", choices=["design", "promotion"], default="design")
     parser.add_argument("--registry", type=Path)
     parser.add_argument("--out", type=Path)
+    parser.add_argument("--route")
+    parser.add_argument("--observation", type=Path)
+    parser.add_argument("--reviewed-plan-sha256")
+    parser.add_argument("--released-at")
     args = parser.parse_args()
     try:
         manifest = validate_declaration(load(args.manifest))
-        if args.phase == "promotion" or args.command == "plan":
+        if args.phase == "promotion" or args.command in {"plan", "verify-tools"}:
             if not args.registry:
                 raise ValueError("promotion requires the separately maintained approved registry")
             result = proposal(manifest, load(args.registry))
         else:
             result = {"manifest_sha256": digest(manifest), "design_valid": True,
                       "open_decisions": manifest["open_decisions"]}
-        if args.command == "plan":
+        if args.command == "verify-tools":
+            if not all((args.route, args.observation, args.reviewed_plan_sha256, args.released_at, args.out)):
+                raise ValueError("verify-tools requires a route, observation, reviewed digest, release time and output")
+            payload = bounded_file(args.observation, SIZE_LIMIT)
+            receipt = verify_discovery(result, args.route, args.reviewed_plan_sha256, unique_json(payload),
+                                       timestamp(args.released_at), utc())
+            write_once(args.out, receipt | {"observation_sha256": hashlib.sha256(payload).hexdigest()})
+            print(json.dumps({"receipt": str(args.out), "verified_tools": len(receipt["tool_schemas"])}))
+        elif args.command == "plan":
             if not args.out:
                 raise ValueError("plan requires a private --out path")
-            with args.out.open("x") as file:
-                json.dump(result, file, indent=2)
-                file.write("\n")
-            print(json.dumps({"plan": str(args.out), "manifest_sha256": result["manifest_sha256"]}))
+            write_once(args.out, result)
+            print(json.dumps({"plan": str(args.out), "manifest_sha256": result["manifest_sha256"],
+                              "promotion_sha256": digest(result)}))
         else:
             print(json.dumps({"manifest_sha256": result["manifest_sha256"], "phase": args.phase}))
     except ValidationError as error:

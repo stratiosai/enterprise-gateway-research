@@ -68,6 +68,7 @@
               "name": {"$ref": "#/$defs/identifier"},
               "effect": {"enum": ["read", "write"]},
               "schema_sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+              "output_schema_sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
               "approval_control": {"$ref": "#/$defs/key"}
             },
             "if": {"properties": {"effect": {"const": "write"}}},

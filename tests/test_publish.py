@@ -1,3 +1,5 @@
+from copy import deepcopy
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import sys
 import tempfile
@@ -77,3 +79,50 @@ class ManifestTest(unittest.TestCase):
             path.write_text("owner: team-a\nowner: team-b\n")
             with self.assertRaisesRegex(ValueError, "unique strings"):
                 publish.load(path)
+    def test_verify_tools_binds_exact_schemas_to_promotion_endpoint_and_release(self):
+        route = self.manifest["routes"][2]
+        output = {"type": "object", "required": ["id"], "properties": {"id": {"type": "string"}}}
+        route["tools"][0]["output_schema_sha256"] = publish.digest(output)
+        self.registry["backends"][route["backend"]]["tools"]["read_record"] = route["tools"][0].copy()
+        plan = publish.proposal(self.manifest, self.registry)
+        approved = publish.digest(plan)
+        now = datetime.now(timezone.utc)
+        captured = {
+            "endpoint": next(route["endpoint"] for route in plan["routes"] if route["name"] == "tools"),
+            "observed_at": now.isoformat(),
+            "pages": [
+                {"request_id": "first", "cursor": None, "response": {"jsonrpc": "2.0", "id": "first",
+                    "result": {"tools": [], "nextCursor": "continue"}}},
+                {"request_id": "second", "cursor": "continue", "response": {"jsonrpc": "2.0", "id": "second",
+                    "result": {"tools": [{"name": "read_record", "inputSchema": {"type": "object"}, "outputSchema": output}]}}},
+            ],
+        }
+        checked = publish.verify_discovery(plan, "tools", approved, captured, now - timedelta(minutes=1), now)
+        self.assertEqual(checked["tool_schemas"]["read_record"]["output_schema_sha256"], publish.digest(output))
+        for case in ("different endpoint", "changed schema", "missing output", "incomplete pages", "wrong cursor",
+                     "unexpected tool", "duplicate tool", "different response ID", "before release"):
+            with self.subTest(case=case), self.assertRaises(ValueError):
+                copy = deepcopy(captured)
+                response = copy["pages"][1]["response"]
+                tools = response["result"]["tools"]
+                if case == "different endpoint":
+                    copy["endpoint"] += "/elsewhere"
+                elif case == "changed schema":
+                    tools[0]["inputSchema"]["additionalProperties"] = False
+                elif case == "missing output":
+                    del tools[0]["outputSchema"]
+                elif case == "incomplete pages":
+                    copy["pages"].pop()
+                elif case == "wrong cursor":
+                    copy["pages"][1]["cursor"] = "unknown"
+                elif case == "unexpected tool":
+                    tools[0]["name"] = "unknown_tool"
+                elif case == "duplicate tool":
+                    tools.append(tools[0])
+                elif case == "different response ID":
+                    response["id"] = "unrelated"
+                else:
+                    copy["observed_at"] = (now - timedelta(minutes=2)).isoformat()
+                publish.verify_discovery(plan, "tools", approved, copy, now - timedelta(minutes=1), now)
+        with self.assertRaisesRegex(ValueError, "reviewed plan digest"):
+            publish.verify_discovery(plan, "tools", "d" * 64, captured, now - timedelta(minutes=1), now)

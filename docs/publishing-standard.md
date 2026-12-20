@@ -69,3 +69,18 @@ Design validation permits the sample's synthetic coordinates. A promotion plan r
 The plan records hashes of the manifest and the reviewed registry. Platform reviewers can use the hashes to check which inputs were evaluated. CI still needs to bind the reviewed plan to the Terraform and APIM release. The catalog diff reads the run-owned Free API Center, follows only same-scope pagination, and checks active MCP endpoints, owner and support against the planned inventory. It expects catalog metadata keys `owner` and `supportQueue` to be registered by the operator. The [curated release verifier](../infra/lab/api-center/README.md#verify-a-curated-mcp-release) also checks the exact APIM and catalog deployment references against the protected release binding. Catalog publishing, version changes, retirement and live authorization are separate gates.
 
 Local tests cover approved and unresolved declarations, overlapping routes, raw logging controls, permission expansion, tool drift, bounded API Center pagination, and detection of missing and duplicate assets. A live MCP catalog asset remains unverified.
+
+## Verify live tool discovery against a reviewed plan
+
+Review the canonical `promotion_sha256` returned by `publish.py plan`. Pin the SHA-256 of each tool's input JSON Schema in `schema_sha256` and use `output_schema_sha256` when the approved tool declares an output schema. The hashes use sorted JSON object keys and compact separators. The tool's declared effect and approval control still come from the reviewed registry. [MCP tool discovery specification](https://github.com/modelcontextprotocol/modelcontextprotocol/blob/main/docs/specification/2025-06-18/server/tools.mdx)
+
+After deployment, capture an authenticated `tools/list` from the reviewed endpoint. Save `endpoint`, `observed_at` in UTC, and `pages`. Each page holds the original `request_id`, its request `cursor` or null for the first page, and the JSON-RPC `response`. Exclude credentials, headers and invocation payloads from the capture. Follow every cursor until the result omits `nextCursor`. Run the check with the reviewed plan digest and deployment timestamp:
+
+```sh
+python3 scripts/publish.py verify-tools "$MANIFEST" --registry "$APPROVED_REGISTRY" \
+  --route "$ROUTE" --observation "$TOOLS_CAPTURE" \
+  --reviewed-plan-sha256 "$REVIEWED_PLAN_SHA256" --released-at "$RELEASED_AT_UTC" \
+  --out "$DISCOVERY_RECEIPT"
+```
+
+The receipt binds the observation hash, endpoint and discovered schemas to the reviewed plan. A partially captured inventory, repeated cursor, extra tool, missing tool or changed schema fails the release check. The lab protected-read probe also compares the discovered input schema for both test users before invoking the tool. Runtime policy, argument validation and downstream authorization remain in the gateway and backend.

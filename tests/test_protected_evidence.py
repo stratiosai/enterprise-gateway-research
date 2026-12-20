@@ -179,3 +179,16 @@ class ProtectedEvidenceTest(unittest.TestCase):
             result = protected_probe.measure("no_token", "unused", None, {}, "deny_authentication")
         self.assertFalse(result["verified_response"])
         self.assertNotIn("synthetic", str(result))
+
+    def test_probe_refuses_schema_drift_with_the_right_tool_name(self):
+        now = datetime.now(timezone.utc)
+        responses = [
+            (200, None, {"result": {"protocolVersion": protected_probe.VERSION}}, False, now, now),
+            (202, None, {}, False, now, now),
+            (200, None, {"jsonrpc": "2.0", "result": {"tools": [
+                {"name": "read_record", "inputSchema": {"type": "object"}},
+            ]}}, False, now, now),
+        ]
+        with patch("protected_probe.request", side_effect=responses):
+            with self.assertRaisesRegex(ValueError, "differs from the reviewed contract"):
+                protected_probe.initialize("https://example.invalid/catalog/mcp", "test-token")

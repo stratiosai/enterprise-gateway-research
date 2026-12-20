@@ -7,6 +7,7 @@ from urllib.parse import urlsplit
 
 from catalog import API, ARM, advertised, expected_routes, inventory
 from scenario import az, guid, rg_scope, verify_account
+from tool_contract import reviewed_schemas
 
 APIM_API = "2025-09-01-preview"
 NAME = re.compile(r"[a-zA-Z0-9-]{3,90}")
@@ -31,12 +32,9 @@ def promotion_metadata(plan):
         host = urlsplit(assets[key]["endpoint"]).hostname
         if host.endswith((".azure-api.net", ".azurecontainerapps.io")) or "privatelink" in host.split("."):
             raise ValueError(f"{key}: use the reviewed consumer hostname")
-        tools = route["tools"]
-        if not tools or any(not SHA.fullmatch(tool["schema_sha256"]) for tool in tools):
-            raise ValueError(f"{key}: missing reviewed tool schema digest")
-        schemas = {tool["name"]: tool["schema_sha256"] for tool in tools}
-        if len(schemas) != len(tools):
-            raise ValueError(f"{key}: duplicate tool schema")
+        reviewed = reviewed_schemas(route["tools"])
+        schemas = {name: fields if "output_schema_sha256" in fields else fields["schema_sha256"]
+                   for name, fields in reviewed.items()}
         assets[key]["tool_contract_sha256"] = document_hash(schemas)
     return {"promotion_sha256": document_hash(plan), "assets": assets}
 

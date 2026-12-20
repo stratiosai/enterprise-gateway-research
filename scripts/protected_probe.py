@@ -16,6 +16,8 @@ import msal
 from protected_login import sign_in
 from protected_stage import cloud_preflight, cost_check, outputs
 from scenario import ROOT, RUNS, az, lab_cost, read, run_lock, utc, write_once
+from tool_contract import schema_digest, verify_tool_list
+from services.catalog_mcp.app import TOOL
 from services.shared.entra import DelegatedTokens
 
 VERSION = "2025-06-18"
@@ -89,8 +91,10 @@ def initialize(endpoint, token):
     if request(endpoint, token, "notifications/initialized", notification=True)[0] != 202:
         raise ValueError("Catalog did not acknowledge initialization")
     status, _, doc, _, _, _ = request(endpoint, token, "tools/list")
-    if status != 200 or [row.get("name") for row in doc.get("result", {}).get("tools", [])] != ["read_record"]:
+    if status != 200:
         raise ValueError("Catalog returned an unexpected tool inventory")
+    approved = [{"name": TOOL["name"], "schema_sha256": schema_digest(TOOL["inputSchema"])}]
+    return verify_tool_list(approved, doc)
 
 
 def measure(label, endpoint, token, params, expected):
@@ -188,8 +192,8 @@ def main():
             start = utc()
             write_once(evidence / "attempt.json", {"run": args.run,
                 "started": start.isoformat(), "gateway": gateway, "direct": direct})
-            initialize(gateway, a)
-            initialize(gateway, b)
+            discovered = {"A": initialize(gateway, a), "B": initialize(gateway, b)}
+            write_once(evidence / "tool-schemas.json", {"run": args.run, "endpoint": gateway, "tool_schemas": discovered})
             specs = (
                 ("a_read", gateway, a, READ, "allow"),
                 ("b_read", gateway, b, READ, "deny_record_acl"),
