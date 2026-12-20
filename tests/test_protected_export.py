@@ -1,6 +1,9 @@
+from datetime import timedelta
 from hashlib import sha256
 import json
 from pathlib import Path
+import shutil
+import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
@@ -8,8 +11,10 @@ from unittest.mock import Mock
 from zipfile import ZipFile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from protected_export import CASES, deliver, destination, packet
-from scenario import checkpoint_once
+from protected_closeout import closeout, verify_archive
+from protected_export import CASES, CONTROL_NAMES, deliver, destination, packet, read_cost_controls
+from receipt_signatures import load_trust, sign_receipt, verify_receipt
+from scenario import checkpoint_once, utc
 
 
 class ProtectedExportTest(unittest.TestCase):
@@ -111,4 +116,61 @@ class ProtectedExportTest(unittest.TestCase):
 
         with self.assertRaisesRegex(ValueError, "content differs"):
             deliver(self.account, self.subscription, "evidence/mcp/", self.run, self.attempt, archive, azure=azure)
+
+    def test_preserves_exact_budget_and_estimate_bytes_and_rejects_changed_quote(self):
+        estimate = {"profile": "apim-developer-mcp", "region": "eastus", "currency": "USD", "estimate_usd": "6.09"}
+        quote = self.root / "cost-estimate.json"
+        checkpoint_once(quote, estimate)
+        checkpoint_once(self.root / "cost-binding.json", {"estimate_sha256": sha256(quote.read_bytes()).hexdigest(),
+                                                          "profile": "apim-developer-mcp",
+                                                          "ceiling_usd": "50", "reserved_usd": "6.09"})
+        checkpoint_once(self.root / "budget.json", {"budget_amount": 50, "currency": "USD",
+                                                    "thresholds_percent": [50, 100], "recipient_verified": True})
+        self.assertEqual(read_cost_controls(self.root, self.scope)["cost-estimate.json"], quote.read_bytes())
+        quote.write_text(json.dumps(estimate | {"estimate_usd": "1.00"}))
+        with self.assertRaisesRegex(ValueError, "cost controls differ"):
+            read_cost_controls(self.root, self.scope)
+
+    @unittest.skipUnless(shutil.which("ssh-keygen"), "uses installed OpenSSH")
+    def test_independent_signatures_bind_archive_cost_files_and_cleanup_order(self):
+        sources = self.sources()
+        message = self.index(sources)
+        costs = {name: b'{"synthetic":true}' for name in CONTROL_NAMES}
+        archive = self.root / "review.zip"
+        packet(self.root, message, self.run, archive, controls=costs)
+        archive.chmod(0o600)
+        now = utc()
+        delivery = {
+            "run": self.run, "attempt": self.attempt, "bytes": archive.stat().st_size, "source_count": len(sources),
+            "sha256": sha256(archive.read_bytes()).hexdigest(), "index_sha256": sha256(message).hexdigest(),
+            "cost_sha256": {name: sha256(value).hexdigest() for name, value in costs.items()},
+            "verified_utc": (now - timedelta(seconds=2)).isoformat(),
+            "account_id": self.account, "container": "evidence", "etag": "version1", "approval_sha256": "a" * 64,
+        }
+        delivery["blob"] = f"mcp/{self.run}/{self.attempt}/{delivery['sha256']}.zip"
+        started = {"run": self.run, "attempt": self.attempt, "utc": (now - timedelta(seconds=1)).isoformat()}
+        cleanup = {"group_absent": True, "state_empty": True, "utc": now.isoformat()}
+        receipt = closeout(self.run, delivery, started, cleanup, producer="producer", reviewer="reviewer")
+        self.assertTrue(receipt["delivery_before_cleanup"])
+        late = closeout(self.run, delivery | {"verified_utc": now.isoformat()}, started, cleanup,
+                        producer="producer", reviewer="reviewer")
+        self.assertFalse(late["delivery_before_cleanup"])
+        verify_archive(archive, self.run, delivery)
+        keys = {}
+        for role in ("producer", "reviewer"):
+            key = self.root / role
+            subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key)], check=True)
+            keys[role] = {"role": role, "public_key": " ".join(key.with_suffix(".pub").read_text().split()[:2])}
+        registry = self.root / "registry.json"
+        checkpoint_once(registry, {"scope": "lab", "signers": keys})
+        trust = load_trust(registry, sha256(registry.read_bytes()).hexdigest(), "lab")
+        file = self.root / "closeout.json"
+        checkpoint_once(file, receipt)
+        for role in ("producer", "reviewer"):
+            sign_receipt(receipt, file.read_bytes(), file, role, self.root / role, trust)
+        verify_receipt(receipt, file.read_bytes(), file, trust)
+        with self.assertRaisesRegex(ValueError, "invalid producer signature"):
+            verify_receipt(late, json.dumps(late).encode(), file, trust)
+        with self.assertRaisesRegex(ValueError, "archived artifact differs"):
+            verify_archive(archive, self.run, delivery | {"cost_sha256": {name: "a" * 64 for name in costs}})
 

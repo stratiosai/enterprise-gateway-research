@@ -49,7 +49,19 @@ python3 scripts/protected_export.py --run "$RUN" \
   --approval "$PRIVATE_RETENTION_BINDING" --approval-sha256 "$APPROVED_BINDING_SHA256"
 ```
 
-Save the JSON delivery receipt with the private run records. Source audit systems and enterprise tenant services belong to their separately managed environments.
+Save the JSON delivery receipt with the private run records. The archive contains the bound cost estimate and the verified $25 and $50 budget alert receipt. Source audit systems and enterprise tenant services belong to their separately managed environments.
+
+## Sign the delivery and teardown closeout
+
+From the approved reader environment, download the exact blob from the recorded account, container and blob name with Entra authentication and the receipt's ETag condition. Keep the downloaded archive private. Prepare the closeout after verified teardown. Supply `--delivery` only if delivery had to be retried separately and its receipt was saved elsewhere.
+
+```sh
+umask 077
+python3 scripts/protected_closeout.py prepare --run "$RUN" --archive "$PRIVATE_DOWNLOADED_ZIP" \
+  --receipt "$PRIVATE_CLOSEOUT" --producer "$PRODUCER_PRINCIPAL" --reviewer "$REVIEWER_PRINCIPAL"
+```
+
+The command checks the archive hash, the exact evidence index, each evidence and cost artifact, and the matching teardown attempt. It preserves whether verified delivery preceded cleanup. Use `sign` and then `verify` with the same run, archive and receipt, plus `--signer-registry "$APPROVED_SIGNER_REGISTRY" --signer-registry-sha256 "$APPROVED_REGISTRY_SHA"`. The producer and reviewer each use `sign` from their own environment with their own `--sign-role` and `--signing-key`. The reviewer checks the producer signature before countersigning. Use the separately reviewed closeout as evidence for the applicable decision receipts. [Acceptance review](../../../docs/acceptance-review.md)
 
 ### Inventory expired labs
 

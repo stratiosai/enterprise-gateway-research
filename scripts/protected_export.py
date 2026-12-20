@@ -9,6 +9,7 @@ import re
 from tempfile import TemporaryDirectory
 from zipfile import ZipFile, ZipInfo
 
+import lab_cost
 from protected_evidence import CASES
 from receipt_signatures import bounded_file, unique_json
 from retention_audit import STORAGE, inspect
@@ -17,6 +18,7 @@ from tenant_preflight import ReadFailure
 
 MAX_PACKET = 8 * 1024 * 1024
 STAMP = r"[0-9]{8}T[0-9]{12}Z"
+CONTROL_NAMES = ("cost-estimate.json", "cost-binding.json", "budget.json")
 
 
 def destination(binding, run, approval, *, readback=inspect):
@@ -38,7 +40,23 @@ def blob_account(account):
     return ("--account-name", name, "--blob-endpoint", f"https://{name}.blob.core.windows.net", "--auth-mode", "login")
 
 
-def packet(root, index_bytes, run, output):
+def read_cost_controls(directory, binding):
+    controls = {name: bounded_file(directory / name, 128_000, private=True) for name in CONTROL_NAMES}
+    estimate, reserved, budget = (unique_json(controls[name]) for name in CONTROL_NAMES)
+    profile = "apim-developer-mcp"
+    if (sha256(controls["cost-estimate.json"]).hexdigest() != reserved["estimate_sha256"]
+            or estimate["profile"] != profile or reserved["profile"] != profile
+            or estimate["currency"] != "USD" or estimate["region"] != binding["region"]
+            or budget["currency"] != "USD" or budget["budget_amount"] != 50
+            or budget["thresholds_percent"] != [50, 100] or budget["recipient_verified"] is not True):
+        raise ValueError("exported cost controls differ from the protected lab binding")
+    if not (lab_cost.number(estimate["estimate_usd"]) == lab_cost.number(reserved["reserved_usd"])
+            <= lab_cost.number(reserved["ceiling_usd"]) <= 50):
+        raise ValueError("exported cost estimate differs from the campaign reservation")
+    return controls
+
+
+def index_sources(index_bytes, run):
     index = unique_json(index_bytes)
     attempt, sources = index["attempt"], index["sha256"]
     if index["run"] != run or not re.fullmatch(r"[a-f0-9]{32}", attempt) or not isinstance(sources, dict):
@@ -53,9 +71,17 @@ def packet(root, index_bytes, run, output):
     collections = {name for name in sources if re.fullmatch(rf"{collection_prefix}collection-[1-8]\.json", name)}
     if not collections or set(sources) != required | records | set(linked) | collections:
         raise ValueError("evidence index contains an incomplete join or an unrecognized artifact")
-    total = len(index_bytes)
+    return attempt, sources
+
+
+def packet(root, index_bytes, run, output, *, controls=None):
+    attempt, sources = index_sources(index_bytes, run)
+    controls = controls or {}
+    total = len(index_bytes) + sum(map(len, controls.values()))
     with ZipFile(output, "x") as archive:
         archive.writestr(ZipInfo("evidence.json"), index_bytes)
+        for name, value in sorted(controls.items()):
+            archive.writestr(ZipInfo("cost/" + name), value)
         for name, expected in sorted(sources.items()):
             path = root / name
             if path.resolve() != path:
@@ -122,13 +148,15 @@ def main():
             return 0
         journal = directory / "protected-read"
         index = bounded_file(journal / "evidence.json", 64_000, private=True)
+        controls = read_cost_controls(directory, binding)
         with TemporaryDirectory() as temporary:
             archive = Path(temporary) / "export.zip"
-            attempt, count = packet(ROOT / "evidence" / args.run, index, args.run, archive)
+            attempt, count = packet(ROOT / "evidence" / args.run, index, args.run, archive, controls=controls)
             receipt = deliver(account, subscription, approved["evidence_storage"]["prefix"],
                               args.run, attempt, archive)
         print(json.dumps(receipt | {"run": args.run, "attempt": attempt, "source_count": count,
                                    "index_sha256": sha256(index).hexdigest(),
+                                   "cost_sha256": {name: sha256(value).hexdigest() for name, value in controls.items()},
                                    "approval_sha256": args.approval_sha256, "verified_utc": utc().isoformat()}))
         return 0
     except ReadFailure as error:
