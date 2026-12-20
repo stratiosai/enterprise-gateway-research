@@ -88,6 +88,22 @@ Agent 365 does not configure agent traffic to traverse a gateway. Microsoft's do
 
 Record the disposable v2 lab run, exact route and Agent 365 policy-operator app ID before the drill. Use an approved synthetic read tool and an unrelated control tool with the same test caller. Read the APIs through their reviewed paths. Have the authorized Agent 365 owner block and restore only the isolated test server. The verifier consumes recorded evidence and makes no requests or policy changes. [Agent 365 server denial response](https://learn.microsoft.com/en-us/azure/api-management/agent-365#block-or-unblock-an-mcp-server)
 
+### Capture the client and policy observations
+
+From the repo root with the service dependencies installed, run each phase separately. First capture the baseline. The authorized Agent 365 owner then blocks `catalog`, and the operator captures the affected route, unrelated route and direct-origin negative control. The owner restores `catalog` before the final capture. Verify the owner restored the route even if a capture fails.
+
+```sh
+python3 scripts/capture_agent365_block.py --run "$RUN" --phase baseline
+python3 scripts/capture_agent365_block.py --run "$RUN" --phase blocked
+python3 scripts/capture_agent365_block.py --run "$RUN" --phase restored
+```
+
+The capture reads the published route endpoints and the one-unit Basic v2 gateway back from the run. It prompts for the same approved Entra subject A in each phase and retains only projected response facts, request references and scoped policy snapshots under `evidence/<run>/agent365-block/`. Each phase records its start before invoking tools and refuses to resend a previously attempted phase. It checks that the API policy stayed the same throughout its capture. A blocked response can supply a native APIM request ID candidate and a separate Agent 365 error correlation. Confirm the native candidate against the exact API and request in GatewayLogs. When no native ID can be independently verified, keep the gateway evidence unresolved. [APIM gateway log reference](https://learn.microsoft.com/en-us/azure/api-management/gateway-log-schema-reference)
+
+### Reconcile the independent sources
+
+Use `capture-binding.json` as the starting binding. Add the reviewed operator app ID and drill window. Copy the phase snapshots and client projections into the verifier input. Obtain policy writes from Activity Log, gateway rows from APIM, and Catalog execution receipts using the [scoped attempt query](../queries/protected-read/agent365-catalog-attempts.kql). The client’s attempt ID is logged after tool authorization and joined to the gateway and backend decision IDs for successful calls. Independently establish ingestion completeness before recording zero executions. An empty log query alone leaves the negative case open.
+
 ```sh
 umask 077
 python3 scripts/verify_agent365_block.py --binding "$PRIVATE_DRILL_BINDING" \

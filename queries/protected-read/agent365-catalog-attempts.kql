@@ -1,0 +1,10 @@
+ContainerAppConsoleLogs_CL
+| where $window and ContainerAppName_s == '$name'
+| where _ResourceId in~ ('$catalog', '$environment')
+| extend evidence = parse_json(extract(@"(\{.*\})$$", 1, Log_s))
+| extend attempt_id = tolower(tostring(evidence.attempt_ref))
+| where attempt_id in (dynamic($attempts))
+| project attempt_id, gateway_request_id=tolower(tostring(evidence.gateway_request)),
+          catalog_call_id=tostring(evidence.catalog_call), outcome=tostring(evidence.outcome),
+          event_utc=TimeGenerated, ingestion_utc=ingestion_time()
+| take 65

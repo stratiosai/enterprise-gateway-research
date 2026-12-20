@@ -111,6 +111,10 @@ def create_app(verify, read_record, *, verify_gateway, allowed_origin=None, reso
             gateway_request = str(UUID(environ.get("HTTP_X_MCP_REQUEST_ID", "")))
         except ValueError:
             gateway_request = None
+        try:
+            attempt_ref = str(UUID(environ.get("HTTP_X_MCP_CASE_REF", "")))
+        except ValueError:
+            attempt_ref = None
         if suspended is not None:
             tool = TOOL["name"] if name == "tools/call" and isinstance(params, dict) and params.get("name") == TOOL["name"] else None
             try:
@@ -153,7 +157,7 @@ def create_app(verify, read_record, *, verify_gateway, allowed_origin=None, reso
                 result = {"isError": True, "content": [{"type": "text", "text": "Record service unavailable."}]}
             tool_span.set_attribute("decision.outcome", outcome)
         LOG.info(json.dumps({"gateway_request": gateway_request, "catalog_call": call_id,
-                             "record_request": backend_id, "outcome": outcome}))
+                             "record_request": backend_id, "outcome": outcome, "attempt_ref": attempt_ref}))
         result["_meta"] = {"labCallId": call_id}
         return rpc(start, request_id, result=result)
 

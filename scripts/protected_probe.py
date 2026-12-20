@@ -50,18 +50,19 @@ def identifier(value):
     return str(UUID(value)) if value else None
 
 
-def request(endpoint, token, method, params=None, *, notification=False):
+def request(endpoint, token, method, params=None, *, notification=False, attempt_id=None, captured_headers=None,
+            timeout=65):
     parts = urlsplit(endpoint)
     call = {"jsonrpc": "2.0", "method": method, "params": params or {}}
     rpc_id = None if notification else str(uuid4())
     if rpc_id is not None:
         call["id"] = rpc_id
     headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream",
-               "MCP-Protocol-Version": VERSION, "x-mcp-case-ref": str(uuid4())}
+               "MCP-Protocol-Version": VERSION, "x-mcp-case-ref": identifier(attempt_id) if attempt_id else str(uuid4())}
     if token:
         headers["Authorization"] = "Bearer " + token
     started = utc()
-    connection = http.client.HTTPSConnection(parts.hostname, timeout=65)
+    connection = http.client.HTTPSConnection(parts.hostname, timeout=timeout)
     try:
         connection.request("POST", parts.path, json.dumps(call), headers=headers)
         response = connection.getresponse()
@@ -76,21 +77,29 @@ def request(endpoint, token, method, params=None, *, notification=False):
             raise ValueError("unexpected JSON response shape")
         if response.status == 200 and (document.get("id") != rpc_id or document.get("jsonrpc") != "2.0"):
             raise ValueError("JSON-RPC response is not correlated to the request")
+        if captured_headers is not None:
+            captured_headers["empty_body"] = not body
+            for name in ("apim-request-id", "x-correlation-id"):
+                try:
+                    captured_headers[name] = identifier(response.getheader(name))
+                except ValueError:
+                    captured_headers[name] = None
         return (response.status, identifier(response.getheader("x-mcp-request-id")),
                 document, b"synthetic restricted record" in body, started, utc())
     finally:
         connection.close()
 
 
-def initialize(endpoint, token):
-    status, _, doc, _, _, _ = request(endpoint, token, "initialize", {
+def initialize(endpoint, token, *, send=None):
+    send = send or request
+    status, _, doc, _, _, _ = send(endpoint, token, "initialize", {
         "protocolVersion": VERSION, "capabilities": {}, "clientInfo": {"name": "protected-read-lab", "version": "1"},
     })
     if status != 200 or doc.get("result", {}).get("protocolVersion") != VERSION:
         raise ValueError("Catalog protocol negotiation failed")
-    if request(endpoint, token, "notifications/initialized", notification=True)[0] != 202:
+    if send(endpoint, token, "notifications/initialized", notification=True)[0] != 202:
         raise ValueError("Catalog did not acknowledge initialization")
-    status, _, doc, _, _, _ = request(endpoint, token, "tools/list")
+    status, _, doc, _, _, _ = send(endpoint, token, "tools/list")
     if status != 200:
         raise ValueError("Catalog returned an unexpected tool inventory")
     approved = [{"name": TOOL["name"], "schema_sha256": schema_digest(TOOL["inputSchema"])}]
