@@ -16,6 +16,7 @@ For a corporate run, bind the approved Stryker tenant and subscriptions with `--
 | Directory | With directory reads requested, report subscribed SKUs and successfully provisioned plans. Confirm assignment to the nominated user separately. The optional directory role inventory is filtered to the specified principal and covers returned active schedules. Graph client permissions and delegated roles both apply. [Microsoft Graph licensing](https://learn.microsoft.com/en-us/graph/api/subscribedsku-list?view=graph-rest-1.0) · [Microsoft Graph directory role schedules](https://learn.microsoft.com/en-us/graph/api/rbacapplication-list-roleassignmentscheduleinstances) |
 | Defender for Cloud | Read each approved subscription’s existing Defender plan tiers and coverage fields. Cross-check workload eligibility and billing before enabling anything. Defender for Endpoint and Defender XDR require separate tenant evidence. [Defender for Cloud pricing configuration](https://learn.microsoft.com/en-us/rest/api/defenderforcloud/pricings/list?view=rest-defenderforcloud-2024-01-01) |
 | Sentinel | For explicit workspaces, record location, default retention, and configured connector kinds. Check recent ingestion and incident routing separately. [Log Analytics workspace readback](https://learn.microsoft.com/en-us/rest/api/loganalytics/workspaces/get?view=rest-loganalytics-2023-09-01) · [Sentinel connector inventory](https://learn.microsoft.com/en-us/rest/api/securityinsights/data-connectors/list?view=rest-securityinsights-2025-09-01) |
+| Edge and DNS | Add `--edge-inventory` to list visible Azure resource IDs, types and regions. The private receipt resolves which subscriptions have candidate resources for the owner walk-through below. [Azure CLI resource inventory](https://learn.microsoft.com/en-us/cli/azure/resource#az-resource-list) |
 
 An inventory read establishes visibility of the returned configuration. A successful empty list, explicit licensing failure, permission denial, unsupported request, and provider registration failure have different receipt states. Verify telemetry health with attributable fresh test events and a bounded evidence collection window.
 
@@ -28,6 +29,23 @@ An inventory read establishes visibility of the returned configuration. A succes
 
 Keep any unresolved owner check open. Attach the scoped owner readback or approved redacted export alongside the private receipt. Record its timestamp and approved evidence location.
 
+## Edge and DNS owner walk-through
+
+Run the edge inventory in the corporate lane only for explicitly approved subscriptions. Start with the platform and one participating team subscription. Add a separately approved connectivity subscription if central network resources live there. The subscription inventory reports Azure resources visible to the current reader. Shared ingress appliances, DNS outside Azure, child records, effective rules, subscriptions outside the input and permission-hidden resources need separate readback.
+
+The reviewed Terraform already defines VNets, NSGs, an Azure Firewall with DNS proxy, subnet routing, service private DNS zones and APIM resources. The effects of these settings depend on the deployed route and policy. Reconcile the following items against read-only ARM results and the owner's records before deciding whether to reuse an edge or budget a disposable WAF. [Terraform baseline](baseline.md)
+
+| Owner | Record |
+|---|---|
+| Enterprise DNS and network | Zone and forwarding owner, record name and target, private DNS link and resolver path, subnet and route ownership, firewall or NSG rule dependencies, allowed source and destination IPs, and the team responsible for changes and rollback. |
+| Edge and certificate operations | Listener audience, SNI and origin host, WAF association and mode, health probes, certificate source and expiry, renewal owner and authority, and escalation for failover or certificate rotation. Export certificate metadata only. |
+| API platform and product teams | Map each approved gateway hostname and route to a team, backend, environment, audience, policy owner and support contact. Reconcile registered or observed consumers with their actual network path and streaming protocol. |
+| Security and change management | Record the approved resource and operation, effective change role or owner workflow, and evidence of delegated policy for each object. Inventory visibility alone leaves change authority open. |
+
+For each approved client path, collect a fresh read-only request from that runtime. Record runtime, environment, timestamp, expected hostname and listener, TLS outcome, gateway or native request ID, expected result and observed result. Include an approved outside negative control when testing private access. Record the resolver result and SNI certificate on managed clients where the runtime exposes them. For Microsoft-hosted Copilot Studio and Foundry, run from the connector or agent itself and join its request to the gateway; report resolver details as unavailable when the hosted runtime does not expose them. Record blocked paths with their specific cause and owner. Keep names, routing values and request evidence in the approved private storage.
+
 ## Lab readback
+
+The December 20 edge inventory completed in both approved lab subscriptions. Neither returned a visible resource of the inventoried edge, gateway, DNS or network types. Use this result to rule out lab edge reuse through the current account. The Stryker connectivity scope still needs its own inventory.
 
 Run `labs-eus-inventory-03` confirmed Post Proof Development and Local Missions Development are two distinct enabled subscriptions in one Entra tenant. Both returned Azure role schedules for the signed-in test operator. Microsoft Graph returned tenant license plans and denied the active directory role schedule read. Post Proof Development returned Defender for Cloud configurations. Local Missions Development reported its Microsoft.Security subscription registration was missing. The run made no subscription or tenant changes. Sentinel, Agent 365, Purview, and Defender tenant or device coverage still require their respective evidence. This receipt supports subscription selection for M08.01. Separate release identities and investigation controls remain open.

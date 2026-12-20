@@ -26,6 +26,17 @@ OWNER_CHECKS = {
     "test_user_eligibility": "Identity owner confirms the two test principals and their required licenses",
     "billing": "Subscription and tenant billing owners confirm effective offers, estimates and retention",
 }
+EDGE_RESOURCE_TYPES = frozenset({
+    "microsoft.apimanagement/service", "microsoft.cdn/profiles", "microsoft.keyvault/vaults",
+    "microsoft.network/applicationgateways", "microsoft.network/applicationgatewaywebapplicationfirewallpolicies",
+    "microsoft.network/azurefirewalls", "microsoft.network/dnsforwardingrulesets",
+    "microsoft.network/dnsresolvers", "microsoft.network/dnszones", "microsoft.network/firewallpolicies",
+    "microsoft.network/frontdoors", "microsoft.network/frontdoorwebapplicationfirewallpolicies",
+    "microsoft.network/networksecuritygroups", "microsoft.network/privatednszones",
+    "microsoft.network/privateendpoints", "microsoft.network/publicipaddresses",
+    "microsoft.network/routetables", "microsoft.network/trafficmanagerprofiles", "microsoft.network/virtualnetworks",
+    "microsoft.web/certificates",
+})
 
 
 class ReadFailure(Exception):
@@ -157,7 +168,34 @@ def validate_targets(tenant, subscriptions, workspaces):
     return guid(tenant), bound
 
 
-def inventory(tenant, subscriptions, workspaces, applications, query, directory, principal=None):
+def edge_inventory(query, subscription):
+    try:
+        rows = query("resource", "list", "--subscription", subscription,
+                     "--query", "[].{id:id, type:type, region:location}")
+    except ReadFailure as error:
+        return {"state": error.state}
+    if not isinstance(rows, list):
+        raise ValueError("unexpected resource inventory response")
+    resources = {}
+    for row in rows:
+        kind = row["type"].lower()
+        if kind not in EDGE_RESOURCE_TYPES:
+            continue
+        resource_id = row["id"]
+        normalized = resource_id.lower()
+        if not re.fullmatch(rf"/subscriptions/{subscription}/resourcegroups/[^/]+/providers/"
+                            rf"{re.escape(kind)}/[^/]+", normalized) or normalized in resources:
+            raise ValueError("edge resource differs from the approved scope or is duplicated")
+        resources[normalized] = {"id": resource_id, "type": kind, "region": row["region"]}
+    visible_types = {row["type"] for row in resources.values()}
+    return {
+        "state": "inventory_read" if resources else "no_visible_edge_resources",
+        "resources": [resources[key] for key in sorted(resources)],
+        "types_without_visible_resources": sorted(EDGE_RESOURCE_TYPES - visible_types),
+    }
+
+
+def inventory(tenant, subscriptions, workspaces, applications, query, directory, principal=None, *, edge=False):
     accounts = [query("account", "show", "--subscription", subscription) for subscription in subscriptions]
     for subscription, account in zip(subscriptions, accounts, strict=True):
         verify_account({"subscription_id": subscription, "tenant_id": tenant}, account)
@@ -172,6 +210,8 @@ def inventory(tenant, subscriptions, workspaces, applications, query, directory,
         row = {"alias": f"subscription-{index}", "state": "verified"}
         pricing = f"{ARM}/subscriptions/{subscription}/providers/Microsoft.Security/pricings?api-version=2024-01-01"
         row["defender_cloud_pricing"] = collection(reader, pricing, defender_plans)
+        if edge:
+            row["edge_inventory"] = edge_inventory(query, subscription)
         if principal:
             parameters = urlencode({"api-version": "2020-10-01", "$filter": f"assignedTo('{principal}')"})
             url = f"{ARM}/subscriptions/{subscription}/providers/Microsoft.Authorization/roleAssignmentScheduleInstances?{parameters}"
@@ -219,6 +259,7 @@ def main():
     parser.add_argument("--subscription", action="append", required=True)
     parser.add_argument("--workspace", action="append", default=[])
     parser.add_argument("--directory", action="store_true")
+    parser.add_argument("--edge-inventory", action="store_true", help="Inventory visible Azure edge resource metadata")
     parser.add_argument("--application", action="append", default=[], help="Approved application object ID")
     parser.add_argument("--principal", help="Approved principal object ID for role schedule checks")
     args = parser.parse_args()
@@ -232,7 +273,8 @@ def main():
         applications = [guid(app) for app in args.application]
         directory = ROOT / ".local" / "tenant-preflight" / args.run
         with run_lock(directory):
-            reports = inventory(tenant, subscriptions, args.workspace, applications, call, args.directory, principal)
+            reports = inventory(tenant, subscriptions, args.workspace, applications, call, args.directory, principal,
+                                edge=args.edge_inventory)
             receipt = {"lane": args.lane, "utc": utc().isoformat(),
                        "azure_cli": call("version")["azure-cli"],
                        "targets": {"tenant": tenant, "subscriptions": subscriptions,

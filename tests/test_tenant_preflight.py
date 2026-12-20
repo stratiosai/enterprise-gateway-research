@@ -19,6 +19,26 @@ class TenantPreflightTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "within a bound subscription"):
             preflight.validate_targets(self.tenant, [self.other], [self.workspace])
 
+    def test_edge_inventory_projects_only_scoped_metadata(self):
+        kind = "Microsoft.Network/applicationGateways"
+        resource = f"/subscriptions/{self.sub}/resourceGroups/lab/providers/{kind}/approved"
+        query = Mock(return_value=[
+            {"id": resource, "type": kind, "region": "eastus", "properties": {"private": "omit"}},
+            {"id": self.workspace, "type": "Microsoft.OperationalInsights/workspaces", "region": "eastus"},
+        ])
+        result = preflight.edge_inventory(query, self.sub)
+        self.assertEqual(result["resources"], [{"id": resource, "type": kind.lower(), "region": "eastus"}])
+        self.assertNotIn(kind.lower(), result["types_without_visible_resources"])
+        self.assertIn("microsoft.network/privatednszones", result["types_without_visible_resources"])
+        query.assert_called_once_with("resource", "list", "--subscription", self.sub,
+                                      "--query", "[].{id:id, type:type, region:location}")
+        with self.assertRaisesRegex(ValueError, "approved scope"):
+            preflight.edge_inventory(query, self.other)
+        query.return_value = []
+        self.assertEqual(preflight.edge_inventory(query, self.sub)["state"], "no_visible_edge_resources")
+        query.side_effect = preflight.ReadFailure("permission_denied")
+        self.assertEqual(preflight.edge_inventory(query, self.sub), {"state": "permission_denied"})
+
     def test_wrong_tenant_does_not_issue_inventory_requests(self):
         query = Mock(return_value={"id": self.sub, "tenantId": self.other, "state": "Enabled",
                                    "environmentName": "AzureCloud"})
