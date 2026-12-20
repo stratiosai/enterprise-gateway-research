@@ -10,7 +10,9 @@ import subprocess
 import sys
 
 from protected_run import child, evidence_file, execute, interrupt, lease_limit, review_digest
-from protected_stage import NETWORK_PROFILE, NETWORK_STAGES, cost_check, federation_boundary, outputs
+from protected_stage import (
+    NETWORK_PROFILE, NETWORK_STAGES, cost_check, federation_boundary, outputs, verify_network_client_image,
+)
 from scenario import ROOT, RUNS, digest, read, run_lock, write_once
 
 
@@ -84,9 +86,12 @@ def main(argv):
                                          "catalog-free", "sentinel-fixture"))):
                 raise ValueError("use an isolated network run with no prior apply attempts")
             cost_check(directory, binding, NETWORK_PROFILE)
-            result = execute(binding, journal, replay=replay,
-                             provision=lambda: deploy(binding, journal,
-                                                      args.foundation_inputs, args.client_inputs))
+
+            def provision():
+                verify_network_client_image(binding, read(args.client_inputs))
+                deploy(binding, journal, args.foundation_inputs, args.client_inputs)
+
+            result = execute(binding, journal, provision=provision, replay=replay)
         print(json.dumps(result))
         return 0
     except KeyboardInterrupt:

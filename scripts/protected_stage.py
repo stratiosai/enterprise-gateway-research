@@ -472,6 +472,20 @@ def stage_inputs(directory, manifest, stage, supplied):
     }}
 
 
+def verify_network_client_image(manifest, runner):
+    version = runner["image_version"]
+    if not isinstance(version, str) or not re.fullmatch(r"24\.04\.[0-9]+", version):
+        raise ValueError("provide an exact Ubuntu 24.04 Marketplace image version")
+    verify_account(manifest, az(manifest, "account", "show"))
+    try:
+        image = az(manifest, "vm", "image", "show", "--location", manifest["region"],
+                   "--urn", f"Canonical:ubuntu-24_04-lts:server:{version}")
+    except ValueError as error:
+        raise ValueError(f"Azure could not read Ubuntu image {version} in the bound region and subscription") from error
+    if image.get("name") != version or image.get("architecture") != "x64" or image.get("hyperVGeneration") != "V2":
+        raise ValueError("Azure did not confirm the exact x64 Gen2 Ubuntu image")
+
+
 def plan_stage(directory, manifest, stage, supplied):
     scoped_federation_stage(directory, manifest, stage)
     previous = CLOUD_PREREQUISITE[stage]
@@ -487,6 +501,8 @@ def plan_stage(directory, manifest, stage, supplied):
         ))
     params_file = directory / f"{stage}.inputs.json"
     params = stage_inputs(directory, manifest, stage, supplied)
+    if stage == "network-client":
+        verify_network_client_image(manifest, params["runner"])
     if params_file.exists():
         if read(params_file) != params:
             raise ValueError("stage inputs changed; retain the original reviewed binding")
@@ -511,6 +527,8 @@ def apply_stage(directory, manifest, stage, reviewed_digest):
     if digest(saved) != reviewed_digest:
         raise ValueError("plan digest differs from the reviewed digest")
     addresses = review(terraform_json(work, "show", "-json", saved.name), stage, manifest, params)
+    if stage == "network-client":
+        verify_network_client_image(manifest, params["runner"])
     now = utc()
     lease = lab_cost.timestamp(manifest["expires_at"]) - now
     if lease < timedelta(minutes=5):

@@ -14,7 +14,7 @@ guest = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(guest)
 
 from network_run import deploy
-from protected_stage import NETWORK_STAGES
+from protected_stage import NETWORK_STAGES, verify_network_client_image
 from verify_network_lab import binding, private, public, reconcile, serial_receipt
 
 RUN = "eg-123456789abc"
@@ -121,6 +121,22 @@ class NetworkLabTest(TestCase):
                    invoke=invoke, approve=lambda *_: "a" * 64)
             self.assertEqual(issued, [(action, stage) for stage in NETWORK_STAGES for action in ("plan", "apply")])
             self.assertEqual(len(list(journal.glob("*.json"))), 8)
+
+    def test_client_image_preflight_requires_exact_regional_x64_gen2_image(self):
+        version = "24.04.202612110"
+        manifest = self.manifest | {"region": "eastus", "tenant_id": "lab-tenant"}
+        account = {"id": SUB, "tenantId": "lab-tenant", "state": "Enabled", "environmentName": "AzureCloud"}
+        image = {"name": version, "architecture": "x64", "hyperVGeneration": "V2"}
+        with patch("protected_stage.az", side_effect=[account, image]) as azure:
+            verify_network_client_image(manifest, {"image_version": version})
+            azure.assert_called_with(manifest, "vm", "image", "show", "--location", "eastus",
+                                     "--urn", f"Canonical:ubuntu-24_04-lts:server:{version}")
+        with patch("protected_stage.az", side_effect=[account, ValueError("VMImage not found")]):
+            with self.assertRaisesRegex(ValueError, "Azure could not read Ubuntu image"):
+                verify_network_client_image(manifest, {"image_version": version})
+        with patch("protected_stage.az", side_effect=[account, image | {"architecture": "Arm64"}]):
+            with self.assertRaisesRegex(ValueError, "x64 Gen2 Ubuntu image"):
+                verify_network_client_image(manifest, {"image_version": version})
 
     def test_declined_network_plan_is_never_applied(self):
         stage = "network-foundation"

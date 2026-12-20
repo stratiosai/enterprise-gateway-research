@@ -26,7 +26,15 @@ Run `python3 scripts/protected_stage.py plan --run "$RUN" --stage "$STAGE"` for 
 
 Use the approved existing private host when available. This disposable runner uses one `Standard_B2ats_v2` VM with a managed Standard HDD OS disk, one private NIC, password login and extensions disabled, no managed identity and no public IP. Its NIC security rules deny inbound traffic and allow outbound HTTPS only to the run's private gateway. Azure-provided DNS remains available through the platform's default DNS handling. Azure does not accept an Allow rule on `AzurePlatformDNS`. [Azure platform DNS behavior](https://learn.microsoft.com/en-us/azure/virtual-network/what-is-ip-address-168-63-129-16) The guest needs no package installation. It emits an expiry-bound, nonce-tagged result to managed Boot Diagnostics. The collector verifies the VM, NIC and security rules before reading that result. [Azure managed Boot Diagnostics](https://learn.microsoft.com/azure/virtual-machines/boot-diagnostics)
 
-The Post Proof Development SKU readback listed `Standard_B2ats_v2` without restrictions in East US and marked B1s restricted. The December 19, 2026 East US Linux retail compute quote for B2ats v2 was $0.0094/hour before disk. [Azure Retail Prices API](https://learn.microsoft.com/en-us/rest/api/cost-management/retail-prices/azure-retail-prices) Recheck the SKU and exact Ubuntu 24.04 x64 image version in the approved subscription and region. Include compute for the full lease and the managed disk in the `runner` cost component. The stage refuses a $0 runner reservation. [Azure CLI image discovery](https://learn.microsoft.com/azure/virtual-machines/linux/cli-ps-findimage)
+The Post Proof Development SKU readback listed `Standard_B2ats_v2` without restrictions in East US and marked B1s restricted. The December 19, 2026 East US Linux retail compute quote for B2ats v2 was $0.0094/hour before disk. Include compute for the full lease and the managed disk in the `runner` cost component. The stage requires a nonzero runner reservation. [Azure Retail Prices API](https://learn.microsoft.com/en-us/rest/api/cost-management/retail-prices/azure-retail-prices)
+
+Before buying gateway time, use the approved subscription and region to resolve the exact x64 Gen2 `server` SKU. A Marketplace search can also return `server-gen1` versions. Pin the returned version in the input JSON. The combined runner checks the pinned image before the gateway plan, and the staged runner repeats the check at client plan and apply. [Azure CLI image discovery](https://learn.microsoft.com/azure/virtual-machines/linux/cli-ps-findimage)
+
+```sh
+az vm image show --subscription "$LAB_PLATFORM_SUBSCRIPTION" --location "$REGION" \
+  --urn Canonical:ubuntu-24_04-lts:server:latest \
+  --query '{version:name, architecture:architecture, generation:hyperVGeneration}'
+```
 
 After the `network-publish-probe` stage, provide a protected input JSON file with `nonce` (32 random lowercase hexadecimal characters), `image_version` (an exact Marketplace version) and `ssh_public_key` (an RSA public key without its comment). The VM API requires a public key. For a throwaway runner, use a fresh key and discard the private half. Plan and apply the reviewed `network-client` stage like the other roots, supplying `--inputs` on plan. The runner is read-only and performs only the fixed synthetic probe.
 
