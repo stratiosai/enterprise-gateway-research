@@ -506,6 +506,14 @@ def review_employee_edge(kind, attrs, parameters, run):
         settings, = attrs["policy_settings"]
         if not settings["enabled"] or settings["mode"] != "Prevention" or not settings["request_body_check"]:
             raise ValueError("the edge policy must enforce request inspection")
+        rule, = attrs["custom_rules"]
+        condition, = rule["match_conditions"]
+        match, = condition["match_variables"]
+        if (rule["name"] != "DenySyntheticEdgeProbe" or rule["rule_type"] != "MatchRule"
+                or rule["action"] != "Block" or not rule["enabled"] or condition["operator"] != "Equal"
+                or condition["negation_condition"] or condition["match_values"] != ["deny-synthetic"]
+                or match["variable_name"] != "RequestHeaders" or match["selector"] != "x-enterprise-edge-proof"):
+            raise ValueError("the lab WAF policy must contain the exact synthetic block control")
     elif kind == "azurerm_monitor_diagnostic_setting":
         if (attrs["log_analytics_workspace_id"] != approved["workspace_id"]
                 or {log["category"] for log in attrs["enabled_log"]} != {

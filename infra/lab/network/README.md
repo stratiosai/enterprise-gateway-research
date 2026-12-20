@@ -110,23 +110,35 @@ python3 scripts/verify_edge_lab.py inside --run "$RUN" --outputs "$EDGE_OUTPUTS"
 python3 scripts/verify_edge_lab.py outside --run "$RUN" --outputs "$EDGE_OUTPUTS" --out "$RECEIPTS/outside.json"
 ```
 
-The inside test uses an exact private DNS match for the listener and APIM. It requires a direct TCP timeout and a successful TLS-verified WAF call that returns the expected empty-container response with an APIM request ID. The outside test requires the specific APIM public-network-disabled rejection. Query the approved workspace for the unique `observed.marker` from the inside receipt. Use a window spanning the inside call. Keep duplicate records so the verifier can detect ambiguous results.
+The inside test uses an exact private DNS match for the listener and APIM. It requires a direct TCP timeout and a successful TLS-verified WAF call that returns the expected empty-container response with an APIM request ID. It repeats the same read-only operation with the harmless header value that matches the disposable WAF rule. The second request must return 403 with no APIM proof header. The outside test requires the specific APIM public-network-disabled rejection. Query the approved workspace with `observed.marker` and `observed.block_marker` from the inside receipt. Use a window spanning both calls. Keep duplicate records so the verifier can detect ambiguous results.
 
 ```kusto
 AGWAccessLogs
 | where TimeGenerated between (datetime(<start>) .. datetime(<end>))
 | where _ResourceId =~ "<application-gateway-arm-id>"
-| where OriginalRequestUriWithArgs == "/network-proof/probe?edge_proof=<marker>"
+| where OriginalRequestUriWithArgs in ("/network-proof/probe?edge_proof=<marker>",
+                                        "/network-proof/probe?edge_proof=<block-marker>")
 | project resource_id=_ResourceId, listener=ListenerName, host=OriginalHost,
           uri=OriginalRequestUriWithArgs, status=HttpStatus, origin_status=ServerStatus,
-          method=HttpMethod, tls=SslProtocol, utc=TimeGenerated, transaction_id=TransactionId
+          origin_routed=ServerRouted, method=HttpMethod, tls=SslProtocol,
+          utc=TimeGenerated, transaction_id=TransactionId
 ```
 
-Save the projected rows as a private JSON array. The snapshot and marker link the WAF transaction to the observed APIM response. Review the original workspace export before crediting the result. [Application Gateway access-log schema](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/agwaccesslogs)
+Save the access rows as a private JSON array. Use the denied access row's `transaction_id` to query the same gateway's terminal firewall event. The verifier requires evidence that the denied request had no backend destination or response, and checks the exact rule and policy. Review both original exports before crediting the result. [Application Gateway access-log schema](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/agwaccesslogs) · [Application Gateway firewall-log schema](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/agwfirewalllogs)
+
+```kusto
+AGWFirewallLogs
+| where TimeGenerated between (datetime(<start>) .. datetime(<end>))
+| where _ResourceId =~ "<application-gateway-arm-id>"
+| where TransactionId == "<blocked-access-transaction-id>" and Action == "Blocked"
+| project resource_id=_ResourceId, policy_id=PolicyId, rule_id=RuleId, action=Action,
+          utc=TimeGenerated, transaction_id=TransactionId
+```
 
 ```sh
 python3 scripts/verify_edge_lab.py verify --run "$RUN" --outputs "$EDGE_OUTPUTS" \
-  --receipts "$RECEIPTS" --access-log "$EDGE_ACCESS_PROJECTION" --out "$RECEIPTS/verified.json"
+  --receipts "$RECEIPTS" --access-log "$EDGE_ACCESS_PROJECTION" \
+  --firewall-log "$EDGE_FIREWALL_PROJECTION" --out "$RECEIPTS/verified.json"
 ```
 
-Collect evidence and run scoped `cleanup` even if an intermediate stage failed. The standalone runner for the direct Standard v2 proof does its own teardown and remains a separate command. The employee edge still needs a live run and separate WAF-block, certificate renewal and streaming evidence.
+Collect evidence and run scoped `cleanup` even if an intermediate stage failed. The standalone runner for the direct Standard v2 proof does its own teardown and remains a separate command. The employee edge still needs live receipts for this probe and separate certificate renewal and streaming evidence.

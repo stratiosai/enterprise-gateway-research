@@ -37,7 +37,8 @@ run "private_frontend_with_inspected_requests_and_streaming_responses" {
       one(azurerm_application_gateway.employee.global).request_buffering_enabled &&
       !one(azurerm_application_gateway.employee.global).response_buffering_enabled &&
       azurerm_web_application_firewall_policy.employee.policy_settings[0].mode == "Prevention" &&
-      azurerm_web_application_firewall_policy.employee.policy_settings[0].request_body_check
+      azurerm_web_application_firewall_policy.employee.policy_settings[0].request_body_check &&
+      length(azurerm_web_application_firewall_policy.employee.custom_rules) == 0
     )
     error_message = "Streaming must preserve request inspection and disable response buffering."
   }
@@ -51,6 +52,24 @@ run "private_frontend_with_inspected_requests_and_streaming_responses" {
       one(azurerm_application_gateway.employee.probe).host == var.apim.hostname
     )
     error_message = "The route and probe must use the exact APIM hostname with origin certificate validation enabled."
+  }
+}
+
+run "lab_explicitly_enables_benign_request_block" {
+  command = plan
+
+  variables {
+    synthetic_block = true
+  }
+
+  assert {
+    condition = (
+      one(azurerm_web_application_firewall_policy.employee.custom_rules).action == "Block" &&
+      one(one(azurerm_web_application_firewall_policy.employee.custom_rules).match_conditions).operator == "Equal" &&
+      toset(one(one(azurerm_web_application_firewall_policy.employee.custom_rules).match_conditions).match_values) ==
+      toset(["deny-synthetic"])
+    )
+    error_message = "The lab-only control must be one exact-value header block."
   }
 }
 

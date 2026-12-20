@@ -87,11 +87,13 @@ def resolve(host):
     return {entry[4][0] for entry in socket.getaddrinfo(host, 443, socket.AF_INET, socket.SOCK_STREAM)}
 
 
-def request(host, path, address=None):
+def request(host, path, address=None, *, headers=()):
     connect = ["--resolve", f"{host}:443:{address}"] if address is not None else []
+    header_arguments = [argument for name, value in headers for argument in ("--header", f"{name}: {value}")]
     process = subprocess.run(
         ["curl", "--silent", "--show-error", "--proto", "=https", "--noproxy", "*", "--http1.1",
-         "--max-time", "20", "--max-filesize", "16384", "--include", *connect, f"https://{host}{path}"],
+         "--max-time", "20", "--max-filesize", "16384", "--include", *connect, *header_arguments,
+         f"https://{host}{path}"],
         check=True, capture_output=True, timeout=25,
     )
     head, separator, body = process.stdout.partition(b"\r\n\r\n")

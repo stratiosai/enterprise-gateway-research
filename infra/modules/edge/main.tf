@@ -55,6 +55,12 @@ variable "apim" {
   }
 }
 
+variable "synthetic_block" {
+  description = "Enable the harmless block control only on a disposable lab listener."
+  type        = bool
+  default     = false
+}
+
 resource "azurerm_web_application_firewall_policy" "employee" {
   name                = var.deployment.name
   resource_group_name = var.deployment.resource_group_name
@@ -68,6 +74,26 @@ resource "azurerm_web_application_firewall_policy" "employee" {
     request_body_enforcement         = true
     max_request_body_size_in_kb      = 128
     request_body_inspect_limit_in_kb = 128
+  }
+
+  dynamic "custom_rules" {
+    for_each = var.synthetic_block ? [true] : []
+    content {
+      name      = "DenySyntheticEdgeProbe"
+      priority  = 10
+      rule_type = "MatchRule"
+      action    = "Block"
+      enabled   = true
+
+      match_conditions {
+        match_variables {
+          variable_name = "RequestHeaders"
+          selector      = "x-enterprise-edge-proof"
+        }
+        operator     = "Equal"
+        match_values = ["deny-synthetic"]
+      }
+    }
   }
 
   managed_rules {

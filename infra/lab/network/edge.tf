@@ -94,7 +94,8 @@ module "employee_edge" {
     certificate_secret_id = var.employee_edge.certificate_secret_id
   }
 
-  apim = { hostname = local.gateway_host }
+  apim            = { hostname = local.gateway_host }
+  synthetic_block = true
 
   depends_on = [
     azurerm_subnet_network_security_group_association.edge_endpoints,

@@ -22,6 +22,9 @@ from verify_network_lab import (
 
 LISTENER = "employee-private"
 PLANES = ("control", "inside", "outside")
+PROBE_RULE = "DenySyntheticEdgeProbe"
+PROBE_HEADER = "x-enterprise-edge-proof"
+PROBE_VALUE = "deny-synthetic"
 
 
 def edge_binding(manifest, outputs):
@@ -70,15 +73,24 @@ def control(manifest, target):
             and pool["properties"]["backendAddresses"] == [{"fqdn": target["gateway_host"]}]
             and buffers["enableRequestBuffering"] is True and buffers["enableResponseBuffering"] is False,
             "Azure has not verified the approved private WAF listener and origin")
-    policy = arm_resource(manifest, target["waf_id"], "2024-05-01")["properties"]["policySettings"]
+    firewall = arm_resource(manifest, target["waf_id"], "2024-05-01")["properties"]
+    policy = firewall["policySettings"]
     require(policy["state"] == "Enabled" and policy["mode"] == "Prevention" and policy["requestBodyCheck"] is True,
             "Azure has not verified active prevention and request inspection")
+    rule, = firewall["customRules"]
+    condition, = rule["matchConditions"]
+    match, = condition["matchVariables"]
+    require(rule["name"] == PROBE_RULE and rule["action"] == "Block" and rule["ruleType"] == "MatchRule"
+            and rule.get("state", "Enabled") == "Enabled" and condition["operator"] == "Equal"
+            and not condition.get("negationConditon") and condition["matchValues"] == [PROBE_VALUE]
+            and match["variableName"] == "RequestHeaders" and match["selector"].lower() == PROBE_HEADER,
+            "Azure has not verified the isolated synthetic block rule")
     endpoint_subnet = target["client_subnet_id"].rsplit("/", 1)[0] + "/private-endpoints"
     subnet = arm_resource(manifest, endpoint_subnet, "2024-05-01")["properties"]
     expected_nsg = rg_scope(manifest).lower() + f"/providers/microsoft.network/networksecuritygroups/{manifest['run']}-edge-endpoints"
     require(subnet["privateEndpointNetworkPolicies"] == "NetworkSecurityGroupEnabled"
             and subnet["networkSecurityGroup"]["id"].lower() == expected_nsg, "endpoint subnet lacks its edge NSG")
-    return network | {"private_waf": True, "prevention": True, "response_buffering": False,
+    return network | {"private_waf": True, "prevention": True, "response_buffering": False, "synthetic_rule": True,
                       "endpoint_nsg_enforced": True}
 
 
@@ -99,10 +111,30 @@ def inside(target):
     marker = uuid4().hex
     route = target["probe_path"] + "?edge_proof=" + marker
     result = synthetic_response(*request(target["listener_host"], route, target["listener_ip"]))
-    return result | {"marker": marker, "listener_dns": target["listener_ip"], "direct_apim_timeout": True}
+    block_marker = uuid4().hex
+    block_route = target["probe_path"] + "?edge_proof=" + block_marker
+    status, headers, _ = request(target["listener_host"], block_route, target["listener_ip"],
+                                 headers=((PROBE_HEADER, PROBE_VALUE),))
+    require(status == 403 and "x-network-proof-request" not in headers,
+            "the synthetic control did not return a 403 before the APIM response")
+    return result | {"marker": marker, "block_marker": block_marker, "block_status": status,
+                     "listener_dns": target["listener_ip"], "direct_apim_timeout": True}
 
 
-def reconcile(manifest, digest, target, receipts, access):
+def access_event(target, access, marker, observed, status):
+    uri = target["probe_path"] + "?edge_proof=" + marker
+    events = [row for row in access if row["uri"] == uri]
+    require(len(events) == 1, "one scoped WAF access record is required per request")
+    event, = events
+    require(event["resource_id"].lower() == target["edge_id"] and event["listener"] == LISTENER
+            and event["host"] == target["listener_host"] and event["method"] == "GET"
+            and event["status"] == status and event["tls"] in {"TLSv1.2", "TLSv1.3"}
+            and abs(timestamp(event["utc"]) - observed) <= timedelta(seconds=60),
+            "access record differs from the exact HTTPS probe")
+    return event
+
+
+def reconcile(manifest, digest, target, receipts, access, firewall):
     expires = timestamp(manifest["expires_at"])
     for plane in PLANES:
         row = receipts[plane]
@@ -110,26 +142,35 @@ def reconcile(manifest, digest, target, receipts, access):
                 and timestamp(row["utc"]) <= expires, "receipt differs from the approved run or scope")
     demonstrated = receipts["control"]["observed"]
     require(all(demonstrated[key] is True for key in (
-        "private_waf", "prevention", "endpoint_nsg_enforced", "private_gateway", "private_backend",
+        "private_waf", "prevention", "synthetic_rule", "endpoint_nsg_enforced", "private_gateway", "private_backend",
     )) and demonstrated["response_buffering"] is False and demonstrated["approved_private_endpoints"] == 2,
             "control receipt does not verify the required edge and network configuration")
     success = receipts["inside"]["observed"]
     outside = receipts["outside"]["observed"]
-    require(success["status"] == 200 and success["empty_synthetic_container"] is True
+    require(success["status"] == 200 and success["block_status"] == 403 and success["empty_synthetic_container"] is True
             and success["direct_apim_timeout"] is True and success["listener_dns"] == target["listener_ip"]
             and outside["status"] == 403 and outside["public_network_denial"] is True,
             "inside or outside network evidence is incomplete")
-    require(re.fullmatch(r"[a-f0-9]{32}", success["marker"]), "invalid synthetic edge marker")
+    marker, block_marker = success["marker"], success["block_marker"]
+    require(marker != block_marker and all(re.fullmatch(r"[a-f0-9]{32}", value) for value in (marker, block_marker)),
+            "invalid or reused synthetic edge markers")
     observed = timestamp(receipts["inside"]["utc"])
-    require(isinstance(access, list) and len(access) == 1, "one scoped WAF access record is required")
-    event, = access
-    require(event["resource_id"].lower() == target["edge_id"] and event["listener"] == LISTENER
-            and event["host"] == target["listener_host"] and event["method"] == "GET"
-            and event["uri"] == target["probe_path"] + "?edge_proof=" + success["marker"]
-            and event["status"] == 200 and event["origin_status"] == 200 and event["tls"] in {"TLSv1.2", "TLSv1.3"}
-            and abs(timestamp(event["utc"]) - observed) <= timedelta(seconds=60),
-            "access record differs from the exact HTTPS probe")
-    return {"edge_transaction_id": guid(event["transaction_id"]), "gateway_request": guid(success["gateway_request"]),
+    require(isinstance(access, list) and len(access) == 2, "one scoped WAF access record is required per request")
+    event = access_event(target, access, marker, observed, 200)
+    denied = access_event(target, access, block_marker, observed, 403)
+    allowed_id, denied_id = guid(event["transaction_id"]), guid(denied["transaction_id"])
+    require(allowed_id != denied_id and event["origin_status"] == 200
+            and denied["origin_status"] in {0, None} and (denied["origin_routed"] or "").strip() in {"", "-"},
+            "the access records do not distinguish the successful origin from the pre-origin deny")
+    require(isinstance(firewall, list) and len(firewall) == 1, "one exact WAF firewall record is required")
+    block, = firewall
+    require(block["resource_id"].lower() == target["edge_id"] and block["policy_id"].lower() == target["waf_id"]
+            and block["rule_id"] == PROBE_RULE and block["action"] == "Blocked"
+            and guid(block["transaction_id"]) == denied_id
+            and abs(timestamp(block["utc"]) - timestamp(denied["utc"])) <= timedelta(seconds=60),
+            "the WAF firewall record differs from the denied request")
+    return {"edge_transaction_id": allowed_id, "blocked_transaction_id": denied_id,
+            "waf_block_verified": True, "gateway_request": guid(success["gateway_request"]),
             "edge_tls": event["tls"], "inside_https": 200, "direct_apim_timeout": True, "outside_apim": 403,
             "independent_source_review_required": True}
 
@@ -143,6 +184,7 @@ def main():
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--receipts", type=Path)
     parser.add_argument("--access-log", type=Path)
+    parser.add_argument("--firewall-log", type=Path)
     args = parser.parse_args()
     try:
         require(re.fullmatch(r"eg-[a-f0-9]{12}", args.run), "invalid run alias")
@@ -153,10 +195,14 @@ def main():
         outputs, digest = load_private(args.outputs)
         target = edge_binding(manifest, outputs)
         if args.plane == "verify":
-            require(args.receipts and args.access_log, "verification requires the probe receipts and access projection")
+            require(args.receipts and args.access_log and args.firewall_log,
+                    "verification requires the probe receipts, access projection and firewall projection")
             receipts = {plane: load_private(args.receipts / f"{plane}.json")[0] for plane in PLANES}
             access, access_hash = load_private(args.access_log)
-            result = reconcile(manifest, digest, target, receipts, access) | {"access_log_sha256": access_hash}
+            firewall, firewall_hash = load_private(args.firewall_log)
+            result = reconcile(manifest, digest, target, receipts, access, firewall) | {
+                "access_log_sha256": access_hash, "firewall_log_sha256": firewall_hash,
+            }
         else:
             require(not (directory / "cleanup.json").exists() and utc() < timestamp(manifest["expires_at"]),
                     "edge run has expired or was cleaned up")
