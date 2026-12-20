@@ -45,17 +45,16 @@ def binding(manifest, outputs):
     return expected | {"gateway_private_ip": str(addresses[0]), "storage_private_ip": str(addresses[1])}
 
 
+def arm_resource(manifest, resource, version):
+    row = call("rest", "--method", "get", "--url", f"{ARM}{resource}?api-version={version}",
+               "--subscription", manifest["subscription_id"])
+    require(row["id"].lower() == resource, "ARM response crossed the run resource boundary")
+    return row
+
+
 def control(manifest, target):
-    subscription = manifest["subscription_id"]
-    verify_account(manifest, call("account", "show", "--subscription", subscription))
-
-    def get(resource, version):
-        row = call("rest", "--method", "get", "--url", f"{ARM}{resource}?api-version={version}",
-                   "--subscription", subscription)
-        require(row["id"].lower() == resource, "ARM response crossed the run resource boundary")
-        return row
-
-    gateway = get(target["gateway_id"], "2024-05-01")
+    verify_account(manifest, call("account", "show", "--subscription", manifest["subscription_id"]))
+    gateway = arm_resource(manifest, target["gateway_id"], "2024-05-01")
     properties = gateway["properties"]
     require(gateway["sku"]["name"] == "StandardV2" and gateway["sku"]["capacity"] == 1
             and gateway["tags"] == run_tags(manifest)
@@ -65,14 +64,14 @@ def control(manifest, target):
             and properties["virtualNetworkConfiguration"]["subnetResourceId"].lower() == target["integration_id"],
             "Azure has not verified the leased private Standard v2 gateway and outbound integration")
 
-    storage = get(target["storage_id"], "2023-05-01")
+    storage = arm_resource(manifest, target["storage_id"], "2023-05-01")
     props = storage["properties"]
     require(storage["tags"] == run_tags(manifest) and props["publicNetworkAccess"] == "Disabled"
             and props["allowBlobPublicAccess"] is False and props["allowSharedKeyAccess"] is False,
             "synthetic storage backend must be private and use Entra authentication")
 
     for key, subresource in (("gateway", "gateway"), ("storage", "blob")):
-        endpoint = get(target[f"{key}_endpoint_id"], "2024-05-01")
+        endpoint = arm_resource(manifest, target[f"{key}_endpoint_id"], "2024-05-01")
         connections = endpoint["properties"]["privateLinkServiceConnections"]
         require(endpoint["tags"] == run_tags(manifest) and len(connections) == 1, f"{key} endpoint has unexpected scope")
         link = connections[0]["properties"]
@@ -102,21 +101,25 @@ def request(host, path, address=None):
     return int(lines[0].split()[1]), headers, body
 
 
-def private(target):
-    addresses = {}
-    for key in ("gateway", "storage"):
-        host, expected = target[f"{key}_host"], target[f"{key}_private_ip"]
-        require(resolve(host) == {expected}, f"{key} DNS did not return the expected private endpoint")
-        addresses[key] = expected
-    status, headers, body = request(target["gateway_host"], target["probe_path"], addresses["gateway"])
+def synthetic_response(status, headers, body):
     require(status == 200 and len(body) <= 16384 and b"<!DOCTYPE" not in body.upper(),
             "private HTTPS request did not return the expected small synthetic response")
     result = ET.fromstring(body)
     require(result.tag == "EnumerationResults" and result.get("ContainerName") == "synthetic"
             and result.find("Blobs") is not None and not list(result.find("Blobs")),
             "private storage response does not identify the empty test container")
-    return {"status": status, "gateway_dns": addresses["gateway"], "storage_dns": addresses["storage"],
-            "empty_synthetic_container": True, "gateway_request": guid(headers["x-network-proof-request"].strip())}
+    return {"status": status, "empty_synthetic_container": True,
+            "gateway_request": guid(headers["x-network-proof-request"].strip())}
+
+
+def private(target):
+    addresses = {}
+    for key in ("gateway", "storage"):
+        host, expected = target[f"{key}_host"], target[f"{key}_private_ip"]
+        require(resolve(host) == {expected}, f"{key} DNS did not return the expected private endpoint")
+        addresses[key] = expected
+    result = synthetic_response(*request(target["gateway_host"], target["probe_path"], addresses["gateway"]))
+    return result | {"gateway_dns": addresses["gateway"], "storage_dns": addresses["storage"]}
 
 
 def serial_receipt(log, manifest, target, expected, started):

@@ -93,4 +93,40 @@ python3 scripts/protected_stage.py apply --run "$RUN" --stage network-employee-e
   --plan-sha256 "$REVIEWED_EDGE_DIGEST"
 ```
 
-Use the private `employee_edge_proof` output to verify listener DNS, TLS, successful requests through the edge, and a direct APIM failure from that same employee source. Keep the distinct APIM public rejection. Collect evidence and run scoped `cleanup` even if an intermediate stage failed. The standalone runner for the direct Standard v2 proof does its own teardown and remains a separate command. The employee edge still needs a live run, approved inside host, and runtime log proof.
+### Verify the employee edge
+
+From the Terraform work directory, combine the two output objects into one private snapshot. Give each approved test host the same snapshot and run manifest. Preserve the exact bytes.
+
+```sh
+umask 077
+terraform output -json | jq '{network:.network_proof.value,edge:.employee_edge_proof.value}' > "$EDGE_OUTPUTS"
+```
+
+Run these commands from the repository root. Use the control reader for `control`, the approved employee-path host for `inside` and a host with public DNS and no route into the VNet for `outside`.
+
+```sh
+python3 scripts/verify_edge_lab.py control --run "$RUN" --outputs "$EDGE_OUTPUTS" --out "$RECEIPTS/control.json"
+python3 scripts/verify_edge_lab.py inside --run "$RUN" --outputs "$EDGE_OUTPUTS" --out "$RECEIPTS/inside.json"
+python3 scripts/verify_edge_lab.py outside --run "$RUN" --outputs "$EDGE_OUTPUTS" --out "$RECEIPTS/outside.json"
+```
+
+The inside test uses an exact private DNS match for the listener and APIM. It requires a direct TCP timeout and a successful TLS-verified WAF call that returns the expected empty-container response with an APIM request ID. The outside test requires the specific APIM public-network-disabled rejection. Query the approved workspace for the unique `observed.marker` from the inside receipt. Use a window spanning the inside call. Keep duplicate records so the verifier can detect ambiguous results.
+
+```kusto
+AGWAccessLogs
+| where TimeGenerated between (datetime(<start>) .. datetime(<end>))
+| where _ResourceId =~ "<application-gateway-arm-id>"
+| where OriginalRequestUriWithArgs == "/network-proof/probe?edge_proof=<marker>"
+| project resource_id=_ResourceId, listener=ListenerName, host=OriginalHost,
+          uri=OriginalRequestUriWithArgs, status=HttpStatus, origin_status=ServerStatus,
+          method=HttpMethod, tls=SslProtocol, utc=TimeGenerated, transaction_id=TransactionId
+```
+
+Save the projected rows as a private JSON array. The snapshot and marker link the WAF transaction to the observed APIM response. Review the original workspace export before crediting the result. [Application Gateway access-log schema](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/agwaccesslogs)
+
+```sh
+python3 scripts/verify_edge_lab.py verify --run "$RUN" --outputs "$EDGE_OUTPUTS" \
+  --receipts "$RECEIPTS" --access-log "$EDGE_ACCESS_PROJECTION" --out "$RECEIPTS/verified.json"
+```
+
+Collect evidence and run scoped `cleanup` even if an intermediate stage failed. The standalone runner for the direct Standard v2 proof does its own teardown and remains a separate command. The employee edge still needs a live run and separate WAF-block, certificate renewal and streaming evidence.
