@@ -7,7 +7,7 @@ from collections import Counter
 from contextlib import ExitStack, contextmanager
 from datetime import datetime, timezone
 from http.client import HTTPConnection
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 from pathlib import Path
 from uuid import uuid4
 
@@ -30,7 +30,7 @@ def post(port, token, body):
 
 
 @contextmanager
-def serve(handler):
+def serve(handler, *, threaded=False):
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
             size = int(self.headers.get("Content-Length", "0"))
@@ -38,7 +38,11 @@ def serve(handler):
                 self.send_error(400)
                 return
             token = self.headers.get("Authorization", "").removeprefix("Bearer ")
-            status, body = handler(token, json.loads(self.rfile.read(size)))
+            result = handler(token, json.loads(self.rfile.read(size)))
+            if result is None:
+                self.close_connection = True
+                return
+            status, body = result
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
             self.end_headers()
@@ -47,7 +51,8 @@ def serve(handler):
         def log_message(self, *args):
             pass
 
-    with HTTPServer(("127.0.0.1", 0), Handler) as server:
+    server_type = ThreadingHTTPServer if threaded else HTTPServer
+    with server_type(("127.0.0.1", 0), Handler) as server:
         thread = threading.Thread(target=server.serve_forever, args=(0.02,), daemon=True)
         thread.start()
         try:

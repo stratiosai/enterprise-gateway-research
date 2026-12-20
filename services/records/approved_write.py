@@ -1,0 +1,149 @@
+"""Transactional approval and idempotency for the synthetic record write."""
+
+from contextlib import closing, contextmanager
+from dataclasses import asdict, dataclass
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import sqlite3
+import time
+from uuid import UUID, uuid4
+
+ACTION = "set_status"
+DESTINATION = "synthetic:records:R"
+STATUSES = {"ready", "reviewed"}
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS approvals (
+    nonce TEXT PRIMARY KEY,
+    intent_hash TEXT NOT NULL,
+    approver TEXT NOT NULL,
+    expires_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS record (
+    destination TEXT PRIMARY KEY,
+    status TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS committed_writes (
+    operation_id TEXT PRIMARY KEY,
+    nonce TEXT NOT NULL UNIQUE REFERENCES approvals(nonce),
+    receipt_id TEXT NOT NULL UNIQUE,
+    committed_at REAL NOT NULL
+);
+"""
+
+
+class ApprovalDenied(ValueError):
+    pass
+
+
+class AlreadyCommitted(ValueError):
+    pass
+
+
+def identifier(value):
+    key = UUID(value)
+    if not key.int or str(key) != value:
+        raise ValueError("expected a canonical nonzero UUID")
+    return value
+
+
+@dataclass(frozen=True)
+class Intent:
+    subject: str
+    client: str
+    operation_id: str
+    action: str
+    destination: str
+    status: str
+
+    def __post_init__(self):
+        for value in (self.subject, self.client, self.operation_id):
+            identifier(value)
+        if self.action != ACTION or self.destination != DESTINATION or self.status not in STATUSES:
+            raise ValueError("write outside the synthetic operation contract")
+
+    @classmethod
+    def from_request(cls, subject, client, body):
+        if not isinstance(body, dict) or set(body) != {"operation_id", "action", "destination", "arguments"}:
+            raise ValueError("invalid write request shape")
+        arguments = body["arguments"]
+        if not isinstance(arguments, dict) or set(arguments) != {"status"} or not isinstance(arguments["status"], str):
+            raise ValueError("write outside the synthetic operation contract")
+        return cls(subject, client, body["operation_id"], body["action"], body["destination"], arguments["status"])
+
+    @property
+    def intent_hash(self):
+        canonical = json.dumps(asdict(self), sort_keys=True, separators=(",", ":")).encode()
+        return sha256(canonical).hexdigest()
+
+
+class ApprovalStore:
+    def __init__(self, path, clock=time.time):
+        self.path = Path(path)
+        self.clock = clock
+        try:
+            descriptor = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            if self.path.is_symlink() or not self.path.is_file() or self.path.stat().st_mode & 0o077:
+                raise ValueError("approval database must be a private file")
+        else:
+            os.close(descriptor)
+        with self.transaction() as database:
+            database.executescript(SCHEMA)
+            database.execute("INSERT OR IGNORE INTO record VALUES (?, ?)", (DESTINATION, "unreviewed"))
+
+    @contextmanager
+    def transaction(self, *, write=False):
+        with closing(sqlite3.connect(self.path, timeout=3)) as database, database:
+            database.execute("PRAGMA foreign_keys = ON")
+            if write:
+                database.execute("BEGIN IMMEDIATE")
+            yield database
+
+    def approve(self, intent, approver, lifetime):
+        if identifier(approver) == intent.subject or type(lifetime) is not int or not 1 <= lifetime <= 300:
+            raise ApprovalDenied("an independent approver and a bounded lifetime are required")
+        nonce = str(uuid4())
+        with self.transaction(write=True) as database:
+            database.execute("INSERT INTO approvals VALUES (?, ?, ?, ?)",
+                             (nonce, intent.intent_hash, approver, self.clock() + lifetime))
+        return nonce
+
+    def execute(self, intent, nonce):
+        identifier(nonce)
+        with self.transaction(write=True) as database:
+            approved = database.execute("SELECT intent_hash, expires_at FROM approvals WHERE nonce = ?",
+                                        (nonce,)).fetchone()
+            if approved is None or approved[0] != intent.intent_hash:
+                raise ApprovalDenied("the approval does not match the current identity and command")
+            committed = database.execute(
+                "SELECT nonce, receipt_id FROM committed_writes WHERE operation_id = ?", (intent.operation_id,)
+            ).fetchone()
+            if committed:
+                if committed[0] != nonce:
+                    raise AlreadyCommitted("this business operation has already committed")
+                return committed[1]
+            now = self.clock()
+            if approved[1] <= now:
+                raise ApprovalDenied("approval expired before execution")
+            receipt = str(uuid4())
+            changed = database.execute("UPDATE record SET status = ? WHERE destination = ?",
+                                       (intent.status, intent.destination))
+            if changed.rowcount != 1:
+                raise RuntimeError("the approved synthetic record is unavailable")
+            database.execute("INSERT INTO committed_writes VALUES (?, ?, ?, ?)",
+                             (intent.operation_id, nonce, receipt, now))
+            return receipt
+
+    def evidence(self):
+        with self.transaction() as database:
+            commits, = database.execute("SELECT COUNT(*) FROM committed_writes").fetchone()
+            status, = database.execute("SELECT status FROM record WHERE destination = ?", (DESTINATION,)).fetchone()
+        return {"commits": commits, "record_status": status}
+
+    def committed_receipt(self, operation_id):
+        with self.transaction() as database:
+            row = database.execute("SELECT receipt_id FROM committed_writes WHERE operation_id = ?",
+                                   (identifier(operation_id),)).fetchone()
+        return row[0] if row else None

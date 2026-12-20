@@ -27,3 +27,11 @@ The Records tests use signed tokens and local fixture keys to check audience, te
 ## Package the shared lab image
 
 From the repo root, build with `docker build -f services/Dockerfile -t protected-read-lab services`. Run the image with either `services.records.app:from_environment()` or `services.catalog_mcp.app:from_environment()` as its factory argument. The image pins its Python base digest, starts Gunicorn as a non-root user, and exposes port 8080. Build and push an approved Linux AMD64 image for the Azure runtime, then deploy its registry digest. The Linux AMD64 image built locally, and the container returned HTTP 200 for Records health and HTTP 401 for an unauthenticated read. ACR publication and Azure deployment remain pending.
+
+## Write approval replay
+
+Run `python3 scripts/write_replay.py` from the repository root. It starts a disposable loopback receiver with two synthetic callers and two synthetic OAuth client identities. Its independent approval fixture binds each grant to the subject, client, business operation ID, action, normalized arguments, destination and expiry. The requesting caller supplies the approval nonce. A change to any bound field invalidates that nonce.
+
+The record change and its idempotency receipt commit in the same SQLite transaction. A first call commits and loses its HTTP response. Concurrent retries return the original persisted receipt. A fresh approval for the already committed business key is refused. An unused expired approval cannot execute. A matching retry of a completed request can retrieve its receipt after expiry while the caller remains authorized.
+
+The replay removes its SQLite file and leaves a private metadata-only receipt under `evidence/local-write-*/`. It checks changed caller, client, destination, action, operation, nonce and arguments, and verifies one committed change. Tests cover an injected transaction failure and competing first writes. The fixture models an approval issuer and tokens locally. A live finish requires an approved Entra write scope and issuer, a shared transactional store, deployment, and an approved agent replay. The existing Catalog MCP route remains read-only.

@@ -13,7 +13,7 @@
 | [Decision IDs](plans.md#acceptance-contracts) | Current evidence and next acceptance test |
 |---|---|
 | 01, 03, 05, 08, 10 | Two simulated routes, a verified Free catalog and metadata lifecycle in East US, and local manifest and inventory drift checks. Prove [Azure API Center](plans.md#azure-api-center-implementation) discovery, scoped publishing, drift detection and live route withdrawal. Use Free with Developer or Basic v2; Standard can be no-additional-cost only while linked to eligible APIM. |
-| 02, 09, 15, 22 | Local record checks. Prove delegated and app-only rights, single-use writes and offboarding with Entra. |
+| 02, 09, 15, 22 | Local record checks and a [write replay](services/README.md#write-approval-replay) that committed once across a lost response and concurrent retries. Prove Entra-backed approval and delegated and app-only rights in Azure, then exercise offboarding. |
 | 04, 07, 14, 17, 21 | Design only. Test private origins, streaming, regional failure, client continuity and safe reversal. |
 | 06, 16, 19, 20 | Collection scripts ready for trial. Match 18 real calls across two subscriptions, scoped logs and a linked incident. |
 | 13, 23 | Two simulated stops, local conditional release tests, and a [security-owned runtime backstop](docs/suspension.md). Live revocation timing, Agent 365 policy preservation, and rollback on both gateways are open. |
