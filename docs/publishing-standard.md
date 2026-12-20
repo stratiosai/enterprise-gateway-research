@@ -84,3 +84,18 @@ python3 scripts/publish.py verify-tools "$MANIFEST" --registry "$APPROVED_REGIST
 ```
 
 The receipt binds the observation hash, endpoint and discovered schemas to the reviewed plan. A partially captured inventory, repeated cursor, extra tool, missing tool or changed schema fails the release check. The lab protected-read probe also compares the discovered input schema for both test users before invoking the tool. Runtime policy, argument validation and downstream authorization remain in the gateway and backend.
+
+## Pull-request validation
+
+The research repository's validation workflow checks the example manifest, plan structure, Python tests and seven Terraform roots with mocked providers. The tests cover schema drift, identity boundaries, policy drift, and plan and teardown guards. It uses read-only checkout and initializes Terraform without a backend and with the tracked lockfiles. The live release and cloud acceptance procedures remain under the gateway operator's reviewed deployment pipeline. [Validation workflow](../.github/workflows/validate.yml)
+
+To run the checks locally or in the internal build environment, install the two requirements files, use Terraform 1.15.7 for the research roots, then run:
+
+```sh
+python scripts/publish.py validate examples/catalog.yaml
+python scripts/verify.py
+python -m unittest discover -s tests
+bash scripts/check-terraform.sh
+```
+
+The same command sequence can be used in a GitLab validation job. Revalidate the internal roots against their own versions and locks. Protected deployment, cloud credentials and any promotion approval run in the organization's reviewed pipeline.

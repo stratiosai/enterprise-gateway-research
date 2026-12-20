@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+
+roots=(
+  infra/identity
+  infra/identity/federation
+  infra/lab/network
+  infra/lab/protected
+  infra/lab/runtime
+  infra/modules/lab-budget
+  infra/security
+)
+
+for root in "${roots[@]}"; do
+  terraform -chdir="$root" init -backend=false -input=false -lockfile=readonly -no-color
+  terraform -chdir="$root" test -no-color
+done
