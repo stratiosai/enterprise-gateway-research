@@ -35,14 +35,16 @@ variable "runner" {
     nonce          = string
     image_version  = string
     ssh_public_key = string
+    vm_size        = optional(string, "Standard_B2ats_v2")
   })
   default = null
   validation {
     condition = var.runner == null ? true : (
       can(regex("^[a-f0-9]{32}$", var.runner.nonce)) &&
       can(regex("^24\\.04\\.[0-9]+$", var.runner.image_version)) &&
+      contains(["Standard_B2ats_v2", "Standard_D2ls_v6"], var.runner.vm_size) &&
       can(regex("^ssh-rsa [A-Za-z0-9+/=]+$", var.runner.ssh_public_key))
     )
-    error_message = "Supply a fresh 128-bit hex nonce, exact Ubuntu image version and RSA public key without comments."
+    error_message = "Supply a fresh 128-bit hex nonce, exact Ubuntu image version, supported VM size and RSA public key without comments."
   }
 }

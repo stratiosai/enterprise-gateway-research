@@ -118,6 +118,12 @@ TYPES["federation-publish-gateway"] = REQUIRED_TYPES["federation-publish-gateway
 
 
 NETWORK_PROFILE = "apim-standard-v2-network"
+DEFAULT_NETWORK_VM = "Standard_B2ats_v2"
+ALTERNATE_NETWORK_VM = "Standard_D2ls_v6"
+NETWORK_VM_QUOTA_FAMILIES = {
+    DEFAULT_NETWORK_VM: "standardbasv2family",
+    ALTERNATE_NETWORK_VM: "standarddlsv6family",
+}
 NETWORK_STAGES = {
     "network-foundation": (None, {"address_space"}, {
         "azurerm_virtual_network.run", "azurerm_subnet.integration", "azurerm_subnet.endpoints", "azurerm_subnet.clients",
@@ -357,13 +363,15 @@ def review(plan, stage, manifest, parameters):
             ):
                 raise ValueError("the only authorized gateway patch disables public access on the run gateway")
         if stage == "network-client":
+            runner_size = network_vm_size(parameters["runner"])
             if item["type"] == "azurerm_linux_virtual_machine" and (
-                attrs["size"] != "Standard_B2ats_v2" or attrs["disable_password_authentication"] is not True
+                attrs["size"] != runner_size or attrs["disable_password_authentication"] is not True
+                or attrs.get("disk_controller_type") != ("NVMe" if runner_size == ALTERNATE_NETWORK_VM else None)
                 or attrs["allow_extension_operations"] is not False
                 or attrs["source_image_reference"][0]["version"] != parameters["runner"]["image_version"]
                 or attrs["os_disk"][0]["storage_account_type"] != "Standard_LRS" or attrs["identity"]
             ):
-                raise ValueError("the network runner must be one pinned B2ats v2 VM without an identity")
+                raise ValueError("the network runner must use the reviewed size, disk controller and image without a VM identity")
             if item["type"] == "azurerm_network_interface":
                 expected_subnet = scope + (
                     f"/providers/microsoft.network/virtualnetworks/{manifest['run']}-network/subnets/private-test-clients"
@@ -421,7 +429,8 @@ def outputs(directory, stage):
 
 def stage_inputs(directory, manifest, stage, supplied):
     fields = ROOT_FIELDS[stage]
-    if set(supplied) != fields and not (stage == "runtime" and set(supplied) == fields | {"security_operator_id"}):
+    optional = {"runtime": {"security_operator_id"}, "network-client": {"vm_size"}}.get(stage, set())
+    if not fields <= set(supplied) <= fields | optional:
         raise ValueError(f"{stage} accepts exactly {sorted(ROOT_FIELDS[stage])}")
     common = {"run": manifest["run"], "tenant_id": manifest["tenant_id"]}
     if stage == "federation-identity":
@@ -452,14 +461,12 @@ def stage_inputs(directory, manifest, stage, supplied):
         address = supplied["address_space"] if stage == "network-foundation" else read(
             directory / "network-foundation.inputs.json"
         )["address_space"]
-        if stage == "network-client" and not lab_cost.number(
-            read(directory / "cost-estimate.json")["components"]["runner"]["usd"]
-        ):
-            raise ValueError("reserve paid VM and disk time in the runner component before adding compute")
+        if stage == "network-client":
+            verify_network_client_cost(directory, supplied)
         return common | {"region": manifest["region"], "publisher_email": manifest["contact_email"],
                          "address_space": address, "private_only": stage != "network-foundation",
                          "publish_probe": stage in {"network-publish-probe", "network-client"},
-                         "runner": supplied if stage == "network-client" else None}
+                         "runner": supplied | {"vm_size": network_vm_size(supplied)} if stage == "network-client" else None}
     if stage == FOUNDATION_STAGE:
         return common | {"publisher_email": manifest["contact_email"], "catalog_app_id": None,
                          "catalog_principal_id": None, "catalog_gateway_role_id": None,
@@ -522,6 +529,29 @@ def stage_inputs(directory, manifest, stage, supplied):
     }}
 
 
+def network_vm_size(runner):
+    size = runner.get("vm_size", DEFAULT_NETWORK_VM)
+    if size not in NETWORK_VM_QUOTA_FAMILIES:
+        raise ValueError("unsupported private-client VM size")
+    return size
+
+
+def verify_network_client_cost(directory, runner):
+    size = network_vm_size(runner)
+    estimate = read(directory / "cost-estimate.json")
+    line = estimate["components"]["runner"]
+    reserved = lab_cost.number(line["usd"])
+    if not reserved:
+        raise ValueError("reserve paid VM and disk time in the runner component before adding compute")
+    if size == DEFAULT_NETWORK_VM and "vm_size" not in line:
+        return
+    hourly = lab_cost.number(line.get("vm_hourly_usd", 0))
+    disk = lab_cost.number(line.get("os_disk_usd", 0))
+    if (line.get("vm_size") != size or not hourly or not disk
+            or reserved < hourly * lab_cost.number(estimate["duration_hours"]) + disk):
+        raise ValueError("bind the runner estimate to the exact VM size, full priced duration and OS disk")
+
+
 def verify_network_client_image(manifest, runner):
     version = runner["image_version"]
     if not isinstance(version, str) or not re.fullmatch(r"24\.04\.[0-9]+", version):
@@ -534,11 +564,15 @@ def verify_network_client_image(manifest, runner):
         raise ValueError(f"Azure could not read Ubuntu image {version} in the bound region and subscription") from error
     if image.get("name") != version or image.get("architecture") != "x64" or image.get("hyperVGeneration") != "V2":
         raise ValueError("Azure did not confirm the exact x64 Gen2 Ubuntu image")
+    if network_vm_size(runner) == ALTERNATE_NETWORK_VM:
+        features = {entry["name"]: entry["value"] for entry in image.get("features", [])}
+        controllers = features.get("DiskControllerTypes", "").upper().split(",")
+        if not any(value.strip() == "NVME" for value in controllers):
+            raise ValueError("Azure did not confirm NVMe support for the pinned Ubuntu image")
 
 
-def verify_network_client_quota(manifest):
-    # These three quotas apply to the single Standard_B2ats_v2 client.
-    required = {"cores": 2, "standardbasv2family": 2, "virtualmachines": 1}
+def verify_network_client_quota(manifest, size=DEFAULT_NETWORK_VM):
+    required = {"cores": 2, NETWORK_VM_QUOTA_FAMILIES[size]: 2, "virtualmachines": 1}
     rows = az(manifest, "vm", "list-usage", "--location", manifest["region"])
     remaining = {}
     for row in rows:
@@ -559,7 +593,7 @@ def verify_network_client_quota(manifest):
 
 def verify_network_client(manifest, runner):
     verify_network_client_image(manifest, runner)
-    verify_network_client_quota(manifest)
+    verify_network_client_quota(manifest, network_vm_size(runner))
 
 
 def plan_stage(directory, manifest, stage, supplied):
@@ -604,6 +638,7 @@ def apply_stage(directory, manifest, stage, reviewed_digest):
         raise ValueError("plan digest differs from the reviewed digest")
     addresses = review(terraform_json(work, "show", "-json", saved.name), stage, manifest, params)
     if stage == "network-client":
+        verify_network_client_cost(directory, params["runner"])
         verify_network_client(manifest, params["runner"])
     now = utc()
     lease = lab_cost.timestamp(manifest["expires_at"]) - now

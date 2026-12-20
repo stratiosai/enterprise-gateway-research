@@ -14,7 +14,10 @@ guest = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(guest)
 
 from network_run import deploy
-from protected_stage import NETWORK_STAGES, verify_network_client_image, verify_network_client_quota
+from protected_stage import (
+    ALTERNATE_NETWORK_VM, NETWORK_STAGES, verify_network_client_cost, verify_network_client_image,
+    verify_network_client_quota,
+)
 from verify_network_lab import binding, private, public, reconcile, serial_receipt
 
 RUN = "eg-123456789abc"
@@ -137,6 +140,14 @@ class NetworkLabTest(TestCase):
         with patch("protected_stage.az", side_effect=[account, image | {"architecture": "Arm64"}]):
             with self.assertRaisesRegex(ValueError, "x64 Gen2 Ubuntu image"):
                 verify_network_client_image(manifest, {"image_version": version})
+        runner = {"image_version": version, "vm_size": ALTERNATE_NETWORK_VM}
+        with patch("protected_stage.az", side_effect=[account, image]):
+            with self.assertRaisesRegex(ValueError, "NVMe support"):
+                verify_network_client_image(manifest, runner)
+        with patch("protected_stage.az", side_effect=[
+            account, image | {"features": [{"name": "DiskControllerTypes", "value": "SCSI, NVMe"}]},
+        ]):
+            verify_network_client_image(manifest, runner)
 
     def test_client_quota_needs_family_regional_and_vm_capacity(self):
         manifest = self.manifest | {"region": "eastus"}
@@ -150,6 +161,23 @@ class NetworkLabTest(TestCase):
         with patch("protected_stage.az", return_value=rows[:2]):
             with self.assertRaisesRegex(ValueError, "did not report.*virtualmachines"):
                 verify_network_client_quota(manifest)
+        alternate_rows = [rows[0], rows[1] | {"name": {"value": "StandardDlsv6Family"}}, rows[2]]
+        with patch("protected_stage.az", return_value=alternate_rows):
+            verify_network_client_quota(manifest, ALTERNATE_NETWORK_VM)
+
+    def test_alternate_runner_requires_cost_for_exact_size_full_duration_and_disk(self):
+        runner = {"vm_size": ALTERNATE_NETWORK_VM}
+        line = {"usd": "3.29", "vm_size": ALTERNATE_NETWORK_VM, "vm_hourly_usd": "0.0893", "os_disk_usd": "3.008"}
+        with TemporaryDirectory() as temp:
+            directory = Path(temp)
+            estimate = directory / "cost-estimate.json"
+            for priced_row in (line, line | {"vm_size": "Standard_B2ats_v2"}, line | {"usd": "3.18"}):
+                estimate.write_text(json.dumps({"duration_hours": "2", "components": {"runner": priced_row}}))
+                if priced_row == line:
+                    verify_network_client_cost(directory, runner)
+                else:
+                    with self.assertRaisesRegex(ValueError, "exact VM size, full priced duration and OS disk"):
+                        verify_network_client_cost(directory, runner)
 
     def test_declined_network_plan_is_never_applied(self):
         stage = "network-foundation"

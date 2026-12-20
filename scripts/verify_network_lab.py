@@ -13,7 +13,7 @@ import time
 import xml.etree.ElementTree as ET
 
 from federation import guid, require, timestamp
-from protected_stage import federation_boundary
+from protected_stage import ALTERNATE_NETWORK_VM, federation_boundary, network_vm_size
 from scenario import RUNS, command, read, rg_scope, run_tags, utc, verify_account, write_once
 from tenant_preflight import ARM, ReadFailure, call
 
@@ -164,7 +164,9 @@ def private_vm(manifest, target, directory, attempts):
     props = vm["properties"]
     boot = props["diagnosticsProfile"]["bootDiagnostics"]
     image = props["storageProfile"]["imageReference"]
-    require(props["hardwareProfile"]["vmSize"] == "Standard_B2ats_v2" and props["provisioningState"] == "Succeeded"
+    size = network_vm_size(expected)
+    require(props["hardwareProfile"]["vmSize"] == size and props["provisioningState"] == "Succeeded"
+            and (size != ALTERNATE_NETWORK_VM or props["storageProfile"].get("diskControllerType") == "NVMe")
             and [row["id"].lower() for row in props["networkProfile"]["networkInterfaces"]] == [nic_id]
             and not vm.get("identity") and boot["enabled"] is True and not boot.get("storageUri")
             and image["publisher"].lower() == "canonical" and image["offer"] == "ubuntu-24_04-lts"

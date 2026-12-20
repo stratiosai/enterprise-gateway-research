@@ -81,7 +81,8 @@ resource "azurerm_linux_virtual_machine" "runner" {
   name                            = "${var.run}-network-client"
   location                        = local.group.location
   resource_group_name             = local.group.name
-  size                            = "Standard_B2ats_v2"
+  size                            = var.runner.vm_size
+  disk_controller_type            = var.runner.vm_size == "Standard_D2ls_v6" ? "NVMe" : null
   admin_username                  = "labprobe"
   disable_password_authentication = true
   allow_extension_operations      = false

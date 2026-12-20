@@ -106,7 +106,8 @@ run "private_runner_is_one_small_vm_with_no_public_nic" {
     publish_probe = true
     runner = {
       nonce          = "77777777777777777777777777777777"
-      image_version  = "24.04.202612180"
+      image_version  = "24.04.202612110"
+      vm_size        = "Standard_D2ls_v6"
       ssh_public_key = "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQCqAOJBUQY+Wf2jS9MCH4xWIVIiHSke4kGtd8YxBXbKfAX9C8nT7mrFgNtZWW1FSZeKGoEuSvtSx1AKHpXkVdyYrJDt96Tc3JKq98N5FyinJJYoTesNBhziEL6CX5MUx4ibx/ki4K3cJVTkCwYCNnw1J3SwVU+zhm/0+kycEsbgR7wuaSypWjJscLBXo1HF+paTjHuHpeX13bqWeozS/r87eZFyMF1+SdnzibpXhwrcNSVVgZ6nu+/nSCQsM/CLSMErBNnbxyqQBSzmb3NiZDLbJeCOb6LtjDp1kGhEKqdx+Ndm5mxnwzrTHBKGiDt/6NCNBEOTY068XenchUozbakx"
     }
   }
@@ -114,7 +115,8 @@ run "private_runner_is_one_small_vm_with_no_public_nic" {
   assert {
     condition = (
       length(azurerm_linux_virtual_machine.runner) == 1 &&
-      one(azurerm_linux_virtual_machine.runner).size == "Standard_B2ats_v2" &&
+      one(azurerm_linux_virtual_machine.runner).size == "Standard_D2ls_v6" &&
+      one(azurerm_linux_virtual_machine.runner).disk_controller_type == "NVMe" &&
       one(azurerm_linux_virtual_machine.runner).disable_password_authentication &&
       length(one(azurerm_linux_virtual_machine.runner).identity) == 0 &&
       one(one(azurerm_network_interface.runner).ip_configuration).public_ip_address_id == null &&
