@@ -58,6 +58,22 @@ python3 scripts/scenario.py federation verify --bindings "$HANDOFF_DIR/bindings.
 
 The assembler checks the exact file digests and source completeness before reconciling and producing a single bundle. Preserve the original receipt files for independent review. The handoff and assembly have offline tests. This workflow still needs two deployed lab gateways and real native connections.
 
+## Review independent Azure release and investigation access
+
+Use the same approved subscription and tenant variables as the staged federation runs. Create a private access binding with `tenant_id` and `routes` containing `platform` and `domain`. For a subscription-only check, specify `subscription_id` for each. For the complete assignment review, add each published `run`, its approved `release_principal` object ID, and its approved `investigator_principal` object ID. Use distinct release principals and independent investigator access. These are Azure RBAC principals and can differ from the OAuth clients used to call MCP.
+
+```sh
+umask 077
+python3 scripts/federation_access.py --binding "$PRIVATE_ACCESS_BINDING" \
+  --approved-binding-sha256 "$REVIEWED_ACCESS_BINDING_SHA256" --out "$NEW_PRIVATE_ACCESS_RECEIPT"
+```
+
+For published routes, the script examines the exact APIM policy, regional Log Analytics workspace and execution ledger. It checks both release and investigator identities against both subscriptions and distinguishes unconditional matching role assignments, conditional assignments, source errors and no visible grant. The role inventory uses the transitive Azure RBAC query for approved principal IDs. Review inherited assignments, PIM activation, deny assignments and local data access before declaring effective rights. [Azure RBAC list filters](https://learn.microsoft.com/en-us/azure/role-based-access-control/role-assignments-list-rest) · [Monitor Logs access modes](https://learn.microsoft.com/en-us/azure/azure-monitor/logs/manage-access)
+
+To check independent Terraform ownership, pull each gateway state from its separately authenticated and approved workspace to a private file with `terraform state pull`. Pass both snapshots using `--platform-state` and `--domain-state`. The verifier requires distinct state lineages and exact gateway and workspace IDs under each subscription. It exports only hashes and serial numbers for that comparison. Retain the owning pipeline's provider alias, backend association and access attestations as additional evidence. State files may contain secrets and stay in protected storage. [Terraform state pull](https://developer.hashicorp.com/terraform/cli/commands/state/pull)
+
+Have each release operator prove their permitted deployment and verify that a cross-subscription release is refused through the authorized entitlement test. Have each investigator retrieve one exact local event and backend ledger row and exercise a scoped refusal in the other subscription. Capture the identity, exact resource, result and timestamp through the appropriate approved workflow. An empty role listing stays an inventory observation until the independent controls run. Use the workspace's resource-context and table access settings when reviewing the Log Analytics test. [Check Azure role access](https://learn.microsoft.com/en-us/azure/role-based-access-control/role-assignments-list-portal)
+
 ## Run the planner and verifier
 
 Use a protected, pre-existing directory such as `.local/federation/<run>` for the inputs and outputs. Create a private binding JSON object with the following keys.
