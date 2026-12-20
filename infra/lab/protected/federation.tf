@@ -103,6 +103,7 @@ resource "azurerm_api_management_api_policy" "federation" {
   resource_group_name = data.azurerm_resource_group.run.name
   xml_content = templatefile(local.federation_template, {
     tenant_id         = var.tenant_id
+    run_id            = var.run
     subscription_id   = var.subscription_id
     audience          = var.catalog_app_id
     client_ids        = sort(tolist(var.federation.client_ids))

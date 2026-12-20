@@ -37,6 +37,7 @@
       var caller = (Jwt)context.Variables["federation-caller"];
       var roles = caller.Claims.GetValueOrDefault("roles", "").Split((char)44);
       var audit = new JObject();
+      audit["runId"] = "${run_id}";
       audit["requestId"] = context.RequestId.ToString();
       audit["clientCaseRef"] = (string)context.Variables["federation-case-ref"];
       audit["gatewayResourceId"] = "${gateway_id}";
@@ -152,8 +153,38 @@
   <outbound>
     <set-header name="x-mcp-request-id" exists-action="override"><value>@(context.RequestId.ToString())</value></set-header>
     <set-header name="x-mcp-case-ref" exists-action="override"><value>@((string)context.Variables["federation-case-ref"])</value></set-header>
+    <choose>
+      <when condition='@(context.Variables.ContainsKey("federation-decision") &amp;&amp; (string)JObject.Parse((string)context.Variables["federation-decision"])["method"] == "tools/call")'>
+        <trace source="federation-mcp" severity="information">
+          <message>mcp.transport</message>
+          <metadata name="audit" value='@{
+            var audit = JObject.Parse((string)context.Variables["federation-decision"]);
+            audit["stage"] = "response";
+            audit["transportStatus"] = context.Response.StatusCode;
+            return audit.ToString(Newtonsoft.Json.Formatting.None);
+          }' />
+        </trace>
+      </when>
+    </choose>
   </outbound>
   <on-error>
     <set-header name="x-mcp-request-id" exists-action="override"><value>@(context.RequestId.ToString())</value></set-header>
+    <trace source="federation-mcp" severity="error">
+      <message>mcp.error</message>
+      <metadata name="audit" value='@{
+        var audit = new JObject();
+        audit["runId"] = "${run_id}";
+        audit["requestId"] = context.RequestId.ToString();
+        audit["gatewayResourceId"] = "${gateway_id}";
+        audit["gatewaySub"] = "${subscription_id}";
+        audit["routeTenant"] = "${tenant_id}";
+        audit["policyVersion"] = "${policy_revision}";
+        audit["clientCaseRef"] = context.Variables.GetValueOrDefault("federation-case-ref", context.RequestId.ToString());
+        var status = context.Response == null ? 0 : context.Response.StatusCode;
+        audit["transportStatus"] = status;
+        audit["stage"] = status == 401 ? "authentication" : status == 429 ? "throttle" : "gateway_error";
+        return audit.ToString(Newtonsoft.Json.Formatting.None);
+      }' />
+    </trace>
   </on-error>
 </policies>

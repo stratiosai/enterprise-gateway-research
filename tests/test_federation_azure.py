@@ -79,12 +79,14 @@ class FederationAzureTest(unittest.TestCase):
             self.assertNotIn(other["request_id"], kql)
             self.assertIn(self.plan["cases"][expected["slot"]]["gateway_id"], kql)
             query_subscriptions.append(sub)
+            if "Message in ('mcp.transport', 'mcp.error')" in kql:
+                return []
             key = {"AppTraces": "decision", "AppRequests": "http", "ApiManagementGatewayLogs": "gateway"}[kql.splitlines()[0]]
             return data[route][key]
 
         with patch("federation_azure.call", side_effect=azure):
             result = collect(self.plan, self.config, selected)
-        self.assertEqual(query_subscriptions, [test_federation.ident(4)] * 3 + [test_federation.ident(5)] * 3)
+        self.assertEqual(query_subscriptions, [test_federation.ident(4)] * 4 + [test_federation.ident(5)] * 4)
         self.assertEqual(result["gaps"], {})
         self.assertEqual(len(result["gateway"]), 2)
 

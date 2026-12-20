@@ -62,6 +62,16 @@ def queries(scope, start, end, request_ids):
   roles=tostring(a.roles), operation=tostring(a.method), verdict=tostring(a.decision),
   stage=tostring(a.branch), reason=tostring(a.reason)
 | take {MAX_ROWS + 1}""",
+        "transport": f"""AppTraces
+| where {time_filter} and _ResourceId =~ '{insights}'
+| where Message in ('mcp.transport', 'mcp.error')
+| extend a=parse_json(tostring(Properties.audit))
+| where tostring(a.gatewayResourceId) =~ '{gateway}'
+| extend rid=tolower(tostring(a.requestId))
+| where rid in (dynamic({ids}))
+| project TimeGenerated, Message, rid, OperationId, ParentId,
+  stage=tostring(a.stage), status=tostring(a.transportStatus), revision=tostring(a.policyVersion)
+| take {MAX_ROWS + 1}""",
         "http": f"""AppRequests
 | where {time_filter} and _ResourceId =~ '{insights}'
 | where OperationId in (
@@ -169,11 +179,11 @@ def collect(plan, config, attempts):
             except ValueError as error:
                 errors[name] = str(error)
         result["azure"][route] = {"queries": query_set, "rows": raw}
-        if errors:
+        if set(errors) - {"transport"}:
             result["gaps"][route] = errors
-        else:
-            receipts, gaps = normalize(route, expected[route], raw)
-            result["gateway"].extend(receipts)
-            if gaps:
-                result["gaps"][route] = gaps
+            continue
+        receipts, gaps = normalize(route, expected[route], raw)
+        result["gateway"].extend(receipts)
+        if errors or gaps:
+            result["gaps"][route] = errors | gaps
     return result
