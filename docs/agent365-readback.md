@@ -83,3 +83,27 @@ Both files are optional. The owner map has `tenant_id` and `resources`, an array
 | Supported v2 tier and matching Agent 365 row | Eligible server-level controls and a recorded registry observation. Run the isolated block, restore and direct-origin controls to prove traffic enforcement. |
 
 Agent 365 does not configure agent traffic to traverse a gateway. Microsoft's documented integration consent has tenant-level reach across current and future subscriptions, including API policy writes. Use a separately authorized owner for that consent and an isolated route for the runtime proof. Classic Developer MCP support does not imply Agent 365 integration support. [Agent 365 consent and APIM tier capabilities](https://learn.microsoft.com/en-us/azure/api-management/agent-365)
+
+## Verify the isolated server block and restoration
+
+Record the disposable v2 lab run, exact route and Agent 365 policy-operator app ID before the drill. Use an approved synthetic read tool and an unrelated control tool with the same test caller. Read the APIs through their reviewed paths. Have the authorized Agent 365 owner block and restore only the isolated test server. The verifier consumes recorded evidence and makes no requests or policy changes. [Agent 365 server denial response](https://learn.microsoft.com/en-us/azure/api-management/agent-365#block-or-unblock-an-mcp-server)
+
+```sh
+umask 077
+python3 scripts/verify_agent365_block.py --binding "$PRIVATE_DRILL_BINDING" \
+  --projection "$PRIVATE_DRILL_PROJECTION" --out "$PRIVATE_BLOCK_RECEIPT"
+```
+
+The JSON binding contains `run`, `subscription_id`, `sku`, `api_id`, `unrelated_api`, `operator_app_id`, `policy_profile` (`inherited` or `standalone-lab`), `backend` and `unrelated_backend` ARM IDs, `tool`, `unrelated_tool`, `direct_denial_code` and a bounded UTC `start` and `end`. Set `caller_sha256` from the same independently reviewed test identity receipt for every case. Set `endpoints` to distinct SHA-256 fingerprints for the exact reviewed `gateway`, `origin` and `unrelated` URL strings. Keep original URLs and the verified identity material in private source evidence. Keep bearer tokens, tool arguments and response payloads out of the projection.
+
+Collect these five arrays from their respective sources. Use `baseline`, `blocked`, `unrelated`, `direct` and `restored` as the request case labels.
+
+| Projection | What to capture |
+| --- | --- |
+| `policy_snapshots` | ARM policy GET for phases `baseline`, `blocked` and `restored`. Project `phase`, exact `resource`, `utc`, `etag` and `xml`. The blocked policy must contain one leading server denial and restoration must preserve the original policy tree. |
+| `policy_writes` | Azure Activity Log entries for `blocked` and `restored`. Project `phase`, `operation_id`, `resource`, `utc`, `operation`, `status` and the independently verified actor `actor_app_id`. Use the exact API-scoped policy resource. [Policy write query](../queries/regional-diagnostics/policy-writes.kql) |
+| `client_calls` | All five cases. Record `case`, `attempt_id`, `utc`, `endpoint_sha256`, `caller_sha256`, `method`, `tool`, `http_status`, `gateway_request_id` and a bounded `tool_result`. For the blocked request include `error_code`, `error_target`, `error_correlation_id` and `error_header_correlation_id`. For direct refusal record the expected `error_code` and leave `gateway_request_id` null. |
+| `gateway_logs` | One exact APIM row per gateway call. Project `case`, `request_id`, `gateway`, `api_id`, `utc`, `http_status` and boolean `sent_backend`. The gateway ID comes from the native APIM request correlation. Keep the separate Agent 365 error correlation from the client response. [APIM request projection](../queries/protected-read/gateway.kql) |
+| `backend_counts` | Independently filter the synthetic tool execution ledger by every `attempt_id` and exact `resource`. Record `case`, `attempt_id`, `resource`, bounded UTC `start` and `end`, `complete_through`, and integer `executions`. Prove source completeness through the window before entering zero. The successful requests before, during and after the block serve as positive controls. |
+
+A successful match proves the five recorded cases for the reviewed caller and endpoints. Obtain separate evidence for every additional approved caller or network path before claiming coverage. A direct endpoint that is unreachable at the network layer needs its own scoped network-denial proof. Off-network traffic to public vendor MCP endpoints remains outside this Azure test.
