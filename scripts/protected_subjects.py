@@ -169,8 +169,20 @@ def readback(graph, root, directory, run):
         if row["accountEnabled"] is not True or row["assignedLicenses"]:
             raise ValueError("subject readback found a disabled or licensed member")
     identity = outputs(root, "identity")["protected_route"]
-    return verify_grants(graph, identity, subjects) | {"run": run, "identity_inputs_sha256": digest(inputs),
-                                                      "verified_utc": utc().isoformat()}
+    verified = verify_grants(graph, identity, subjects)
+    config = {field: guid(identity[field]) for field in (
+        "tenant_id", "catalog_app_id", "records_app_id", "public_client_id",
+    )} | {"subjects": subjects}
+    if config["tenant_id"] != read(root / "binding.json")["tenant_id"]:
+        raise ValueError("sign-in config differs from the bound tenant")
+    login = directory / "login-config.json"
+    if login.exists() or login.is_symlink():
+        if login.is_symlink() or login.stat().st_mode & 0o077 or read(login) != config:
+            raise ValueError("existing login config differs from the verified identity stage")
+    else:
+        checkpoint_once(login, config)
+    return verified | {"run": run, "identity_inputs_sha256": digest(inputs),
+                       "login_config_sha256": digest(login), "verified_utc": utc().isoformat()}
 
 
 def main():

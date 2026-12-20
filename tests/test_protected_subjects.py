@@ -1,11 +1,14 @@
 from copy import deepcopy
+import json
 from pathlib import Path
 import sys
+from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 from uuid import uuid4
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from protected_subjects import check_member, verify_grants
+from protected_subjects import FIELDS, check_member, readback, verify_grants
 
 
 class ProtectedSubjectTests(unittest.TestCase):
@@ -53,3 +56,40 @@ class ProtectedSubjectTests(unittest.TestCase):
                 "userPrincipalName": target["upn"], "userType": "Member"}
         with self.assertRaisesRegex(ValueError, "object ID changed"):
             check_member(user, target, requested_id=self.subjects["A"])
+
+
+    def test_readback_writes_only_verified_browser_config(self):
+        run = "eg-123456789abc"
+        tenant = str(uuid4())
+        targets = {}
+        for label, subject in self.subjects.items():
+            target = {"upn": f"test-{label}@example.onmicrosoft.com", "nickname": f"test-{label}",
+                      "display_name": f"Test subject {label}"}
+            targets[label] = target
+            self.rows[f"/users/{subject}?$select={FIELDS}"] = {
+                "id": subject, "userPrincipalName": target["upn"], "mailNickname": target["nickname"],
+                "displayName": target["display_name"], "userType": "Member",
+                "accountEnabled": True, "assignedLicenses": [],
+            }
+
+        with TemporaryDirectory() as private:
+            root = Path(private)
+            directory = root / "subjects"
+            directory.mkdir(mode=0o700)
+            (root / "binding.json").write_text(json.dumps({"tenant_id": tenant}))
+            (directory / "intent.json").write_text(json.dumps({"run": run, "targets": targets}))
+            (directory / "identity-inputs.json").write_text(json.dumps({"subjects": self.subjects}))
+
+            with patch("protected_subjects.outputs", return_value={"protected_route": self.state | {"tenant_id": tenant}}):
+                graph = lambda _, key, **__: self.rows[key]
+                first = readback(graph, root, directory, run)
+                login = directory / "login-config.json"
+                config = json.loads(login.read_text())
+                self.assertEqual(config, {field: self.state[field] for field in (
+                    "catalog_app_id", "records_app_id", "public_client_id",
+                )} | {"tenant_id": tenant, "subjects": self.subjects})
+                self.assertEqual(login.stat().st_mode & 0o777, 0o600)
+                self.assertEqual(first["login_config_sha256"], readback(graph, root, directory, run)["login_config_sha256"])
+                login.write_text(json.dumps(config | {"tenant_id": str(uuid4())}))
+                with self.assertRaisesRegex(ValueError, "existing login config differs"):
+                    readback(graph, root, directory, run)

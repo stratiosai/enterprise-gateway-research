@@ -28,4 +28,13 @@ After applying the identity stage, run the independent Graph readback and the tw
 python3 scripts/protected_subjects.py verify --run "$RUN"
 ```
 
-The Graph readback requires separate user app-role assignments for Catalog and Records and exact per-user scope grants at both hops. It refuses tenant-wide consent and validates that the two temporary members still have no licenses. The protected-read runner verifies deletion of its run-owned users after Azure teardown. If you use staged deployment or stop at the preflight, tear down the identity stage and then run `python3 scripts/protected_subjects.py cleanup --run "$RUN"`. Teardown confirms both users are absent from the active directory and removes the local starter credential files. [Microsoft Graph user creation](https://learn.microsoft.com/en-us/graph/api/user-post-users?view=graph-rest-1.0)
+The Graph readback writes a private `subjects/login-config.json` from the verified Terraform outputs and exact subjects. Use it for both browser checks.
+
+```sh
+for subject in A B; do
+  python3 scripts/protected_login.py --config ".local/scenarios/$RUN/subjects/login-config.json" \
+    --as-subject "$subject" --timeout-seconds 600 || exit $?
+done
+```
+
+The readback requires separate user app-role assignments for Catalog and Records and exact per-user scope grants at both hops. It refuses tenant-wide consent and validates that the two temporary members still have no licenses. The protected-read runner verifies deletion of its run-owned users after Azure teardown. If you use staged deployment or stop at the preflight, tear down the identity stage and then run `python3 scripts/protected_subjects.py cleanup --run "$RUN"`. Teardown confirms both users are absent from the active directory and removes the local starter credential files. [Microsoft Graph user creation](https://learn.microsoft.com/en-us/graph/api/user-post-users?view=graph-rest-1.0)
