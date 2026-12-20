@@ -13,6 +13,7 @@ from uuid import uuid4
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import protected_evidence
 import protected_pair
+import protected_suspension
 import protected_probe
 
 
@@ -330,3 +331,43 @@ class ProtectedEvidenceTest(unittest.TestCase):
                 with self.subTest(changed=changed), self.assertRaisesRegex(ValueError, "dedicated app-only"):
                     verifier.return_value.validated_claims.return_value = (principal, claims | changed, "discarded")
                     protected_probe.verify_workload_token(identity, fixture, "token")
+
+    def test_scoped_suspension_rejects_a_stale_release_and_checks_five_minute_window(self):
+        now = datetime.now(timezone.utc) - timedelta(minutes=10)
+        when = lambda seconds: now + timedelta(seconds=seconds)
+        run, operator = self.run, str(uuid4())
+        route = {"manifest": {"run": run}, "operator": operator, "opened": now}
+        clean = {"server": [], "tool": [], "subject": [], "client": []}
+        blocked = clean | {"tool": ["read_record"]}
+        base = {"run": run, "operator_id": operator, "runtime_stage": "runtime",
+                "observed_utc": when(1).isoformat(), "etag": "before", "rules": clean}
+        hold = base | {"action": "block", "kind": "tool", "target": "read_record",
+                       "observed_utc": when(6).isoformat(), "decision_utc": when(4).isoformat(),
+                       "readback_utc": when(5).isoformat(), "previous_etag": "before", "etag": "held", "rules": blocked}
+        release = hold | {"action": "release", "observed_utc": when(320).isoformat(),
+                          "decision_utc": when(318).isoformat(), "readback_utc": when(319).isoformat(),
+                          "previous_etag": "held", "etag": "released", "rules": clean}
+        phases = {"baseline": (when(2), when(3), None), "held": (when(8), when(312), when(9)),
+                  "restored": (when(321), when(322), None)}
+        self.assertEqual(protected_suspension.reconcile(phases, base, hold, release, route), 5)
+        with self.assertRaisesRegex(ValueError, "preserve"):
+            protected_suspension.reconcile(phases, base, hold, release | {"previous_etag": "before"}, route)
+        with self.assertRaisesRegex(ValueError, "five-minute"):
+            protected_suspension.reconcile(phases | {"held": (when(8), when(312), when(311))},
+                                           base, hold, release, route)
+
+    def test_suspended_gateway_call_reaches_catalog_but_has_no_records_execution(self):
+        authority = self.sources["authority"]
+        rid = str(uuid4())
+        self.add_policy(rid, "allow", "A", 403)
+        case = {"case": "held", "expected": "deny_suspended", "http": 403, "verified_response": True,
+                "gateway_request": rid, "catalog_call": None, "started": self.stamp, "finished": self.stamp}
+        logs = {"apim": [{"rid": rid, "http": 403, "backend": 403, "sent_backend": True, "event_utc": self.stamp}],
+                "policy": self.sources["traces"][-1:], "application_spans": [],
+                "catalog": [{"gateway_request": rid, "outcome": "deny_suspended", "catalog_call": "",
+                             "record_request": ""}]}
+        result = protected_suspension.runtime_links([case], logs, [], authority, self.run)
+        self.assertEqual(result[0]["outcome"], "deny_suspended")
+        logs["catalog"][0]["record_request"] = str(uuid4())
+        with self.assertRaisesRegex(ValueError, "reached Records"):
+            protected_suspension.runtime_links([case], logs, [], authority, self.run)

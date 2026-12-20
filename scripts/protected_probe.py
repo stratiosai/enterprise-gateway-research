@@ -144,8 +144,9 @@ def initialize(endpoint, token, *, send=None):
     return verify_tool_list(approved, doc)
 
 
-def measure(label, endpoint, token, params, expected):
-    code, gateway_id, doc, marker, start, end = request(endpoint, token, "tools/call", params)
+def measure(label, endpoint, token, params, expected, *, send=None):
+    send = send or request
+    code, gateway_id, doc, marker, start, end = send(endpoint, token, "tools/call", params)
     result = doc.get("result") or {}
     catalog_id = identifier((result.get("_meta") or {}).get("labCallId"))
     content = result.get("content", [])
@@ -158,6 +159,8 @@ def measure(label, endpoint, token, params, expected):
                    and content == [{"type": "text", "text": "Record access denied."}])
     elif expected == "deny_tool":
         correct = code == 403 and doc == {"error": "mcp_policy_denied"}
+    elif expected == "deny_suspended":
+        correct = code == 403 and doc == {"error": "suspended"}
     elif expected == "deny_direct":
         correct = code == 403 and not doc
     else:

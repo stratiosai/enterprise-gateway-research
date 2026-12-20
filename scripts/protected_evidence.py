@@ -132,7 +132,10 @@ def match(probe, gateway_logs, traces, catalog_logs, records, authority):
 
 
 def queries(probe, manifest):
-    cases = known_cases(probe)
+    return queries_for(probe, manifest, known_cases(probe))
+
+
+def queries_for(probe, manifest, cases):
     ids = json.dumps([uid(row["gateway_request"]) for row in cases if row["gateway_request"]])
     start = lab_cost.timestamp(probe["started"])
     finish = lab_cost.timestamp(probe["finished"])
@@ -208,7 +211,14 @@ def policy_scope(directory, manifest):
 
 
 def collect(args, manifest, probe, records, authority):
-    query_set = queries(probe, manifest)
+    def reconcile(data):
+        links = match(probe, data["apim"], data["policy"], data["catalog"], records, authority)
+        return attach_application_spans(links, data["application_spans"], manifest["run"])
+
+    return collect_sources(args, manifest, probe, queries(probe, manifest), reconcile)
+
+
+def collect_sources(args, manifest, probe, query_set, reconcile):
     group = "rg-" + args.run
     workspace = az(manifest, "monitor", "log-analytics", "workspace", "show",
                    "--resource-group", group, "--workspace-name", args.run + "-logs")
@@ -238,8 +248,7 @@ def collect(args, manifest, probe, records, authority):
         try:
             if errors:
                 raise ValueError("one or more Azure log queries failed")
-            links = match(probe, data["apim"], data["policy"], data["catalog"], records, authority)
-            return attach_application_spans(links, data["application_spans"], manifest["run"])
+            return reconcile(data)
         except (ValueError, TypeError, KeyError) as error:
             last_error = error
         if attempt + 1 < args.attempts:

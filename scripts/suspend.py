@@ -12,7 +12,7 @@ from azure.core.exceptions import AzureError
 from azure.data.tables import UpdateMode
 from azure.identity import AzureCliCredential
 
-from scenario import RUNS, az, checkpoint_once, lab_cost, provider_override, read, run_lock, utc, verify_account
+from scenario import RUNS, az, checkpoint_once, guid, lab_cost, provider_override, read, run_lock, utc, verify_account
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from services.shared.suspension import KEYS, ROW, state, table, target, validate
@@ -64,6 +64,8 @@ def main():
     parser.add_argument("--runtime-stage", choices=("runtime", "federation-runtime"), default="runtime")
     parser.add_argument("--target")
     parser.add_argument("--etag")
+    parser.add_argument("--verify-user-operator", action="store_true",
+                        help="verify that the CLI user is the separately assigned security operator")
     parser.add_argument("--out", type=Path, help="New private control receipt path")
     args = parser.parse_args()
     if not re.fullmatch(r"eg-[a-f0-9]{12}", args.run) or provider_override():
@@ -82,7 +84,15 @@ def main():
                     or not runtime.get("security_operator_id")
                     or lab_cost.timestamp(binding["expires_at"]) <= utc()):
                 raise ValueError("requires an active lab with a separately assigned security operator")
-            verify_account(binding, az(binding, "account", "show"))
+            account = az(binding, "account", "show")
+            verify_account(binding, account)
+            operator = None
+            if args.verify_user_operator:
+                if account["user"]["type"] != "user":
+                    raise ValueError("this drill requires a separately assigned human security operator")
+                operator = guid(az(binding, "ad", "signed-in-user", "show", "--query", "id"))
+                if operator != guid(runtime["security_operator_id"]):
+                    raise ValueError("signed-in operator does not match the reviewed runtime assignment")
             credential = AzureCliCredential(tenant_id=binding["tenant_id"],
                                             subscription=binding["subscription_id"], process_timeout=15)
             endpoint = f"https://eg{args.run[3:]}audit.table.core.windows.net"
@@ -93,7 +103,8 @@ def main():
                 checkpoint_once(directory / "suspension-initialized.json",
                                 {"run": args.run, "runtime_stage": args.runtime_stage, "utc": utc().isoformat()})
             if args.out:
-                checkpoint_once(args.out, result | {"runtime_stage": args.runtime_stage})
+                checkpoint_once(args.out, result | {"runtime_stage": args.runtime_stage,
+                                                    "operator_id": operator, "observed_utc": utc().isoformat()})
         print(json.dumps(result))
     except AzureError as error:
         parser.exit(2, f"Suspension request failed ({type(error).__name__}). Check approved scope and current state.\n")

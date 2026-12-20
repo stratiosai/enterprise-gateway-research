@@ -29,6 +29,27 @@ Use the receipt's `decision_utc` as the start of the measured interval. Keep the
 
 The updated readers accept state created with the original three fields. Upgrade all deployed readers before using the four-field client hold format. Keep that state and use a compatible workload revision during rollback. A failed state read denies the operation with a service-unavailable response and requires an incident review before any further release.
 
+## Rehearse a scoped block across both gateways
+
+Provision two separate disposable protected-read routes with the same subject A and B accounts, separate OAuth client registrations, and a separately assigned human security operator on the target route. Use a private evidence directory shared with the operator's distinct Azure CLI session. Initialize each suspension table before publishing. Keep other synthetic traffic out of both routes during this rehearsal so the independent Records windows remain attributable.
+
+```sh
+python3 scripts/protected_suspension.py --platform-run "$PLATFORM_RUN" --domain-run "$DOMAIN_RUN" \
+  --target platform --folder "$PRIVATE_DRILL_DIR"
+```
+
+The tester signs in once as subject A for each gateway. The security operator runs the following phases against `$PLATFORM_RUN`, or uses the domain run if it is the selected target.
+
+| When | Operator action |
+| --- | --- |
+| Tester waits for the initial snapshot | Run `suspend.py status --run "$TARGET_RUN" --verify-user-operator --out "$PRIVATE_DRILL_DIR/initial.json"` and review the returned ETag. |
+| `baseline-captured.json` exists | Run `suspend.py block --run "$TARGET_RUN" --kind tool --target read_record --etag "$INITIAL_ETAG" --verify-user-operator --out "$PRIVATE_DRILL_DIR/block.json"`. |
+| `held-captured.json` exists | Run `suspend.py release --run "$TARGET_RUN" --kind tool --target read_record --etag "$HELD_ETAG" --verify-user-operator --out "$PRIVATE_DRILL_DIR/release.json"`. Use the exact ETag from the block receipt. |
+
+The tester reuses both tokens through all three phases. The scoped denial must arrive within five minutes of the operator decision and the other gateway must complete the same protected read. The source collector requires the exact APIM forwarding status, Catalog hold reason and independent Records outcomes. The denied call must stop before Records. The final receipt binds all six calls and reports zero additions to the primary matrix.
+
+If late ingestion prevents reconciliation after `capture.json` is written, repeat the same command with `--collect-only` while both routes are still active. If the drill stops during the hold, the operator inspects the exact live ETag and reconciles the selected tool before release. Tear down both disposable runs after evidence collection. The APIM and Agent 365 managed policy block still has its own publication-race proof.
+
 ## Protect a gateway-owned block during publication
 
 Use the last reviewed team policy XML as the baseline and a separately reviewed candidate as the proposed policy. The guard reads the exact lab API through ARM. It preserves a leading, unconditional server-wide 403 of the documented shape and stops on unrecognized drift. The default team profile requires a leading `<base />` in all four sections. For the lab fixture that uses a platform-owned inline validator, use `--profile standalone-lab` at plan time. That profile requires and preserves the baseline's leading token validator. The plan binds the profile and exact observed policy. [Team inheritance review](publishing-standard.md#review-inherited-policies) · [Agent 365 server block behavior](https://learn.microsoft.com/en-us/azure/api-management/agent-365)

@@ -37,6 +37,20 @@ def project(records, run, limit):
     return sorted(result, key=lambda entry: (entry["utc"], entry["request_id"]))
 
 
+def read_run_table(manifest, *, limit=100):
+    run = manifest["run"]
+    verify_account(manifest, az(manifest, "account", "show"))
+    suffix = run[3:]
+    endpoint = f"https://eg{suffix}audit.table.core.windows.net"
+    credential = AzureCliCredential(tenant_id=manifest["tenant_id"], subscription=manifest["subscription_id"],
+                                   process_timeout=15)
+    with TableClient(endpoint, "decisions", credential=credential, retry_total=0,
+                     connection_timeout=5, read_timeout=5) as table:
+        rows = project(table.query_entities("PartitionKey eq @run", parameters={"run": run},
+                                            select=SELECT, results_per_page=limit), run, limit)
+    return rows
+
+
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
@@ -50,15 +64,7 @@ def main():
         manifest = read(RUNS / args.run / "binding.json")
         if manifest["run"] != args.run:
             raise ValueError("run binding mismatch")
-        verify_account(manifest, az(manifest, "account", "show"))
-        suffix = args.run[3:]
-        endpoint = f"https://eg{suffix}audit.table.core.windows.net"
-        credential = AzureCliCredential(tenant_id=manifest["tenant_id"], subscription=manifest["subscription_id"],
-                                       process_timeout=15)
-        with TableClient(endpoint, "decisions", credential=credential, retry_total=0,
-                         connection_timeout=5, read_timeout=5) as table:
-            rows = project(table.query_entities("PartitionKey eq @run", parameters={"run": args.run},
-                                                select=SELECT, results_per_page=args.limit), args.run, args.limit)
+        rows = read_run_table(manifest, limit=args.limit)
         if not rows:
             raise ValueError("no Records decisions came back for the run")
         directory = ROOT / "evidence" / args.run
