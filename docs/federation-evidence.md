@@ -1,6 +1,6 @@
 # Reconcile the two-gateway replay
 
-Prove that a central platform team and a federated domain team enforce the same tool contract on independently operated gateways. Microsoft Foundry, Copilot Studio and Codex desktop each make three calls through each gateway. Reader can look up the approved model repository, Reader is denied search before the backend and Analyst can search. The 18 primary cases should represent 12 successful requests and six refusals. The backend must independently record one execution for each grant and zero for each refusal.
+Prove that a central platform team and a federated domain team enforce the same tool contract on independently operated gateways. Microsoft Foundry, Copilot Studio and Codex desktop each make three calls through each gateway. Reader can look up the approved model repository, Reader is denied search before the backend and Analyst can search. The 18 primary cases should represent 12 successful requests and six refusals. The backend must independently record one arrival and completion for each grant and zero arrivals for each refusal.
 
 ## Prepare the run
 
@@ -41,6 +41,22 @@ The collector verifies both subscription accounts, reads the bound workspaces an
 
 The pinned Observable-MCP policy validates an Entra audience and tool argument constraints but does not emit the observed audience or exact argument digest in the decision trace. The federation route must log `audience` from the validated token and `argumentsSha256` from the observed normalized JSON, including for the pre-forward role denial. Deploy a policy digest in `policyVersion`. Capture the exact client case reference in the decision and retain the actual client result. Use the APIM diagnostic path to record forwarding indicators, and separately count real backend execution. Keep payload, token and credential values out of this telemetry. The collector leaves legacy events without these fields unresolved.
 
+## Deploy and read the independent backend ledger
+
+The [optional runtime Terraform configuration](../infra/lab/runtime/federation.tf) deploys the synthetic MCP origin separately in each disposable subscription. It reuses that run's Consumption container environment, immutable image, and storage account. The container uses a dedicated managed identity and table-scoped data access. The independent reviewer gets table read access. Keep the existing protected-record runtime off for this specific tool matrix unless already needed by a separately costed test.
+
+After preparing and reviewing the two lab foundations under the cost and budget controls, supply the runtime's `federation` object with the image digest, Entra resource application ID as `audience`, approved public and hosted OAuth client IDs as `clients`, and the dedicated gateway managed identity's application and object IDs. Use the `federation_backend` Terraform output to bind the origin and exact table. The APIM route must request its own `Gateway.Forward` token for the fixture audience, inject it in `X-Catalog-Gateway-Authorization`, overwrite `X-MCP-Request-ID` with the APIM request ID, and preserve the approved caller bearer token for separate backend authorization. Exercise the gateway-to-origin path before running all client cases. The origin returns synthetic GPT-2 catalog content and does not query Hugging Face. Retain the distinction between this case matrix and the real external backend evidence.
+
+Use a private backend collection JSON object with UTC `start`, `end` and `routes`. Each route needs the Terraform `table_id` and the same `counter_source` as the matrix binding. Close the evidence window at least two minutes after the gateway decisions, and pass the exact attempts file previously passed to the Azure collector.
+
+```sh
+python3 scripts/scenario.py federation collect-backend --bindings "$BINDINGS_JSON" \
+  --bundle "$ATTEMPTS_JSON" --collection "$BACKEND_COLLECTION_JSON" \
+  --azure-receipt "$AZURE_RECEIPT_JSON" --out "$BACKEND_RECEIPT_JSON"
+```
+
+The backend records arrivals before independently evaluating the caller's role. Thus a search that APIM mistakenly forwards still counts as an arrival even if the origin rejects it. The origin records a completion before returning a successful tool result. Each server execution gets a distinct event ID. The collector binds its reads to the exact gateway receipt and Table partition, and requires a positive control on each route before returning zero-arrival claims. Merge the reviewed Azure artifact's `gateway` array and the backend artifact's `backend` array into the attempted-call bundle before running `verify`.
+
 ## Receipt import contract
 
 The bundle is a JSON object with `environment` from the binding and the three arrays below. Use lowercase APIM resource IDs and canonical UUID strings for binding-derived IDs. Each `source_ref` points to the raw record, private query result, or scoped evidence object underpinning that specific observation. The verifier requires separate references from the client, gateway and independent backend.
@@ -49,7 +65,7 @@ The bundle is a JSON object with `environment` from the binding and the three ar
 | --- | --- |
 | `attempts` | `slot` from the plan, `attempt_id`, boolean `primary`, `surface`, `actor_id`, `client_id`, `connection_ref`, `tool`, `arguments_sha256`, `session_ref`, `request_id`, `case_ref`, `status`, `protocol_result` and `source_ref`. For a primary, use independent client or runtime receipt evidence for `tool_result` or `tool_denied`. Use a null `request_id` only for a retry whose request could not be matched. |
 | `gateway` | `request_id`, `case_ref`, `tenant_id`, `subscription_id`, `gateway_id`, `actor_id`, `client_id`, `audience`, `role`, `tool`, `arguments_sha256`, `policy_revision`, `status`, boolean `forwarded`, `decision`, lower-hex `trace_id` and `span_id`, offset-aware `timestamp`, and `source_ref`. A primary decision is `allow` or `deny_before_forward`. |
-| `backend` | `request_id`, `gateway_id`, `counter_source`, integer `calls`, offset-aware `window_start` and `window_end`, boolean `window_complete`, and `source_ref`. |
+| `backend` | `request_id`, `gateway_id`, `counter_source`, integer `calls` (arrivals) and `completed`, offset-aware `window_start` and `window_end`, boolean `window_complete`, and `source_ref`. |
 
 Produce the argument digest from the actual recorded tool arguments using sorted-key, compact JSON with Python's default ASCII escaping and UTF-8 bytes, then hash the bytes with SHA-256. The approved arguments come from the existing [probe](../scripts/probe.py). When only the policy decision or prompt is visible, keep the argument evidence unresolved. Never copy the planned hash into a receipt as a substitute for actual arguments.
 
@@ -63,4 +79,4 @@ For each absence claim, query the independent backend recorder using the exact g
 - [ ] Connect a designated denial to the security incident and API Center deployment where required. Record Agent 365, Purview, Sentinel/Defender and endpoint joins with their own evidence and scope. Where a product feed cannot link a particular call, record that gap explicitly.
 - [ ] Verify cleanup after exporting the allowed evidence.
 
-The CLI tests prove local ingestion, the bounded two-subscription Azure collection flow with mocked service replies, and all 18 expected outcomes with synthetic receipts. It also rejects mismatched subscriptions, actors, policy revisions and case references, incomplete counter windows, reused request IDs and unassigned receipts. Live M08 acceptance still needs approved test identities, the two active gateway routes, three real client sessions and reviewed source exports. The verifier validates receipt consistency. Independent review is required for source authenticity and the broader cross-product coverage.
+The CLI tests prove local ingestion, the bounded two-subscription Azure collection flow with mocked service replies, the synthetic origin and ledger, and all 18 expected outcomes with synthetic receipts. It also rejects mismatched subscriptions, actors, policy revisions and case references, incomplete counter windows, reused request IDs and unassigned receipts. Live M08 acceptance still needs approved test identities, the two active gateway routes, three real client sessions and reviewed source exports. The verifier validates receipt consistency. Independent review is required for source authenticity and the broader cross-product coverage.

@@ -13,8 +13,14 @@ variable "digest" { type = string }
 variable "external_ingress" { type = bool }
 variable "factory" { type = string }
 variable "environment" { type = map(string) }
-variable "credential_env" { type = string }
-variable "secret_id" { type = string }
+variable "credential_env" {
+  type    = string
+  default = null
+}
+variable "secret_id" {
+  type    = string
+  default = null
+}
 variable "tags" { type = map(string) }
 
 resource "azurerm_container_app" "service" {
@@ -34,10 +40,20 @@ resource "azurerm_container_app" "service" {
     identity = var.identity
   }
 
-  secret {
-    name                = "credential"
-    identity            = var.identity
-    key_vault_secret_id = var.secret_id
+  dynamic "secret" {
+    for_each = var.secret_id == null ? [] : [var.secret_id]
+    content {
+      name                = "credential"
+      identity            = var.identity
+      key_vault_secret_id = secret.value
+    }
+  }
+
+  lifecycle {
+    precondition {
+      condition     = (var.credential_env == null) == (var.secret_id == null)
+      error_message = "The credential environment name and Key Vault secret must be supplied together."
+    }
   }
 
   ingress {
@@ -70,9 +86,12 @@ resource "azurerm_container_app" "service" {
         }
       }
 
-      env {
-        name        = var.credential_env
-        secret_name = "credential"
+      dynamic "env" {
+        for_each = var.credential_env == null ? [] : [var.credential_env]
+        content {
+          name        = env.value
+          secret_name = "credential"
+        }
       }
 
       readiness_probe {

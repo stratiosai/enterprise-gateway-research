@@ -54,7 +54,7 @@ def fixture():
                         span_id=f"{index:016x}", forwarded=allowed, source_ref=f"apim/{index}",
                         decision="allow" if allowed else "deny_before_forward", timestamp="2026-12-19T18:00:00Z")
         counter = dict(request_id=attempt["request_id"], gateway_id=case["gateway_id"],
-                       counter_source=case["counter_source"], calls=int(allowed), source_ref=f"backend/{index}",
+                       counter_source=case["counter_source"], calls=int(allowed), completed=int(allowed), source_ref=f"backend/{index}",
                        window_complete=True, window_start="2026-12-19T17:59:50Z", window_end="2026-12-19T18:01:20Z")
         for key, row in zip(("attempts", "gateway", "backend"), (attempt, decision, counter)):
             bundle[key].append(row)

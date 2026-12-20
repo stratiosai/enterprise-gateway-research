@@ -34,13 +34,16 @@ class TableDecisions:
         return {"attempted": attempted, "completed": completed}
 
 
-def managed_decisions(endpoint, run, client_id):
+def managed_table(endpoint, table, client_id):
     parts = urlsplit(endpoint)
     if (parts.scheme != "https" or not re.fullmatch(r"[a-z0-9]{3,24}\.table\.core\.windows\.net", parts.netloc)
             or parts.path not in ("", "/") or parts.query or parts.fragment):
         raise ValueError("audit endpoint must be an Azure public-cloud table service")
     credential = ManagedIdentityCredential(client_id=client_id, retry_total=0, connection_timeout=3,
                                            read_timeout=3)
-    client = TableClient(endpoint, "decisions", credential=credential,
-                         connection_timeout=3, read_timeout=3, retry_total=0)
-    return TableDecisions(client, run)
+    return TableClient(endpoint, table, credential=credential,
+                       connection_timeout=3, read_timeout=3, retry_total=0)
+
+
+def managed_decisions(endpoint, run, client_id):
+    return TableDecisions(managed_table(endpoint, "decisions", client_id), run)

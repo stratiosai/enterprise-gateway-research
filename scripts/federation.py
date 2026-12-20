@@ -148,7 +148,9 @@ def reconcile(plan, bundle):
         require(counter["window_complete"] is True and first < timestamp(decision["timestamp"]) < last,
                 f"{label} counter window is incomplete")
         calls = counter["calls"]
-        require(type(calls) is int and calls >= 0, f"{label} has an invalid backend count")
+        completed = counter["completed"]
+        require(type(calls) is type(completed) is int and 0 <= completed <= calls,
+                f"{label} has invalid backend counts")
 
         # A denied-role retry may fail earlier, but must never reach the backend.
         if wanted["status"] == 403:
@@ -156,7 +158,7 @@ def reconcile(plan, bundle):
         if attempt["primary"]:
             allowed = wanted["status"] == 200
             require(attempt["status"] == decision["status"] == wanted["status"]
-                    and decision["forwarded"] is allowed and calls == int(allowed)
+                    and decision["forwarded"] is allowed and calls == completed == int(allowed)
                     and decision["decision"] == ("allow" if allowed else "deny_before_forward")
                     and attempt["protocol_result"] == ("tool_result" if allowed else "tool_denied"),
                     f"{label} did not prove the expected tool result")
@@ -181,21 +183,23 @@ def read(path):
 
 def main(argv):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["plan", "collect-azure", "verify"])
+    parser.add_argument("action", choices=["plan", "collect-azure", "collect-backend", "verify"])
     parser.add_argument("--bindings", required=True, type=Path)
     parser.add_argument("--bundle", type=Path)
     parser.add_argument("--collection", type=Path)
+    parser.add_argument("--azure-receipt", type=Path)
     parser.add_argument("--out", required=True, type=Path)
     args = parser.parse_args(argv)
     try:
         require((args.bundle is not None) == (args.action != "plan"), "--bundle is required for collection and verification")
-        require((args.collection is not None) == (args.action == "collect-azure"),
-                "--collection is required only for collect-azure")
+        collect_action = args.action in ("collect-azure", "collect-backend")
+        require((args.collection is not None) == collect_action, "--collection is required for collection")
+        require((args.azure_receipt is not None) == (args.action == "collect-backend"),
+                "--azure-receipt is required only for collect-backend")
         binding, binding_digest = read(args.bindings)
         result = make_plan(binding)
         incomplete = False
-        if args.action == "collect-azure":
-            from federation_azure import collect
+        if collect_action:
             from tenant_preflight import ReadFailure
 
             approved_tenant = guid(os.environ["LAB_TENANT"])
@@ -208,7 +212,18 @@ def main(argv):
             bundle, bundle_digest = read(args.bundle)
             require(bundle["environment"] == result["environment"], "collection bundle environment mismatch")
             try:
-                result = collect(result, config, bundle["attempts"])
+                if args.action == "collect-azure":
+                    from federation_azure import collect
+                    result = collect(result, config, bundle["attempts"])
+                else:
+                    from federation_backend import collect
+                    azure, azure_digest = read(args.azure_receipt)
+                    require(azure["environment"] == "lab" and not azure["gaps"]
+                            and azure["bindings_sha256"] == binding_digest
+                            and azure["bundle_sha256"] == bundle_digest,
+                            "Azure receipt must cover this same binding and attempt bundle with no gaps")
+                    result = collect(result, config, bundle["attempts"], azure["gateway"])
+                    result["azure_receipt_sha256"] = azure_digest
             except ReadFailure as error:
                 raise ValueError(f"Azure account read: {error.state}") from None
             result.update(environment="lab", bundle_sha256=bundle_digest, collection_sha256=config_digest)
