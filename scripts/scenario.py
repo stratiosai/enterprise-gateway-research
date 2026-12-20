@@ -265,6 +265,9 @@ def provider_override():
 
 def main():
     os.umask(0o077)
+    if sys.argv[1:2] == ["federation"]:
+        from federation import main as federation
+        return federation(sys.argv[2:])
     if provider_override():
         print("Unset alternate Terraform and Azure provider credentials or configuration.", file=sys.stderr)
         return 2
