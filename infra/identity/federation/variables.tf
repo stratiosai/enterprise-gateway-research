@@ -31,15 +31,18 @@ variable "actors" {
 variable "clients" {
   type = map(object({
     kind         = string
-    redirect_uri = string
+    redirect_uri = optional(string)
   }))
   validation {
     condition = toset(keys(var.clients)) == toset(["foundry", "studio", "codex-desktop"]) && alltrue([
       for client in values(var.clients) : (
-        client.kind == "web" ? can(regex("^https://[a-zA-Z0-9.-]+(:[0-9]+)?(/[^#*[:space:]]*)?$", client.redirect_uri)) :
-        client.kind == "public" && can(regex("^http://localhost(:[0-9]+)?(/[^#*[:space:]]*)?$", client.redirect_uri))
+        client.kind == "web" ? (
+          client.redirect_uri == null || can(regex("^https://[a-zA-Z0-9.-]+(:[0-9]+)?(/[^#*[:space:]]*)?$", client.redirect_uri))
+          ) : (
+          client.kind == "public" && can(regex("^http://localhost(:[0-9]+)?(/[^#*[:space:]]*)?$", client.redirect_uri))
+        )
       )
     ])
-    error_message = "Supply one exact HTTPS web callback or localhost public client callback for each real client surface."
+    error_message = "Supply an exact HTTPS web callback when known, and an exact localhost callback for each public client."
   }
 }

@@ -9,7 +9,7 @@ Use a private copy of the identity root and its sibling `resource-api` module. S
 | `run` | Unique disposable run ID for this gateway |
 | `tenant_id` | Approved lab tenant UUID |
 | `actors` | Object with approved `reader` and `analyst` Entra user object IDs |
-| `clients` | Object with `foundry`, `studio`, and `codex-desktop`; each entry is `{"kind":"web","redirect_uri":"https://..."}` or `{"kind":"public","redirect_uri":"http://localhost..."}`. Use the exact approved native connector or bridge callback for the selected client. |
+| `clients` | Object with `foundry`, `studio`, and `codex-desktop`; each entry is `{"kind":"web","redirect_uri":"https://..."}` or `{"kind":"public","redirect_uri":"http://localhost..."}`. A hosted web client may initially omit its redirect URI while its connector generates the exact callback. The public client's approved localhost callback is required at bootstrap. |
 
 This registration root creates no test users, client secrets or licenses. If a connector needs a confidential client, its approving identity owner issues a short-lived credential through the approved secure store and configures it in that connector. Never add the secret to these Terraform inputs. Keep raw Terraform state, plan, IDs, and Graph readback in authorized private storage. Keep the application's foundry, studio, and desktop connections separately bound in the replay manifest. If a native product requires a different Entra trust or connection pattern, record that product dependency before approving the registration.
 

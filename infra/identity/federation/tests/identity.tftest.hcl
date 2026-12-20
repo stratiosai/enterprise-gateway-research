@@ -11,9 +11,25 @@ mock_provider "azuread" {
       user_type       = "Member"
     }
   }
+  mock_resource "azuread_application" {
+    defaults = {
+      id        = "/applications/01234567-0123-0123-0123-012345678901"
+      client_id = "aabbccdd-0123-0123-0123-012345678901"
+      object_id = "01234567-0123-0123-0123-012345678901"
+    }
+  }
+  mock_resource "azuread_service_principal" {
+    defaults = {
+      object_id = "11234567-0123-0123-0123-012345678901"
+    }
+  }
 }
 
-mock_provider "random" {}
+mock_provider "random" {
+  mock_resource "random_uuid" {
+    defaults = { result = "22222222-0123-0123-0123-012345678901" }
+  }
+}
 
 variables {
   run       = "eg-123456789abc"
@@ -68,4 +84,36 @@ run "reject_unpinned_callback" {
     }
   }
   expect_failures = [var.clients]
+}
+
+run "bootstrap_without_hosted_callbacks" {
+  command = apply
+
+  variables {
+    clients = {
+      foundry         = { kind = "web" }
+      studio          = { kind = "web" }
+      "codex-desktop" = { kind = "public", redirect_uri = "http://localhost" }
+    }
+  }
+
+  assert {
+    condition = (
+      length(one(azuread_application.client["foundry"].web).redirect_uris) == 0 &&
+      length(one(azuread_application.client["studio"].web).redirect_uris) == 0 &&
+      length(one(azuread_application.client["codex-desktop"].public_client).redirect_uris) == 1
+    )
+    error_message = "The hosted apps can be staged before their connectors return the exact callback."
+  }
+}
+
+run "bind_hosted_callbacks" {
+  command = plan
+  assert {
+    condition = (
+      one(azuread_application.client["foundry"].web).redirect_uris == toset(["https://foundry.example/oauth/callback"]) &&
+      one(azuread_application.client["studio"].web).redirect_uris == toset(["https://studio.example/oauth/callback"])
+    )
+    error_message = "Only populate the hosted apps with the reviewed native connector callbacks."
+  }
 }

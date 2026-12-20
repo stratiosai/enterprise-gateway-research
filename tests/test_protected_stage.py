@@ -173,3 +173,25 @@ class FederationStageTest(unittest.TestCase):
         })
         with self.assertRaisesRegex(ValueError, "outside the federation route"):
             protected_stage.review_removal({"resource_changes": [row]}, manifest, "detach", {}, federation=True)
+
+
+class FederationCallbackTest(unittest.TestCase):
+    def test_only_previously_empty_redirects_can_be_bound(self):
+        manifest = {"run": "eg-123456789abc"}
+        uri = "https://fixture.example/oauth"
+        parameters = {"clients": {"foundry": {"kind": "web", "redirect_uri": uri}}}
+        before = {"display_name": "eg-123456789abc-foundry", "sign_in_audience": "AzureADMyOrg",
+                  "web": [{"redirect_uris": [], "logout_url": None}]}
+        after = before | {"web": [before["web"][0] | {"redirect_uris": [uri]}]}
+        row = ProtectedStageTest.change("azuread_application", after)
+        row.update(address='azuread_application.client["foundry"]', index="foundry")
+        row["change"].update(actions=["update"], before=before)
+        plan = {"variables": {"clients": {"value": parameters["clients"]}}, "resource_changes": [row]}
+        self.assertEqual(protected_stage.review(plan, "federation-callbacks", manifest, parameters), [row["address"]])
+        after["sign_in_audience"] = "AzureADMultipleOrgs"
+        with self.assertRaisesRegex(ValueError, "previously empty"):
+            protected_stage.review(plan, "federation-callbacks", manifest, parameters)
+        after["sign_in_audience"] = "AzureADMyOrg"
+        before["web"][0]["redirect_uris"] = ["https://original.example/oauth"]
+        with self.assertRaisesRegex(ValueError, "previously empty"):
+            protected_stage.review(plan, "federation-callbacks", manifest, parameters)

@@ -77,6 +77,7 @@ FOUNDATION_CREATES = {
 
 FEDERATION_STAGES = {
     "federation-identity": ("infra/identity/federation", None, "identity", {"actors", "clients"}),
+    "federation-callbacks": ("infra/identity/federation", "federation-identity", "identity", {"callbacks"}),
     "federation-gateway": ("infra/lab/protected", "federation-identity", "gateway", set()),
     "federation-runtime": ("infra/lab/runtime", "federation-gateway", "runtime", ROOT_FIELDS["runtime"]),
     "federation-publish-runtime": ("infra/lab/runtime", "federation-runtime", "publish-runtime", set()),
@@ -197,10 +198,36 @@ def cloud_preflight(manifest):
     return confirmed
 
 
+def review_callbacks(plan, manifest, parameters):
+    updated = []
+    clients = parameters["clients"]
+    for row in plan.get("resource_changes", []):
+        change = row["change"]
+        if change["actions"] == ["no-op"] or (row["mode"] == "data" and change["actions"] == ["read"]):
+            continue
+        client = row.get("index")
+        if (row["mode"] != "managed" or row["type"] != "azuread_application" or client not in clients
+                or row["address"] != f'azuread_application.client["{client}"]' or change["actions"] != ["update"]):
+            raise ValueError("callback stage attempted a change outside the two hosted client registrations")
+        before, after = change["before"], change["after"]
+        if (before["display_name"] != f"{manifest['run']}-{client}" or clients[client]["kind"] != "web"
+                or {key: value for key, value in before.items() if key != "web"} !=
+                {key: value for key, value in after.items() if key != "web"} or len(before["web"]) != 1
+                or after["web"] != [before["web"][0] | {"redirect_uris": [clients[client]["redirect_uri"]]}]
+                or before["web"][0]["redirect_uris"]):
+            raise ValueError("only a previously empty hosted redirect URI can be bound")
+        updated.append(row["address"])
+    if not updated:
+        raise ValueError("callback stage has no new hosted redirects")
+    return sorted(updated)
+
+
 def review(plan, stage, manifest, parameters):
     planned = {name: entry["value"] for name, entry in plan["variables"].items()}
     if planned != parameters:
         raise ValueError("Terraform plan variables differ from the inspected input")
+    if stage == "federation-callbacks":
+        return review_callbacks(plan, manifest, parameters)
     added = []
     types = set()
     for item in plan.get("resource_changes", []):
@@ -284,6 +311,16 @@ def stage_inputs(directory, manifest, stage, supplied):
         if set(actors) != {"reader", "analyst"} or len(set(actors.values())) != 2 or set(clients) != set(CLIENTS):
             raise ValueError("supply two approved actors and the three named client configurations")
         return common | {"actors": actors, "clients": clients}
+    if stage == "federation-callbacks":
+        identity = read(directory / "federation-identity.inputs.json")
+        clients = identity["clients"]
+        missing = {name for name, config in clients.items() if config["kind"] == "web" and not config.get("redirect_uri")}
+        if not missing or set(supplied["callbacks"]) != missing:
+            raise ValueError("supply each previously missing hosted callback exactly once")
+        return identity | {"clients": {
+            name: config | {"redirect_uri": supplied["callbacks"][name]} if name in missing else config
+            for name, config in clients.items()
+        }}
     if stage == "identity":
         subjects = supplied["subjects"]
         if set(subjects) != {"A", "B"} or len({guid(value) for value in subjects.values()}) != 2:
@@ -378,7 +415,8 @@ def plan_stage(directory, manifest, stage, supplied):
     command("terraform", "init", "-input=false", "-lockfile=readonly", cwd=work)
     command("terraform", "plan", "-input=false", f"-var-file={params_file}", f"-out={saved.name}", cwd=work)
     addresses = review(terraform_json(work, "show", "-json", saved.name), stage, manifest, params)
-    return {"stage": stage, "plan_sha256": digest(saved), "creates": addresses}
+    action = "updates" if stage == "federation-callbacks" else "creates"
+    return {"stage": stage, "plan_sha256": digest(saved), action: addresses}
 
 
 def apply_stage(directory, manifest, stage, reviewed_digest):
@@ -399,7 +437,8 @@ def apply_stage(directory, manifest, stage, reviewed_digest):
     write_once(directory / f"{stage}.started.json", {"utc": now.isoformat(), "sha256": reviewed_digest})
     command("terraform", "apply", "-input=false", saved.name, cwd=work,
             timeout=min(int(lease.total_seconds()) - 120, 3600))
-    receipt = {"stage": stage, "utc": utc().isoformat(), "sha256": reviewed_digest, "creates": addresses}
+    action = "updates" if stage == "federation-callbacks" else "creates"
+    receipt = {"stage": stage, "utc": utc().isoformat(), "sha256": reviewed_digest, action: addresses}
     write_once(directory / f"{stage}.applied.json", receipt)
     return receipt
 
@@ -527,6 +566,8 @@ def cleanup_stages(directory, manifest):
         variables = directory / f"{root}.inputs.json"
         if stage == "runtime" and (directory / f"{prefix}publish-runtime.inputs.json").exists():
             variables = directory / f"{prefix}publish-runtime.inputs.json"
+        if stage == "identity" and federation and (directory / "federation-callbacks.inputs.json").exists():
+            variables = directory / "federation-callbacks.inputs.json"
         flags = () if stage == "detach" else ("-destroy",)
         filename = f"cleanup-{stage}.tfplan"
         command("terraform", "plan", "-input=false", f"-var-file={variables}",

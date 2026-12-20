@@ -63,6 +63,7 @@ def verify(identity, actors, gateway, fetch):
         app = fetch(f"{GRAPH}/applications/{object_id}?$select=id,appId,signInAudience,publicClient,web,spa")
         mode = {"public": "publicClient", "web": "web"}[binding["registration"]]
         callbacks = {key: (app.get(key) or {}).get("redirectUris", []) for key in ("publicClient", "web", "spa")}
+        require(binding["redirect_uri"], f"{surface}: hosted callback still needs approval and binding")
         require(app["id"] == object_id and app["appId"] == client_id and app["signInAudience"] == "AzureADMyOrg"
                 and callbacks[mode] == [binding["redirect_uri"]]
                 and not any(uris for key, uris in callbacks.items() if key != mode),

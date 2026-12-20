@@ -72,7 +72,7 @@ resource "azuread_application" "client" {
   dynamic "web" {
     for_each = each.value.kind == "web" ? [each.value.redirect_uri] : []
     content {
-      redirect_uris = [web.value]
+      redirect_uris = web.value == null ? [] : [web.value]
     }
   }
 
