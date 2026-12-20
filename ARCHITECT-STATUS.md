@@ -8,11 +8,11 @@
 
 ## What we have established
 
-**4 of 97 tasks complete · 0 of 23 cloud decisions verified in this campaign.** The [local run](docs/local-proof.md) sent 24 client requests through two simulated gateways. The 18-case matrix produced 12 allows and 6 refusals. Two users reached the same tool. Only one read the record. The other four checks covered invalid identity, unknown tool and suspension on both paths. Both pinned transport Terraform roots validated offline. The separate lab budget foundation was planned and applied in East US. Azure confirmed USD billing and the configured $25 and $50 actual-spend alerts. The Records ACL and Catalog handler now have local tests. The Entra root validates and its mocked plan binds both scopes to exactly two subjects. The Developer APIM foundation and route configuration pass mocked plans. Catalog now verifies a separate gateway workload token. The Consumption runtime passes mocked plans and the Linux AMD64 Records image starts locally. The stage runner now binds the cost estimate, checks both live budget alerts before deployment, and validates teardown scope. The protected probe and evidence join have local tests for the expected allow and deny cases. The live workload, browser sign-ins and gateway proof remain open.
+**5 of 97 tasks complete · 0 of 23 cloud decisions verified in this campaign.** The [local run](docs/local-proof.md) sent 24 client requests through two simulated gateways. The 18-case matrix produced 12 allows and 6 refusals. Two users reached the same tool. Only one read the record. The other four checks covered invalid identity, unknown tool and suspension on both paths. Both pinned transport Terraform roots validated offline. The separate lab budget foundation was planned and applied in East US. Azure confirmed USD billing and the configured $25 and $50 actual-spend alerts. The Records ACL and Catalog handler now have local tests. The Entra root validates and its mocked plan binds both scopes to exactly two subjects. The Developer APIM foundation and route configuration pass mocked plans. Catalog now verifies a separate gateway workload token. The Consumption runtime passes mocked plans and the Linux AMD64 Records image starts locally. The stage runner now binds the cost estimate, checks both live budget alerts before deployment, and validates teardown scope. The protected probe and evidence join have local tests for the expected allow and deny cases. The live workload, browser sign-ins and gateway proof remain open.
 
 | [Decision IDs](plans.md#acceptance-contracts) | Current evidence and next acceptance test |
 |---|---|
-| 01, 03, 05, 08, 10 | Two simulated routes and a verified Free catalog foundation in East US. Prove [Azure API Center](plans.md#azure-api-center-implementation) discovery, scoped publishing, drift detection and independent retirement. Use Free with Developer or Basic v2; Standard can be no-additional-cost only while linked to eligible APIM. |
+| 01, 03, 05, 08, 10 | Two simulated routes, a verified Free catalog foundation in East US, and local manifest and inventory drift checks. Prove [Azure API Center](plans.md#azure-api-center-implementation) discovery, scoped publishing, drift detection and independent retirement. Use Free with Developer or Basic v2; Standard can be no-additional-cost only while linked to eligible APIM. |
 | 02, 09, 15, 22 | Local record checks. Prove delegated and app-only rights, single-use writes and offboarding with Entra. |
 | 04, 07, 14, 17, 21 | Design only. Test private origins, streaming, regional failure, client continuity and safe reversal. |
 | 06, 16, 19, 20 | Collection scripts ready for trial. Match 18 real calls across two subscriptions, scoped logs and a linked incident. |
@@ -27,7 +27,7 @@ Run the demo, plan check and offline tests from the checkout with Python 3.11+.
 python3 scripts/demo.py
 python3 scripts/verify.py
 python3 -m venv .local/service-tests
-.local/service-tests/bin/python -m pip install -r services/requirements.txt
+.local/service-tests/bin/python -m pip install -r services/requirements.txt -r scripts/requirements-publishing.txt
 .local/service-tests/bin/python -m unittest discover -s tests -v
 ```
 

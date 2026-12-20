@@ -20,7 +20,7 @@
 
 ## Minimum submission and evidence
 
-Use the [catalog example](../examples/catalog.yaml) for a starting point. It is a discussion example. The following additional operating details are required for the proposed pilot review.
+Use the [catalog example](../examples/catalog.yaml) for a starting point. It validates as a synthetic design submission. The following operating details are required for pilot review.
 
 | Submission | Expected behavior | Evidence before release |
 |---|---|---|
@@ -51,3 +51,20 @@ Keep bearer tokens, secrets, prompts, raw arguments, document contents and respo
 - **Exceptions** record the affected route, rationale, compensating controls, accountable approver, expiry, monitoring and rollback. Review the affected service at expiry. Avoid altering the enterprise baseline to accommodate one team.
 - **Drift and emergencies** require a defined escalation path. Agree on a suspension time target before the exercise. Test it on the central and independent paths, including existing sessions, then verify safe restoration.
 - **Pilot scorecard** should compare onboarding lead time, manual approvals, policy compliance, exact trace coverage, ambiguous joins, recovery time, cost per successful operation and time to revoke. Report separate results for each gateway and client.
+
+
+## Validate and review a submission
+
+Install the [publishing dependencies](../scripts/requirements-publishing.txt). Validate a design or generate a neutral release plan using the [catalog schema](../schemas/catalog.schema.json).
+
+```sh
+python3 scripts/publish.py validate examples/catalog.yaml
+python3 scripts/publish.py plan "$MANIFEST" --registry "$APPROVED_REGISTRY" --out "$PRIVATE_PLAN"
+python3 scripts/catalog.py diff --run "$RUN" --plan "$PRIVATE_PLAN"
+```
+
+Design validation permits the sample's synthetic coordinates. A promotion plan requires resolved controls and exact references in the separately maintained platform registry. The platform owns that registry. Store it under protected review. It maps each team to its grant owner, support queue, suspension contact, approved processing regions and rate, concurrency and cost limits. It also maps each hostname to an owner, gateway, permitted exposure and transports. Each backend entry declares its owner, kind, processing regions, exact authorization metadata and reviewed tool contracts. Each workspace has an owner, region and retention ceiling. Record installed routes so the validator can detect overlap before a new release.
+
+The plan records hashes of the manifest and the reviewed registry. Platform reviewers can use the hashes to check which inputs were evaluated. CI still needs to bind the reviewed plan to the Terraform and APIM release. The catalog diff reads the run-owned Free API Center, follows only same-scope pagination, and checks active MCP endpoints, owner and support against the planned inventory. It expects catalog metadata keys `owner` and `supportQueue` to be registered by the operator. Catalog publishing, version changes, retirement and live authorization are separate gates. The diff does not grant access or call a tool.
+
+Local tests cover approved and unresolved declarations, overlapping routes, raw logging controls, permission expansion, tool drift, bounded API Center pagination, and detection of missing and duplicate assets. A live MCP catalog asset remains unverified.

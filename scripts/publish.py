@@ -1,0 +1,192 @@
+"""Validate a team catalog declaration and emit a promotion plan for review."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+from uuid import UUID
+
+from jsonschema import Draft202012Validator, ValidationError
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+SIZE_LIMIT = 256 * 1024
+TRANSPORTS = {
+    "web": {"web-session"}, "api": {"https-json"}, "model": {"https-json", "streamable-http-sse"},
+    "mcp": {"streamable-http", "streamable-http-sse"},
+}
+
+
+class UniqueYaml(yaml.SafeLoader):
+    def construct_mapping(self, node, deep=False):
+        mapping = {}
+        for key_node, value_node in node.value:
+            key = self.construct_object(key_node, deep=deep)
+            if not isinstance(key, str) or key in mapping:
+                raise ValueError("YAML mapping keys must be unique strings")
+            mapping[key] = self.construct_object(value_node, deep=deep)
+        return mapping
+
+
+def load(path):
+    with path.open("rb") as stream:
+        data = stream.read(SIZE_LIMIT + 1)
+    if len(data) > SIZE_LIMIT:
+        raise ValueError("manifest is larger than 256 KiB")
+    source = data.decode("utf-8")
+    if any(isinstance(token, (yaml.tokens.AnchorToken, yaml.tokens.AliasToken)) for token in yaml.scan(source)):
+        raise ValueError("inline the manifest values instead of using YAML anchors")
+    return yaml.load(source, Loader=UniqueYaml)
+
+
+def canonical(document):
+    return json.dumps(document, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+
+
+def digest(document):
+    return hashlib.sha256(canonical(document)).hexdigest()
+
+
+def overlaps(left, right):
+    if left["host"] != right["host"]:
+        return False
+    a, b = left["path"], right["path"]
+    return a == b or a.startswith(b.rstrip("/") + "/") or b.startswith(a.rstrip("/") + "/")
+
+
+def validate_declaration(manifest):
+    schema = json.loads((ROOT / "schemas/catalog.schema.json").read_text())
+    Draft202012Validator(schema).validate(manifest)
+    names = set()
+    routes = []
+    for route in manifest["routes"]:
+        name = route["name"]
+        kind = route["kind"]
+        auth = route["authorization"]
+        if name in names or any(overlaps(route, existing) for existing in routes):
+            raise ValueError(f"{name}: duplicate route or overlapping host and path")
+        names.add(name)
+        routes.append(route)
+        if route["transport"] not in TRANSPORTS[kind] or (kind == "web") != (auth["mode"] == "application-session"):
+            raise ValueError(f"{name}: incompatible transport or authorization mode")
+        if (kind == "mcp") != ("tools" in route):
+            raise ValueError(f"{name}: an MCP route requires a tool inventory")
+        if "downstream_audience" in auth and (
+            auth["mode"] != "delegated" or auth["audience"] == auth["downstream_audience"]
+        ):
+            raise ValueError(f"{name}: downstream delegation requires a separate audience")
+        if kind == "mcp" and auth["mode"] == "delegated" and "downstream_audience" not in auth:
+            raise ValueError(f"{name}: declare the separate MCP downstream audience")
+        tools = route.get("tools", [])
+        if len({tool["name"] for tool in tools}) != len(tools):
+            raise ValueError(f"{name}: duplicate tool")
+    return manifest
+
+
+def promotion(manifest, registry):
+    if manifest["open_decisions"] or manifest["lifecycle"] not in {"preview", "production"}:
+        raise ValueError("resolve open controls and select preview or production before promotion")
+    if (manifest["environment"] == "production") != (manifest["lifecycle"] == "production"):
+        raise ValueError("production lifecycle and environment must agree")
+    owner = manifest["owner"]
+    policy = registry["owners"][owner]
+    if (policy["support_queue"] != manifest["support_queue"]
+            or policy["grant_owner"] != manifest["grant_owner"]
+            or policy["suspension_contact"] != manifest["suspension_contact"]):
+        raise ValueError("owner, support, grant or suspension contacts differ from the approved registry")
+    workspace = registry["workspaces"][manifest["audit"]["destination"]]
+    if (workspace["owner"] != owner or workspace["region"] not in manifest["residency"]["logs"]
+            or manifest["audit"]["retention_days"] > workspace["max_retention_days"]):
+        raise ValueError("audit location or retention is not approved")
+    if not set(manifest["residency"]["processing"]) <= set(policy["processing_regions"]):
+        raise ValueError("the owner has not approved all requested processing regions")
+    if any(manifest["budget"][key] > policy["limits"][key] for key in manifest["budget"]):
+        raise ValueError("the requested budget, concurrency or rate exceeds the approved limit")
+    for route in manifest["routes"]:
+        hostname = route["host"]
+        domain = hostname.rsplit(".", 1)[-1]
+        if domain in {"invalid", "test", "localhost", "example"}:
+            raise ValueError(f"{route['name']}: placeholder hostname")
+        host = registry["hosts"][hostname]
+        backend = registry["backends"][route["backend"]]
+        if (host["owner"] != owner or host["gateway"] != manifest["gateway"]
+                or route["exposure"] not in host["exposure"]
+                or route["transport"] not in host["transports"]):
+            raise ValueError(f"{route['name']}: host, exposure or transport is not approved")
+        if (backend["owner"] != owner or backend["kind"] != route["kind"]
+                or not set(backend["regions"]) or not set(backend["regions"]) <= set(manifest["residency"]["processing"])):
+            raise ValueError(f"{route['name']}: backend ownership, type or region is not approved")
+        auth = route["authorization"]
+        if auth["mode"] != "application-session":
+            ids = [auth["tenant"], auth["audience"], *auth["clients"]]
+            if "downstream_audience" in auth:
+                ids.append(auth["downstream_audience"])
+            if any(len(set(UUID(value).hex)) < 3 for value in ids):
+                raise ValueError(f"{route['name']}: placeholder identity")
+        if auth != backend["authorization"]:
+            raise ValueError(f"{route['name']}: identity or permission differs from the approved backend")
+        for tool in route.get("tools", []):
+            reviewed = backend.get("tools", {}).get(tool["name"])
+            if reviewed != tool or len(set(tool["schema_sha256"])) < 3:
+                raise ValueError(f"{route['name']}: tool contract has no matching approval")
+        for installed in registry.get("routes", []):
+            same_route = installed["service"] == manifest["service"] and installed["name"] == route["name"]
+            if not same_route and overlaps(route, installed):
+                raise ValueError(f"{route['name']}: route overlaps another installed route")
+
+
+def proposal(manifest, registry):
+    validate_declaration(manifest)
+    promotion(manifest, registry)
+    routes = [{
+        "name": route["name"], "kind": route["kind"], "endpoint": "https://" + route["host"] + route["path"],
+        "backend": route["backend"], "authorization": route["authorization"],
+        "transport": route["transport"], "exposure": route["exposure"], "tools": route.get("tools", []),
+    } for route in manifest["routes"]]
+    return {
+        "manifest_sha256": digest(manifest), "review_registry_sha256": digest(registry),
+        "service": manifest["service"], "owner": manifest["owner"], "support_queue": manifest["support_queue"],
+        "lifecycle": manifest["lifecycle"], "gateway": manifest["gateway"],
+        "routes": routes, "audit": manifest["audit"], "residency": manifest["residency"],
+        "budget": manifest["budget"], "recovery": manifest["recovery"],
+        "grant_owner": manifest["grant_owner"], "suspension_contact": manifest["suspension_contact"],
+        "retirement_days": manifest["retirement_days"],
+    }
+
+
+def main():
+    os.umask(0o077)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("command", choices=["validate", "plan"])
+    parser.add_argument("manifest", type=Path)
+    parser.add_argument("--phase", choices=["design", "promotion"], default="design")
+    parser.add_argument("--registry", type=Path)
+    parser.add_argument("--out", type=Path)
+    args = parser.parse_args()
+    try:
+        manifest = validate_declaration(load(args.manifest))
+        if args.phase == "promotion" or args.command == "plan":
+            if not args.registry:
+                raise ValueError("promotion requires the separately maintained approved registry")
+            result = proposal(manifest, load(args.registry))
+        else:
+            result = {"manifest_sha256": digest(manifest), "design_valid": True,
+                      "open_decisions": manifest["open_decisions"]}
+        if args.command == "plan":
+            if not args.out:
+                raise ValueError("plan requires a private --out path")
+            with args.out.open("x") as file:
+                json.dump(result, file, indent=2)
+                file.write("\n")
+            print(json.dumps({"plan": str(args.out), "manifest_sha256": result["manifest_sha256"]}))
+        else:
+            print(json.dumps({"manifest_sha256": result["manifest_sha256"], "phase": args.phase}))
+    except ValidationError as error:
+        field = ".".join(map(str, error.absolute_path))
+        parser.exit(2, f"Manifest schema rejected {field or 'document'} ({error.validator})\n")
+    except (RecursionError, OSError, ValueError, KeyError, TypeError, OverflowError, yaml.YAMLError) as error:
+        parser.exit(2, f"Manifest refused: {error}\n")
+
+
+if __name__ == "__main__":
+    main()

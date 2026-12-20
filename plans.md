@@ -159,7 +159,7 @@ Start at the first unchecked, executable task below. Build and demonstrate the s
 
 **Owners** Platform engineering and two pilot teams. Dependency M01. Apply in the lab first.
 
-- [ ] M03.01 Turn [catalog.yaml](examples/catalog.yaml) into a validated schema with owner, support queue, service type, stable URL, lifecycle, callers, grant owner, permission model, tool schema, network profile, residency, recovery, streaming, budget, log location, retention, suspension contact and retirement window. Fail on placeholders and undecided controls at promotion.
+- [x] M03.01 Turn [catalog.yaml](examples/catalog.yaml) into a validated schema with owner, support queue, service type, stable URL, lifecycle, callers, grant owner, permission model, tool schema, network profile, residency, recovery, streaming, budget, log location, retention, suspension contact and retirement window. Fail on placeholders and undecided controls at promotion. Proof: [manifest validator and local tests](docs/publishing-standard.md#validate-and-review-a-submission).
 - [ ] M03.02 Build `scripts/publish.py validate|plan|verify|withdraw` and templates for a web route, API, model and MCP. Generate Terraform inputs, reviewed XML policies, catalog entries, test cases and a readable change diff from a single enabled declaration. Reject overlapping host/path, privilege expansion without approval, unsupported capabilities or an unowned backend.
 - [ ] M03.03 Replace directory-driven role discovery in the internal `add-gw-app-roles.tf` and independent module wiring in `apim-aigw.tf` with one manifest set. Preserve existing IDs through import and moved blocks. Keep application grant approval with the permission owner. Require a zero-replacement plan for existing model routes and registrations.
 - [ ] M03.04 Define `infra/modules/mcp/` via [AzAPI service/apis](https://learn.microsoft.com/en-us/azure/api-management/manage-mcp-servers-rest-api) using the tested API version, native MCP type, actual backend and streamable transport. Test preview availability before deployment. Preserve global validation and operation authorization. Read back effective policy, parent inheritance, audience selection, auth discovery and CORS preflight behavior. Reject any unauthenticated business operation.
@@ -396,7 +396,7 @@ Commands below are implemented except those expressly marked as future work. Run
 python3 scripts/demo.py
 python3 scripts/verify.py
 python3 -m venv .local/service-tests
-.local/service-tests/bin/python -m pip install -r services/requirements.txt
+.local/service-tests/bin/python -m pip install -r services/requirements.txt -r scripts/requirements-publishing.txt
 .local/service-tests/bin/python -m unittest discover -s tests -v
 ```
 

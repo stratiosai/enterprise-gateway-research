@@ -1,0 +1,98 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:enterprise-gateway:catalog:v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "service", "owner", "support_queue", "grant_owner", "environment", "gateway", "lifecycle", "routes", "residency", "recovery", "budget", "audit", "suspension_contact", "retirement_days", "open_decisions"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "service": {"$ref": "#/$defs/key"},
+    "owner": {"$ref": "#/$defs/key"},
+    "support_queue": {"$ref": "#/$defs/key"},
+    "grant_owner": {"$ref": "#/$defs/key"},
+    "environment": {"enum": ["sandbox", "development", "test", "production"]},
+    "gateway": {"enum": ["central", "federated"]},
+    "lifecycle": {"enum": ["design", "preview", "production", "deprecated", "retired"]},
+    "routes": {"type": "array", "minItems": 1, "maxItems": 25, "items": {"$ref": "#/$defs/route"}},
+    "residency": {
+      "type": "object", "additionalProperties": false, "required": ["processing", "logs", "fail_closed"],
+      "properties": {
+        "processing": {"$ref": "#/$defs/keys"}, "logs": {"$ref": "#/$defs/keys"}, "fail_closed": {"const": true}
+      }
+    },
+    "recovery": {
+      "type": "object", "additionalProperties": false, "required": ["rto_seconds", "rpo_seconds"],
+      "properties": {"rto_seconds": {"type": "integer", "minimum": 1}, "rpo_seconds": {"type": "integer", "minimum": 0}}
+    },
+    "budget": {
+      "type": "object", "additionalProperties": false, "required": ["monthly_usd", "requests_per_minute", "concurrency"],
+      "properties": {
+        "monthly_usd": {"type": "number", "exclusiveMinimum": 0},
+        "requests_per_minute": {"type": "integer", "minimum": 1}, "concurrency": {"type": "integer", "minimum": 1}
+      }
+    },
+    "audit": {
+      "type": "object", "additionalProperties": false,
+      "required": ["destination", "retention_days", "capture_bodies", "capture_tokens"],
+      "properties": {
+        "destination": {"$ref": "#/$defs/key"}, "retention_days": {"type": "integer", "minimum": 1},
+        "capture_bodies": {"const": false}, "capture_tokens": {"const": false}
+      }
+    },
+    "suspension_contact": {"$ref": "#/$defs/key"},
+    "retirement_days": {"type": "integer", "minimum": 1},
+    "open_decisions": {"type": "array", "uniqueItems": true, "items": {"$ref": "#/$defs/key"}}
+  },
+  "$defs": {
+    "key": {"type": "string", "pattern": "^[a-z][a-z0-9-]{0,62}$"},
+    "keys": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"$ref": "#/$defs/key"}},
+    "uuid": {"type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"},
+    "identifier": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9._-]{0,127}$"},
+    "route": {
+      "type": "object", "additionalProperties": false,
+      "required": ["name", "kind", "host", "path", "backend", "exposure", "transport", "authorization"],
+      "properties": {
+        "name": {"$ref": "#/$defs/key"},
+        "kind": {"enum": ["web", "api", "model", "mcp"]},
+        "host": {"type": "string", "maxLength": 253, "pattern": "^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,63}$"},
+        "path": {"type": "string", "maxLength": 256, "pattern": "^/(?:[a-z0-9_-]+(?:/[a-z0-9_-]+)*)?$"},
+        "backend": {"$ref": "#/$defs/key"},
+        "exposure": {"enum": ["internal", "employee", "partner", "public"]},
+        "transport": {"enum": ["web-session", "https-json", "streamable-http", "streamable-http-sse"]},
+        "authorization": {"$ref": "#/$defs/authorization"},
+        "tools": {
+          "type": "array", "minItems": 1, "maxItems": 30,
+          "items": {
+            "type": "object", "additionalProperties": false, "required": ["name", "effect", "schema_sha256"],
+            "properties": {
+              "name": {"$ref": "#/$defs/identifier"},
+              "effect": {"enum": ["read", "write"]},
+              "schema_sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+              "approval_control": {"$ref": "#/$defs/key"}
+            },
+            "if": {"properties": {"effect": {"const": "write"}}},
+            "then": {"required": ["approval_control"]}
+          }
+        }
+      }
+    },
+    "authorization": {
+      "type": "object", "additionalProperties": false, "required": ["mode", "backend_permission"],
+      "properties": {
+        "mode": {"enum": ["application-session", "delegated", "workload"]},
+        "backend_permission": {"$ref": "#/$defs/key"},
+        "audience": {"$ref": "#/$defs/uuid"},
+        "tenant": {"$ref": "#/$defs/uuid"},
+        "clients": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"$ref": "#/$defs/uuid"}},
+        "claim": {"$ref": "#/$defs/identifier"},
+        "downstream_audience": {"$ref": "#/$defs/uuid"}
+      },
+      "if": {"properties": {"mode": {"enum": ["delegated", "workload"]}}},
+      "then": {"required": ["audience", "tenant", "clients", "claim"]},
+      "else": {
+        "not": {"anyOf": [{"required": ["audience"]}, {"required": ["tenant"]}, {"required": ["clients"]},
+                         {"required": ["claim"]}, {"required": ["downstream_audience"]}]}
+      }
+    }
+  }
+}

@@ -18,7 +18,7 @@ Run these commands from the repository root with Python 3.11 or newer. They need
 python3 scripts/demo.py
 python3 scripts/verify.py
 python3 -m venv .local/service-tests
-.local/service-tests/bin/python -m pip install -r services/requirements.txt
+.local/service-tests/bin/python -m pip install -r services/requirements.txt -r scripts/requirements-publishing.txt
 .local/service-tests/bin/python -m unittest discover -s tests -v
 ```
 

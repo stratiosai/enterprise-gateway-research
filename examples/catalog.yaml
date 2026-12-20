@@ -1,42 +1,72 @@
-# Synthetic design example. No deployment tool consumes this file.
+# Synthetic design submission. Run publish.py validate --phase design.
+schema_version: 1
 service: catalog
 owner: example-product-team
+support_queue: catalog-support
+grant_owner: catalog-data-owner
 environment: sandbox
-hosting: product-subscription
-exposure: employees
+gateway: central
+lifecycle: design
 routes:
   - name: web
+    kind: web
     host: catalog.example.invalid
     path: /
-    target: web-application
-    authentication: application-session
+    backend: catalog-web
+    exposure: employee
+    transport: web-session
+    authorization:
+      mode: application-session
+      backend_permission: signed-session
   - name: records
+    kind: api
     host: api.example.invalid
     path: /catalog/records
-    target: team-api
-    audience: catalog-api
-    delegated_scope: records.read
-    allowed_clients: [catalog-web, catalog-mcp-server]
-    authorization: record-permissions
-    transport: json
+    backend: catalog-records
+    exposure: internal
+    transport: https-json
+    authorization:
+      mode: delegated
+      tenant: eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee
+      audience: bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb
+      clients: [cccccccc-cccc-cccc-cccc-cccccccccccc]
+      claim: Records.Read
+      backend_permission: per-record
   - name: tools
+    kind: mcp
     host: tools.example.invalid
     path: /catalog/mcp
-    target: team-mcp-server
-    audience: catalog-mcp
-    delegated_scope: tools.invoke
-    allowed_clients: [catalog-agent]
-    allowed_tools: [read_record]
-    downstream: delegated-token-for-catalog-api
-    downstream_client: catalog-mcp-server
-    downstream_permissions: record-permissions
+    backend: catalog-mcp
+    exposure: employee
     transport: streamable-http
-    requires_sse: undecided
-routing:
-  allowed_regions: [test-region-a]
-  on_no_eligible_region: fail-closed
+    authorization:
+      mode: delegated
+      tenant: eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee
+      audience: cccccccc-cccc-cccc-cccc-cccccccccccc
+      clients: [aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa]
+      claim: Catalog.Invoke
+      downstream_audience: bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb
+      backend_permission: per-record
+    tools:
+      - name: read_record
+        effect: read
+        schema_sha256: "0000000000000000000000000000000000000000000000000000000000000000"
+residency:
+  processing: [eastus]
+  logs: [eastus]
+  fail_closed: true
+recovery:
+  rto_seconds: 900
+  rpo_seconds: 0
+budget:
+  monthly_usd: 50
+  requests_per_minute: 12
+  concurrency: 2
 audit:
+  destination: catalog-lab-workspace
+  retention_days: 30
   capture_bodies: false
   capture_tokens: false
-  record: [request_id, trace_id, client, subject_alias, route, action, decision, reason, region]
-open_decisions: [recovery_target, quota, log_retention, network_path, tool_transport]
+suspension_contact: catalog-on-call
+retirement_days: 30
+open_decisions: [recovery-target, network-path, tool-transport]
