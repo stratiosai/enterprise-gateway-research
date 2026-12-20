@@ -14,4 +14,14 @@ python3 scripts/protected_stage.py cleanup --run "$RUN"
 
 Verification reads workspace region, SKU, retention, quota and ingestion setting, the exact onboarding state and disabled rule, and the empty connector list. Keep the receipt in the private run directory. Cleanup uses the same Azure account and verifies each Azure resource ID before applying the destroy plan. Verify resource-group absence independently after cleanup. Use existing operator app and connector approvals for the real incident test.
 
+## Rehearse Sentinel incident delivery
+
+After applying and verifying the isolated workspace, run the benign signal replay before cleanup. The workspace must have no connectors or automation rules. The script executes the query to verify one positive row and exclude the negative control. It then uses the rule ETag for the scoped update and bounds the query by UTC expiry. It polls ARM for an incident tied to the exact analytic rule and one fresh Sentinel alert that reports one query result. It separately checks for matching case detail in the workspace's `SecurityAlert` table and records its status. It restores the disabled rule on exit. Keep the workspace available until evidence is exported or the bounded replay ends.
+
+```sh
+python3 scripts/sentinel_replay.py --run "$RUN"
+```
+
+If the run ends without a linked incident and alert, retain the private attempt receipt and use the fixture teardown. The synthetic control tests Sentinel scheduling and incident delivery. Record workspace log availability and Defender visibility separately. The real protected route still requires an attributable APIM 403, a linked alert, and an investigator's Defender portal readback. [Sentinel scheduled-rule timing](https://learn.microsoft.com/en-us/azure/sentinel/scheduled-rules-overview)
+
 [Sentinel pricing and metering](https://learn.microsoft.com/azure/sentinel/billing) · [Sentinel workspace requirements](https://learn.microsoft.com/en-us/azure/sentinel/prerequisites)
