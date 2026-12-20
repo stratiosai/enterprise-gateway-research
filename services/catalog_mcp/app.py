@@ -10,7 +10,7 @@ from uuid import UUID, uuid4
 import msal
 
 from services.shared.entra import (
-    DelegatedTokens, Forbidden, SigningKeysUnavailable, Unauthorized, app_id,
+    DelegatedTokens, Forbidden, GatewayTokens, SigningKeysUnavailable, Unauthorized, app_id,
 )
 
 VERSION = "2025-06-18"
@@ -62,7 +62,7 @@ def parse(environ):
     return payload
 
 
-def create_app(verify, read_record, *, allowed_origin=None, resource_metadata=None):
+def create_app(verify, read_record, *, verify_gateway, allowed_origin=None, resource_metadata=None):
     challenge = "Bearer"
     if resource_metadata:
         if not re.fullmatch(r"https://[^\s\x22\\]+", resource_metadata):
@@ -78,6 +78,12 @@ def create_app(verify, read_record, *, allowed_origin=None, resource_metadata=No
         origin = environ.get("HTTP_ORIGIN")
         if origin is not None and origin != allowed_origin:
             return send(start, "403 Forbidden")
+        try:
+            verify_gateway(environ.get("HTTP_X_CATALOG_GATEWAY_AUTHORIZATION", ""))
+        except (Unauthorized, Forbidden):
+            return send(start, "403 Forbidden")
+        except SigningKeysUnavailable:
+            return send(start, "503 Service Unavailable")
         try:
             _, token = verify(environ.get("HTTP_AUTHORIZATION", ""))
         except Unauthorized:
@@ -122,7 +128,13 @@ def create_app(verify, read_record, *, allowed_origin=None, resource_metadata=No
         except DownstreamUnavailable:
             backend_id, outcome = None, "downstream_unavailable"
             result = {"isError": True, "content": [{"type": "text", "text": "Record service unavailable."}]}
-        LOG.info(json.dumps({"catalog_call": call_id, "record_request": backend_id, "outcome": outcome}))
+        gateway_request = environ.get("HTTP_X_MCP_REQUEST_ID", "")
+        try:
+            gateway_request = str(UUID(gateway_request))
+        except ValueError:
+            gateway_request = None
+        LOG.info(json.dumps({"gateway_request": gateway_request, "catalog_call": call_id,
+                             "record_request": backend_id, "outcome": outcome}))
         result["_meta"] = {"labCallId": call_id}
         return rpc(start, request_id, result=result)
 
@@ -180,6 +192,8 @@ def from_environment():
     )
     logging.basicConfig(level=logging.INFO)
     backend = RecordsClient(os.environ["RECORDS_ORIGIN"], client, f"api://{records}/Records.Read")
-    return create_app(tokens.verify, backend.read,
+    gateway = GatewayTokens(tenant, catalog, os.environ["GATEWAY_CLIENT_ID"],
+                            os.environ["GATEWAY_PRINCIPAL_ID"])
+    return create_app(tokens.verify, backend.read, verify_gateway=gateway.verify,
                       allowed_origin=os.getenv("CATALOG_ALLOWED_ORIGIN"),
                       resource_metadata=os.getenv("CATALOG_RESOURCE_METADATA"))

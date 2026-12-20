@@ -27,18 +27,16 @@ def app_id(value):
     return str(identifier)
 
 
-class DelegatedTokens:
-    def __init__(self, tenant, audience, caller, scope):
+class AccessTokens:
+    def __init__(self, tenant, audience):
         self.tenant = app_id(tenant)
         self.audience = app_id(audience)
-        self.caller = app_id(caller)
-        self.scope = scope
         self.issuer = f"https://login.microsoftonline.com/{self.tenant}/v2.0"
         self.keys = jwt.PyJWKClient(
             f"https://login.microsoftonline.com/{self.tenant}/discovery/v2.0/keys", timeout=5
         )
 
-    def verify(self, authorization):
+    def validated_claims(self, authorization):
         match = BEARER.fullmatch(authorization) if len(authorization) <= 32_768 else None
         if match is None:
             raise Unauthorized("bearer token required")
@@ -61,8 +59,34 @@ class DelegatedTokens:
             raise SigningKeysUnavailable() from error
         except (jwt.PyJWTError, TypeError, ValueError, AttributeError) as error:
             raise Unauthorized("invalid access token") from error
+        return oid, claims, token
+
+
+class DelegatedTokens(AccessTokens):
+    def __init__(self, tenant, audience, caller, scope):
+        super().__init__(tenant, audience)
+        self.caller = app_id(caller)
+        self.scope = scope
+
+    def verify(self, authorization):
+        oid, claims, token = self.validated_claims(authorization)
         scopes = claims.get("scp")
         if (claims.get("idtyp") == "app" or claims["azp"] != self.caller
                 or not isinstance(scopes, str) or self.scope not in scopes.split()):
             raise Forbidden("delegated permission is required")
         return oid, token
+
+
+
+class GatewayTokens(AccessTokens):
+    def __init__(self, tenant, audience, gateway_client, gateway_principal):
+        super().__init__(tenant, audience)
+        self.client = app_id(gateway_client)
+        self.principal = app_id(gateway_principal)
+
+    def verify(self, authorization):
+        oid, claims, _ = self.validated_claims(authorization)
+        roles = claims.get("roles")
+        if (oid != self.principal or claims["azp"] != self.client or "scp" in claims
+                or not isinstance(roles, list) or "Gateway.Forward" not in roles):
+            raise Forbidden("the dedicated gateway workload role is required")

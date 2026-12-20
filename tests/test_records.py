@@ -14,7 +14,7 @@ import jwt
 from cryptography.hazmat.primitives.asymmetric import rsa
 
 from services.records.app import Decisions, create_app
-from services.shared.entra import DelegatedTokens
+from services.shared.entra import DelegatedTokens, Forbidden, GatewayTokens
 
 
 class ProtectedRecordsTest(unittest.TestCase):
@@ -96,6 +96,24 @@ class ProtectedRecordsTest(unittest.TestCase):
             statuses = list(pool.map(lambda oid: self.request(self.bearer(oid))[0], [self.a, self.b] * 6))
         self.assertEqual(statuses, ["200 OK", "403 Forbidden"] * 6)
         self.assertEqual(self.audit.counts(), {"attempted": 12, "completed": 6})
+
+    def test_gateway_bearer_is_bound_to_immutable_workload_claims(self):
+        gateway_oid, gateway_client = str(uuid4()), str(uuid4())
+        verifier = GatewayTokens(self.tenant, self.api, gateway_client, gateway_oid)
+        verifier.keys = self.tokens.keys
+        now = datetime.now(timezone.utc)
+        claims = dict(oid=gateway_oid, tid=self.tenant, aud=self.api, azp=gateway_client,
+                      iss=self.tokens.issuer, sub=gateway_oid, ver="2.0", roles=["Gateway.Forward"],
+                      iat=now, nbf=now, exp=now + timedelta(minutes=2))
+
+        def make_token(values):
+            return "Bearer " + jwt.encode(values, self.key, algorithm="RS256", headers={"kid": "test"})
+
+        verifier.verify(make_token(claims))
+        for override in ({"oid": self.a}, {"azp": self.catalog}, {"roles": ["Lab.Caller"]},
+                         {"scp": "Catalog.Invoke"}):
+            with self.subTest(claims=tuple(override)), self.assertRaises(Forbidden):
+                verifier.verify(make_token(claims | override))
 
     def test_audit_failure_prevents_release(self):
         self.audit.append = Mock(side_effect=sqlite3.OperationalError())

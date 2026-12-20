@@ -14,7 +14,8 @@ class CatalogTest(unittest.TestCase):
     def setUp(self):
         self.verify = Mock(return_value=("test-user", "catalog-audience-token"))
         self.read_record = Mock(return_value=({"id": "R", "value": "synthetic"}, str(uuid4())))
-        self.app = validator(create_app(self.verify, self.read_record,
+        self.gateway = Mock()
+        self.app = validator(create_app(self.verify, self.read_record, verify_gateway=self.gateway,
                                         allowed_origin="https://approved.example"))
 
     def request(self, payload, **overrides):
@@ -57,6 +58,13 @@ class CatalogTest(unittest.TestCase):
                          "403 Forbidden")
         self.verify.side_effect = Unauthorized()
         self.assertEqual(self.request(payload)[0]["status"], "401 Unauthorized")
+        self.read_record.assert_not_called()
+
+    def test_direct_catalog_denial_precedes_user_validation(self):
+        self.gateway.side_effect = Unauthorized()
+        http, _ = self.request({"id": 5, "method": "tools/list"})
+        self.assertEqual(http["status"], "403 Forbidden")
+        self.verify.assert_not_called()
         self.read_record.assert_not_called()
 
     def test_data_refusal_has_no_record(self):

@@ -1,0 +1,9 @@
+*
+!requirements.txt
+!__init__.py
+!shared/
+!shared/*.py
+!records/
+!records/*.py
+!catalog_mcp/
+!catalog_mcp/*.py

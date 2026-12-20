@@ -39,12 +39,13 @@ module "records" {
 }
 
 module "catalog" {
-  source     = "./resource-api"
-  name       = "${var.run}-catalog"
-  owner      = data.azuread_client_config.current.object_id
-  scope      = "Catalog.Invoke"
-  subjects   = local.verified_subjects
-  downstream = { client_id = module.records.client_id, scope_id = module.records.scope_id }
+  source       = "./resource-api"
+  name         = "${var.run}-catalog"
+  owner        = data.azuread_client_config.current.object_id
+  scope        = "Catalog.Invoke"
+  subjects     = local.verified_subjects
+  gateway_role = true
+  downstream   = { client_id = module.records.client_id, scope_id = module.records.scope_id }
 }
 
 resource "azuread_application" "cli" {
@@ -92,14 +93,15 @@ resource "azuread_service_principal_delegated_permission_grant" "catalog_to_reco
 
 output "protected_route" {
   value = {
-    tenant_id            = var.tenant_id
-    catalog_app_id       = module.catalog.client_id
-    catalog_object_id    = module.catalog.application_object_id
-    catalog_principal_id = module.catalog.principal_id
-    records_app_id       = module.records.client_id
-    records_principal_id = module.records.principal_id
-    public_client_id     = azuread_application.cli.client_id
-    public_principal_id  = azuread_service_principal.cli.object_id
+    tenant_id               = var.tenant_id
+    catalog_app_id          = module.catalog.client_id
+    catalog_object_id       = module.catalog.application_object_id
+    catalog_principal_id    = module.catalog.principal_id
+    catalog_gateway_role_id = module.catalog.gateway_role_id
+    records_app_id          = module.records.client_id
+    records_principal_id    = module.records.principal_id
+    public_client_id        = azuread_application.cli.client_id
+    public_principal_id     = azuread_service_principal.cli.object_id
   }
   sensitive = true
 }

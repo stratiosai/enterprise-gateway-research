@@ -1,0 +1,75 @@
+<policies>
+  <inbound>
+    <validate-azure-ad-token tenant-id="${tenant_id}" header-name="Authorization"
+        failed-validation-httpcode="401" failed-validation-error-message="Unauthorized"
+        output-token-variable-name="caller">
+      <client-application-ids><application-id>${public_client_id}</application-id></client-application-ids>
+      <audiences><audience>${catalog_app_id}</audience></audiences>
+      <required-claims>
+        <claim name="ver" match="all"><value>2.0</value></claim>
+        <claim name="scp" match="any" separator=" "><value>Catalog.Invoke</value></claim>
+        <claim name="roles" match="any"><value>Lab.Caller</value></claim>
+      </required-claims>
+    </validate-azure-ad-token>
+    <choose>
+      <when condition='@(context.Request.Method != "POST")'>
+        <return-response>
+          <set-status code="405" reason="Method Not Allowed" />
+          <set-header name="Allow" exists-action="override"><value>POST</value></set-header>
+          <set-header name="x-mcp-request-id" exists-action="override"><value>@(context.RequestId.ToString())</value></set-header>
+        </return-response>
+      </when>
+    </choose>
+    <set-variable name="catalog-decision" value='@{
+      try {
+        var raw = context.Request.Body.As&lt;string&gt;(preserveContent: true);
+        if (raw == null || raw.Length &gt; 16384) { return "invalid_request"; }
+        var message = JObject.Parse(raw);
+        if ((string)message["jsonrpc"] != "2.0") { return "invalid_request"; }
+        var method = (string)message["method"];
+        if (method == "initialize" || method == "notifications/initialized" || method == "tools/list") { return "allow"; }
+        if (method != "tools/call") { return "unknown_method"; }
+        var parameters = message["params"] as JObject;
+        if (parameters == null || (string)parameters["name"] != "read_record") { return "unapproved_tool"; }
+        var args = parameters["arguments"] as JObject;
+        if (args == null || args.Count != 1 || (string)args["record_id"] != "R") { return "invalid_arguments"; }
+        return "allow";
+      } catch { return "invalid_request"; }
+    }' />
+    <choose>
+      <when condition='@((string)context.Variables["catalog-decision"] != "allow")'>
+        <trace source="protected-mcp" severity="information">
+          <message>Pre-forward rejection</message>
+          <metadata name="request_id" value="@(context.RequestId.ToString())" />
+          <metadata name="outcome" value='@((string)context.Variables["catalog-decision"])' />
+        </trace>
+        <return-response>
+          <set-status code="403" reason="Forbidden" />
+          <set-header name="x-mcp-request-id" exists-action="override"><value>@(context.RequestId.ToString())</value></set-header>
+          <set-header name="Content-Type" exists-action="override"><value>application/json</value></set-header>
+          <set-body>{"error":"mcp_policy_denied"}</set-body>
+        </return-response>
+      </when>
+    </choose>
+    <authentication-managed-identity resource="api://${catalog_app_id}" client-id="${gateway_client_id}"
+        output-token-variable-name="catalog-gateway-token" ignore-error="false" />
+    <set-header name="x-catalog-gateway-authorization" exists-action="override">
+      <value>@("Bearer " + (string)context.Variables["catalog-gateway-token"])</value>
+    </set-header>
+    <set-header name="x-mcp-request-id" exists-action="override"><value>@(context.RequestId.ToString())</value></set-header>
+    <trace source="protected-mcp" severity="information">
+      <message>Forwarding approved MCP request</message>
+      <metadata name="request_id" value="@(context.RequestId.ToString())" />
+      <metadata name="outcome" value="allow" />
+    </trace>
+  </inbound>
+  <backend>
+    <forward-request timeout="45" buffer-response="false" />
+  </backend>
+  <outbound>
+    <set-header name="x-mcp-request-id" exists-action="override"><value>@(context.RequestId.ToString())</value></set-header>
+  </outbound>
+  <on-error>
+    <set-header name="x-mcp-request-id" exists-action="override"><value>@(context.RequestId.ToString())</value></set-header>
+  </on-error>
+</policies>

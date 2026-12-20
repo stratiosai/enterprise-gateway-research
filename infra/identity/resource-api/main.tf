@@ -19,6 +19,15 @@ variable "downstream" {
   default = null
 }
 
+variable "gateway_role" {
+  type    = bool
+  default = false
+}
+
+resource "random_uuid" "gateway" {
+  count = var.gateway_role ? 1 : 0
+}
+
 resource "random_uuid" "scope" {}
 resource "random_uuid" "role" {}
 
@@ -45,6 +54,17 @@ resource "azuread_application" "resource" {
     display_name         = "Lab caller"
     id                   = random_uuid.role.result
     value                = "Lab.Caller"
+  }
+
+  dynamic "app_role" {
+    for_each = random_uuid.gateway
+    content {
+      allowed_member_types = ["Application"]
+      description          = "Allow only the assigned lab gateway workload to forward requests to Catalog."
+      display_name         = "Forward through the lab gateway"
+      id                   = app_role.value.result
+      value                = "Gateway.Forward"
+    }
   }
 
   dynamic "required_resource_access" {
@@ -85,3 +105,5 @@ output "client_id" {
 output "application_object_id" { value = azuread_application.resource.object_id }
 output "principal_id" { value = azuread_service_principal.resource.object_id }
 output "scope_id" { value = random_uuid.scope.result }
+
+output "gateway_role_id" { value = one(random_uuid.gateway[*].result) }
