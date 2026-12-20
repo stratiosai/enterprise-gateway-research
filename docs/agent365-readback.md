@@ -38,12 +38,26 @@ python3 scripts/agent_audit.py --binding "$PRIVATE_AUDIT_BINDING" \
   --out "$PRIVATE_EVIDENCE/agent-audit-match.json"
 ```
 
-- **Matched** requires a full shared trace, APIM's HTTP parent equal to that request's tool span, and the tool span linked to an invocation for the approved agent, conversation and human caller. The invocation's `TargetAgentId` identifies the invoked agent and its `UserKey` identifies the caller. Tool-record `UserKey` can instead describe the agent's account. [Agent 365 caller and span mapping](https://learn.microsoft.com/en-us/microsoft-agent-365/developer/observability-attribute-reference)
-- **Contextual** means the audit record identifies the expected tool and caller in the same trace, while the APIM parent join is missing. The current verifier covers a direct parent. Where instrumentation inserts a dependency span between the tool and APIM, collect that chain separately before claiming an exact link. A timestamp, conversation identifier, device process or trace prefix alone does not qualify.
+- **Matched** requires a full shared trace and an unbroken parent chain from APIM to the tool and its invocation for the approved agent, conversation and human caller. The invocation's `TargetAgentId` identifies the invoked agent and its `UserKey` identifies the caller. Tool-record `UserKey` can instead describe the agent's account. [Agent 365 caller and span mapping](https://learn.microsoft.com/en-us/microsoft-agent-365/developer/observability-attribute-reference)
+- **Contextual** means the audit record identifies the expected tool and caller in the same trace, with an unresolved APIM parent chain. A timestamp, conversation identifier, device process or trace prefix alone does not qualify.
 - **Missing, incomplete, conflict and ambiguous** preserve distinct causes. The matcher does not credit reused tool records across separate requests. Inference is recorded when it has the same invocation parent and context. Missing or malformed inference is reported separately. The report stores source digests and audit record references with no tokens, prompts, tool arguments, response bodies, caller IDs or conversation values.
 - The APIM receipt supplies the decision. The matcher checks its bindings and makes no new assertion about the backend business effect. Keep the independent backend counters and the source review. A partial result exits 2 and retains the private diagnostic receipt.
 
 The local suite covers exact joins, duplicate and retried calls, missing parent, a different actor or tenant, and optional inference. A real Agent 365 or Purview destination export for approved live calls is still required. App-only, desktop and hosted clients with no compatible trace propagation need separate evidence profiles.
+
+### Collect an instrumented intermediary
+
+If an owned runtime inserts HTTP client or proxy dependency spans, preapprove its exact Application Insights component ARM IDs in the binding's `dependency_resources` array. Query the approved workspace from the evidence-reader account. Replace the dates, resource and trace with the exact approved run values. Use the full trace from the verified APIM receipt.
+
+```kusto
+AppDependencies
+| where TimeGenerated between (datetime(2026-12-20T15:00:00Z) .. datetime(2026-12-20T15:10:00Z))
+| where _ResourceId =~ "<approved-component-arm-id>"
+| where OperationId =~ "<apim-trace-id>"
+| project TimeGenerated, _ResourceId, OperationId, Id, ParentId
+```
+
+Save the projected rows as a private JSON array and add `--dependencies "$PRIVATE_DEPENDENCY_PROJECTION"` to the verifier. Repeat the query across approved components only if the chain crosses multiple owned runtimes. The verifier records the span path from APIM toward the tool and the source file digest. Preserve the original query receipt to review the provenance of the projection. A cycle, span collision or parent resolving to an unexpected audit event cannot pass. A gap in the chain leaves the result contextual. [Application Insights correlation fields](https://learn.microsoft.com/en-us/azure/azure-monitor/app/data-model-complete)
 
 ## Observed in the lab
 

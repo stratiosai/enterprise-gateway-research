@@ -35,8 +35,41 @@ class AgentAuditTests(unittest.TestCase):
             base | {"id": str(uuid4()), "operation": "InferenceCall", "OpId": "e" * 16, "ParentId": "c" * 16},
         ]
 
-    def links(self):
-        return reconcile(self.binding, [self.gateway], self.audit)["links"]
+    def links(self, dependencies=()):
+        return reconcile(self.binding, [self.gateway], self.audit, dependencies)["links"]
+
+    def dependency_chain(self):
+        resource = (f"/subscriptions/{uuid4()}/resourceGroups/rg-lab"
+                    "/providers/Microsoft.Insights/components/owned-agent")
+        self.binding["dependency_resources"] = [resource]
+        self.gateway["http_parent_id"] = "8" * 16
+        base = {"_ResourceId": resource, "TimeGenerated": self.gateway["timestamp"],
+                "OperationId": self.gateway["trace_id"]}
+        return [base | {"Id": "8" * 16, "ParentId": "9" * 16},
+                base | {"Id": "9" * 16, "ParentId": self.audit[1]["OpId"]}]
+
+    def test_full_dependency_chain_matches_exact_attempt(self):
+        dependencies = self.dependency_chain()
+        link, = self.links(dependencies)
+        self.assertEqual(link["status"], "matched")
+        self.assertEqual(link["reason"], "apim_dependency_chain_reaches_tool_span")
+        self.assertEqual(link["dependency_span_ids"], ["8" * 16, "9" * 16])
+        self.assertEqual(self.links(dependencies[:1])[0]["status"], "contextual")
+        dependencies[1]["OperationId"] = "f" * 32
+        self.assertEqual(self.links(dependencies)[0]["status"], "contextual")
+
+    def test_rejects_unapproved_dependencies_and_parent_conflicts(self):
+        dependencies = self.dependency_chain()
+        with self.assertRaisesRegex(ValueError, "outside the approved"):
+            self.links([dependencies[0] | {"_ResourceId": "/unapproved"}])
+        with self.assertRaisesRegex(ValueError, "outside the approved"):
+            self.links([dependencies[0] | {"TimeGenerated": "2000-01-01T00:00:00Z"}])
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            self.links(dependencies + dependencies[:1])
+        dependencies[1]["ParentId"] = self.gateway["http_parent_id"]
+        self.assertEqual(self.links(dependencies)[0]["reason"], "invalid_parent_chain")
+        dependencies[1]["ParentId"] = self.audit[2]["OpId"]
+        self.assertEqual(self.links(dependencies)[0]["reason"], "http_parent_does_not_resolve_to_expected_tool")
 
     def test_exact_link_uses_invocation_human_actor_not_tool_user(self):
         link, = self.links()
