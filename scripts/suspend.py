@@ -90,7 +90,8 @@ def main():
             if args.verify_user_operator:
                 if account["user"]["type"] != "user":
                     raise ValueError("this drill requires a separately assigned human security operator")
-                operator = guid(az(binding, "ad", "signed-in-user", "show", "--query", "id"))
+                profile = az(binding, "rest", "--method", "get", "--url", "https://graph.microsoft.com/v1.0/me?$select=id")
+                operator = guid(profile["id"])
                 if operator != guid(runtime["security_operator_id"]):
                     raise ValueError("signed-in operator does not match the reviewed runtime assignment")
             credential = AzureCliCredential(tenant_id=binding["tenant_id"],
