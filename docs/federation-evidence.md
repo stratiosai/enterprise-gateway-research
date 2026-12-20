@@ -25,6 +25,37 @@ For each Terraform row, run `protected_stage.py plan --run "$RUN" --stage "$STAG
 
 After exporting evidence, run `python3 scripts/protected_stage.py cleanup --run "$RUN"` for each run. The runner detaches the federation route, deletes the runtime and gateway, removes the run-owned Entra grants and registrations, then verifies the disposable budget foundation and group are gone. Repeat the Graph role readback after provisioning the gateway and preserve its private receipt.
 
+## Prepare the two-gateway replay
+
+After deploying both routes and configuring the approved native connections, make a private `connections.json` object with `platform` and `domain` keys. Under each gateway use `foundry`, `studio` and `codex-desktop` keys with `client_id` and `connection_ref` only. A reference identifies the connection from the native surface. Keep credentials out of it.
+
+```sh
+python3 scripts/federation_handoff.py prepare --platform-run "$PLATFORM_RUN" --domain-run "$DOMAIN_RUN" \
+  --connections "$CONNECTIONS_JSON" --out-dir "$HANDOFF_DIR"
+python3 scripts/scenario.py federation plan --bindings "$HANDOFF_DIR/bindings.json" --out "$PLAN_JSON"
+```
+
+The handoff checks both active leases, subscription and budget readbacks, one Developer unit and its dedicated identity per route, exact run-owned route and backend IDs, the approved client registrations, Entra grants and the live MCP policy against Terraform state. It checks readiness at the verified origin and sends one anonymous initialization request to each exact APIM endpoint, requiring HTTP 401. Save this control separately from the 18 real client cases. The initial output includes private `bindings.json` and a `pair.json` receipt. Policy and route readback use the Azure management APIs. [APIM policy readback](https://learn.microsoft.com/en-us/rest/api/apimanagement/api-policy/get?view=rest-apimanagement-2024-05-01) · [MCP resource API](https://learn.microsoft.com/azure/api-management/manage-mcp-servers-rest-api)
+
+Run the native client cases and record the attempt envelope specified below. Leave at least two minutes between the last gateway decision and the end of the backend collection window. Once the window has ended, derive both collection configurations from the prepared receipt.
+
+```sh
+python3 scripts/federation_handoff.py window --pair-dir "$HANDOFF_DIR" --out-dir "$COLLECTION_DIR" \
+  --start "$START_UTC" --end "$END_UTC"
+```
+
+Use `$COLLECTION_DIR/azure.json` and `$COLLECTION_DIR/backend.json` for the Azure and backend collectors respectively. After both complete, assemble and verify the matching source receipts in the same protected evidence directory.
+
+```sh
+python3 scripts/federation_handoff.py assemble --bindings "$HANDOFF_DIR/bindings.json" \
+  --attempts "$ATTEMPTS_JSON" --azure "$AZURE_RECEIPT_JSON" --backend "$BACKEND_RECEIPT_JSON" \
+  --out "$BUNDLE_JSON"
+python3 scripts/scenario.py federation verify --bindings "$HANDOFF_DIR/bindings.json" \
+  --bundle "$BUNDLE_JSON" --out "$REPORT_JSON"
+```
+
+The assembler checks the exact file digests and source completeness before reconciling and producing a single bundle. Preserve the original receipt files for independent review. The handoff and assembly have offline tests. This workflow still needs two deployed lab gateways and real native connections.
+
 ## Run the planner and verifier
 
 Use a protected, pre-existing directory such as `.local/federation/<run>` for the inputs and outputs. Create a private binding JSON object with the following keys.
