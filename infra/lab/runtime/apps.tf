@@ -4,6 +4,13 @@ locals {
     CATALOG_APP_ID = var.workload.catalog_app_id
     RECORDS_APP_ID = var.workload.records_app_id
   }
+  suspension_environment = var.security_operator_id == null ? {} : {
+    for name in local.consumers : name => {
+      LAB_RUN                   = var.run
+      SUSPENSION_TABLE_ENDPOINT = azurerm_storage_account.audit.primary_table_endpoint
+      SUSPENSION_CLIENT_ID      = azurerm_user_assigned_identity.service[name].client_id
+    }
+  }
 }
 
 module "records" {
@@ -20,14 +27,14 @@ module "records" {
   credential_env   = "RECORDS_AUDIT_SECRET"
   secret_id        = "${azurerm_key_vault.secrets.vault_uri}secrets/records-audit/${var.workload.audit_secret_version}"
   tags             = local.tags
-  environment = merge(local.common_environment, {
+  environment = merge(local.common_environment, try(local.suspension_environment.records, {}), {
     RECORDS_SUBJECT_A            = var.workload.subject_a
     RECORDS_SUBJECT_B            = var.workload.subject_b
     RECORDS_AUDIT_TABLE_ENDPOINT = azurerm_storage_account.audit.primary_table_endpoint
     RECORDS_AUDIT_CLIENT_ID      = azurerm_user_assigned_identity.service["records"].client_id
     LAB_RUN                      = var.run
   })
-  depends_on = [azurerm_role_assignment.read_secret, azurerm_role_assignment.pull, azurerm_role_assignment.records_audit]
+  depends_on = [azurerm_role_assignment.read_secret, azurerm_role_assignment.pull, azurerm_role_assignment.records_audit, azurerm_role_assignment.suspension_reader]
 }
 
 module "catalog" {
@@ -44,11 +51,11 @@ module "catalog" {
   credential_env   = "CATALOG_CLIENT_SECRET"
   secret_id        = "${azurerm_key_vault.secrets.vault_uri}secrets/catalog-client/${var.workload.catalog_secret_version}"
   tags             = local.tags
-  environment = merge(local.common_environment, {
+  environment = merge(local.common_environment, try(local.suspension_environment.catalog, {}), {
     RECORDS_ORIGIN       = "https://${module.records[0].fqdn}"
     PUBLIC_CLIENT_ID     = var.workload.public_client_id
     GATEWAY_CLIENT_ID    = var.workload.gateway_client_id
     GATEWAY_PRINCIPAL_ID = var.workload.gateway_principal_id
   })
-  depends_on = [azurerm_role_assignment.read_secret, azurerm_role_assignment.pull]
+  depends_on = [azurerm_role_assignment.read_secret, azurerm_role_assignment.pull, azurerm_role_assignment.suspension_reader]
 }

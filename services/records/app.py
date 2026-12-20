@@ -71,7 +71,7 @@ def response(start, status, data, *, authenticate=False):
     return [body]
 
 
-def create_app(verify, allowed_subject, denied_subject, decisions, operator_secret):
+def create_app(verify, allowed_subject, denied_subject, decisions, operator_secret, *, suspended=None):
     if allowed_subject == denied_subject:
         raise ValueError("record test subjects must be distinct")
     if not operator_secret.isascii() or len(operator_secret) < 32 or any(
@@ -102,6 +102,12 @@ def create_app(verify, allowed_subject, denied_subject, decisions, operator_secr
             oid, _ = verify(authorization)
             if oid == allowed_subject:
                 subject, outcome = "A", "allow"
+                if suspended is not None:
+                    try:
+                        if suspended(oid, "read_record"):
+                            outcome = "deny_suspended"
+                    except (AzureError, KeyError, TypeError, ValueError, AttributeError):
+                        outcome = "suspension_state_unavailable"
             else:
                 subject = "B" if oid == denied_subject else "other"
                 outcome = "deny_record_acl"
@@ -121,7 +127,7 @@ def create_app(verify, allowed_subject, denied_subject, decisions, operator_secr
         if outcome == "deny_invalid_token":
             return response(start, "401 Unauthorized", {"error": "unauthorized", "request_id": request_id},
                             authenticate=True)
-        if outcome == "signing_keys_unavailable":
+        if outcome in {"signing_keys_unavailable", "suspension_state_unavailable"}:
             return response(start, "503 Service Unavailable", {"error": "temporarily_unavailable",
                                                                "request_id": request_id})
         return response(start, "403 Forbidden", {"error": "forbidden", "request_id": request_id})
@@ -138,5 +144,10 @@ def from_environment():
                                       app_id(os.environ["RECORDS_AUDIT_CLIENT_ID"]))
     else:
         decisions = Decisions(os.environ["RECORDS_AUDIT_DB"])
+    suspended = None
+    if endpoint := os.getenv("SUSPENSION_TABLE_ENDPOINT"):
+        from services.shared.suspension import managed_check
+        suspended = managed_check(endpoint, os.environ["LAB_RUN"], app_id(os.environ["SUSPENSION_CLIENT_ID"]))
     return create_app(tokens.verify, app_id(os.environ["RECORDS_SUBJECT_A"]),
-                      app_id(os.environ["RECORDS_SUBJECT_B"]), decisions, os.environ["RECORDS_AUDIT_SECRET"])
+                      app_id(os.environ["RECORDS_SUBJECT_B"]), decisions, os.environ["RECORDS_AUDIT_SECRET"],
+                      suspended=suspended)

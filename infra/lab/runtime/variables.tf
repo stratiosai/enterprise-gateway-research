@@ -3,6 +3,16 @@ variable "subscription_id" { type = string }
 variable "expires_at" { type = string }
 variable "image_publisher_id" { type = string }
 variable "audit_reviewer_id" { type = string }
+variable "security_operator_id" {
+  type    = string
+  default = null
+  validation {
+    condition = var.security_operator_id == null ? true : (
+      can(regex("^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$", var.security_operator_id))
+    )
+    error_message = "Use an approved Entra security operator object ID."
+  }
+}
 
 variable "run" {
   type = string

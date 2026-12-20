@@ -139,6 +139,36 @@ resource "azurerm_role_assignment" "audit_export" {
   principal_id         = var.audit_reviewer_id
 }
 
+resource "azapi_resource" "suspensions" {
+  count     = var.security_operator_id == null ? 0 : 1
+  type      = "Microsoft.Storage/storageAccounts/tableServices/tables@2023-05-01"
+  name      = "suspensions"
+  parent_id = "${azurerm_storage_account.audit.id}/tableServices/default"
+  body      = { properties = {} }
+}
+
+resource "azurerm_role_assignment" "suspension_operator" {
+  count                = var.security_operator_id == null ? 0 : 1
+  scope                = azapi_resource.suspensions[0].id
+  role_definition_name = "Storage Table Data Contributor"
+  principal_id         = var.security_operator_id
+  lifecycle {
+    precondition {
+      condition     = !contains([var.image_publisher_id, var.audit_reviewer_id], var.security_operator_id)
+      error_message = "The security operator must be separate from deployment and audit review."
+    }
+  }
+}
+
+resource "azurerm_role_assignment" "suspension_reader" {
+  for_each                         = var.security_operator_id == null ? toset([]) : local.consumers
+  scope                            = azapi_resource.suspensions[0].id
+  role_definition_name             = "Storage Table Data Reader"
+  principal_id                     = azurerm_user_assigned_identity.service[each.key].principal_id
+  principal_type                   = "ServicePrincipal"
+  skip_service_principal_aad_check = true
+}
+
 data "azurerm_log_analytics_workspace" "gateway" {
   name                = "${var.run}-logs"
   resource_group_name = local.group.name

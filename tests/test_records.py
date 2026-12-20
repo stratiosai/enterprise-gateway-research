@@ -91,6 +91,18 @@ class ProtectedRecordsTest(unittest.TestCase):
         ).public_key()
         self.assertEqual(self.request(self.bearer(self.a))[0], "401 Unauthorized")
 
+    def test_direct_records_is_blocked_on_the_same_grant(self):
+        suspended = Mock(side_effect=[False, True, ValueError("state unavailable")])
+        self.wsgi = validator(create_app(self.tokens.verify, self.a, self.b, self.audit, self.operator,
+                                         suspended=suspended))
+        token = self.bearer(self.a)
+        self.assertEqual(self.request(token)[0], "200 OK")
+        status, _, denied = self.request(token)
+        self.assertEqual(status, "403 Forbidden")
+        self.assertNotIn("record", denied)
+        self.assertEqual(self.request(token)[0], "503 Service Unavailable")
+        self.assertEqual(self.audit.counts(), {"attempted": 3, "completed": 1})
+
     def test_concurrent_requests_do_not_share_acl_results(self):
         with ThreadPoolExecutor(6) as pool:
             statuses = list(pool.map(lambda oid: self.request(self.bearer(oid))[0], [self.a, self.b] * 6))

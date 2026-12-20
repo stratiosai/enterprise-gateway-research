@@ -16,7 +16,7 @@
 | 02, 09, 15, 22 | Local record checks. Prove delegated and app-only rights, single-use writes and offboarding with Entra. |
 | 04, 07, 14, 17, 21 | Design only. Test private origins, streaming, regional failure, client continuity and safe reversal. |
 | 06, 16, 19, 20 | Collection scripts ready for trial. Match 18 real calls across two subscriptions, scoped logs and a linked incident. |
-| 13, 23 | Two simulated stops. Time live revocation and prove a managed block survives deployment and rollback. |
+| 13, 23 | Two simulated stops, local conditional release tests, and a [security-owned runtime backstop](docs/suspension.md). Live revocation timing, Agent 365 policy preservation, and rollback on both gateways are open. |
 | 11, 12, 18 | Measure cost, workload isolation and failure handling before deciding whether a separate platform is justified. |
 
 ## How to run and expand

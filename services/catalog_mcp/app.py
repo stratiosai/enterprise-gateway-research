@@ -8,6 +8,7 @@ from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
 import msal
+from azure.core.exceptions import AzureError
 
 from services.shared.entra import (
     DelegatedTokens, Forbidden, GatewayTokens, SigningKeysUnavailable, Unauthorized, app_id,
@@ -62,7 +63,7 @@ def parse(environ):
     return payload
 
 
-def create_app(verify, read_record, *, verify_gateway, allowed_origin=None, resource_metadata=None):
+def create_app(verify, read_record, *, verify_gateway, allowed_origin=None, resource_metadata=None, suspended=None):
     challenge = "Bearer"
     if resource_metadata:
         if not re.fullmatch(r"https://[^\s\x22\\]+", resource_metadata):
@@ -85,7 +86,7 @@ def create_app(verify, read_record, *, verify_gateway, allowed_origin=None, reso
         except SigningKeysUnavailable:
             return send(start, "503 Service Unavailable")
         try:
-            _, token = verify(environ.get("HTTP_AUTHORIZATION", ""))
+            subject, token = verify(environ.get("HTTP_AUTHORIZATION", ""))
         except Unauthorized:
             return send(start, "401 Unauthorized", challenge=challenge)
         except Forbidden:
@@ -104,6 +105,19 @@ def create_app(verify, read_record, *, verify_gateway, allowed_origin=None, reso
             return send(start, "400 Bad Request")
         name, request_id = message["method"], message.get("id")
         params = message.get("params", {})
+        try:
+            gateway_request = str(UUID(environ.get("HTTP_X_MCP_REQUEST_ID", "")))
+        except ValueError:
+            gateway_request = None
+        if suspended is not None:
+            tool = TOOL["name"] if name == "tools/call" and isinstance(params, dict) and params.get("name") == TOOL["name"] else None
+            try:
+                if suspended(subject, tool):
+                    LOG.info(json.dumps({"gateway_request": gateway_request, "outcome": "deny_suspended"}))
+                    return send(start, "403 Forbidden", {"error": "suspended"})
+            except (AzureError, KeyError, TypeError, ValueError, AttributeError):
+                LOG.warning(json.dumps({"gateway_request": gateway_request, "outcome": "suspension_state_unavailable"}))
+                return send(start, "503 Service Unavailable", {"error": "suspension_state_unavailable"})
         if request_id is None:
             if name == "notifications/initialized" and isinstance(params, dict):
                 return send(start, "202 Accepted")
@@ -128,11 +142,6 @@ def create_app(verify, read_record, *, verify_gateway, allowed_origin=None, reso
         except DownstreamUnavailable:
             backend_id, outcome = None, "downstream_unavailable"
             result = {"isError": True, "content": [{"type": "text", "text": "Record service unavailable."}]}
-        gateway_request = environ.get("HTTP_X_MCP_REQUEST_ID", "")
-        try:
-            gateway_request = str(UUID(gateway_request))
-        except ValueError:
-            gateway_request = None
         LOG.info(json.dumps({"gateway_request": gateway_request, "catalog_call": call_id,
                              "record_request": backend_id, "outcome": outcome}))
         result["_meta"] = {"labCallId": call_id}
@@ -194,6 +203,10 @@ def from_environment():
     backend = RecordsClient(os.environ["RECORDS_ORIGIN"], client, f"api://{records}/Records.Read")
     gateway = GatewayTokens(tenant, catalog, os.environ["GATEWAY_CLIENT_ID"],
                             os.environ["GATEWAY_PRINCIPAL_ID"])
+    suspended = None
+    if endpoint := os.getenv("SUSPENSION_TABLE_ENDPOINT"):
+        from services.shared.suspension import managed_check
+        suspended = managed_check(endpoint, os.environ["LAB_RUN"], app_id(os.environ["SUSPENSION_CLIENT_ID"]))
     return create_app(tokens.verify, backend.read, verify_gateway=gateway.verify,
                       allowed_origin=os.getenv("CATALOG_ALLOWED_ORIGIN"),
-                      resource_metadata=os.getenv("CATALOG_RESOURCE_METADATA"))
+                      resource_metadata=os.getenv("CATALOG_RESOURCE_METADATA"), suspended=suspended)

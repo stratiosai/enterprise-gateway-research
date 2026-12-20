@@ -85,3 +85,32 @@ run "reject_mutable_image" {
 
   expect_failures = [var.workload]
 }
+
+run "security_state_has_one_operator_and_two_readers" {
+  command = plan
+
+  variables {
+    security_operator_id = "ffffffff-ffff-ffff-ffff-ffffffffffff"
+  }
+
+  assert {
+    condition = (
+      azapi_resource.suspensions[0].name == "suspensions" &&
+      azurerm_role_assignment.suspension_operator[0].principal_id == var.security_operator_id &&
+      azurerm_role_assignment.suspension_operator[0].role_definition_name == "Storage Table Data Contributor" &&
+      toset(keys(azurerm_role_assignment.suspension_reader)) == toset(["records", "catalog"]) &&
+      alltrue([for entry in azurerm_role_assignment.suspension_reader : entry.role_definition_name == "Storage Table Data Reader"])
+    )
+    error_message = "Two workloads may read the suspension state. Only the separate operator can change it."
+  }
+}
+
+run "reject_publisher_as_security_operator" {
+  command = plan
+
+  variables {
+    security_operator_id = "dddddddd-dddd-dddd-dddd-dddddddddddd"
+  }
+
+  expect_failures = [azurerm_role_assignment.suspension_operator]
+}

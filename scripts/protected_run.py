@@ -170,6 +170,8 @@ def main(argv):
             for path in (args.identity_inputs, args.runtime_inputs):
                 if not path.is_file() or path.stat().st_mode & 0o077:
                     raise ValueError("deployment input files must be private")
+            if read(args.runtime_inputs).get("security_operator_id"):
+                raise ValueError("use staged deployment when a separate operator must initialize suspension state")
             if not (directory / "budget.json").is_file() or not (directory / "cost-binding.json").is_file():
                 raise ValueError("apply the reviewed budget and bind the estimate before deployment")
             provision = lambda: deploy(binding, directory, args.identity_inputs, args.runtime_inputs)

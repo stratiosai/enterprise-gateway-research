@@ -15,7 +15,8 @@ from scenario import ROOT, RUNS, az, read, utc, verify_account, write_once
 
 SELECT = ["PartitionKey", "RowKey", "RecordedUtc", "SubjectClass", "Outcome"]
 SUBJECTS = {"A", "B", "other", "unknown"}
-OUTCOMES = {"allow", "deny_record_acl", "deny_invalid_token", "deny_delegation", "signing_keys_unavailable"}
+OUTCOMES = {"allow", "deny_record_acl", "deny_invalid_token", "deny_delegation", "signing_keys_unavailable",
+            "deny_suspended", "suspension_state_unavailable"}
 
 
 def project(records, run, limit):

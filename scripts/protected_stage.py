@@ -139,7 +139,13 @@ def review(plan, stage, manifest, parameters):
         attrs = change["after"]
         if "resource_group_name" in attrs and attrs["resource_group_name"] != "rg-" + manifest["run"]:
             raise ValueError("resource targets a different Azure group")
-        regionless_extension = stage == "sentinel-fixture" and item["type"] == "azapi_resource" and attrs.get("location") is None
+        regionless_types = {
+            "sentinel-fixture": {"Microsoft.SecurityInsights/onboardingStates", "Microsoft.SecurityInsights/alertRules"},
+            "runtime": {"Microsoft.Storage/storageAccounts/tableServices/tables"},
+            "publish-gateway": {"Microsoft.ApiManagement/service/apis"},
+        }
+        regionless_extension = (item["type"] == "azapi_resource" and attrs.get("location") is None
+                                and attrs.get("type", "").partition("@")[0] in regionless_types.get(stage, set()))
         if "location" in attrs and attrs["location"] != manifest["region"] and not regionless_extension:
             raise ValueError("resource targets a different Azure region")
         if item["type"] == "azurerm_api_management" and attrs["sku_name"] != "Developer_1":
@@ -177,7 +183,8 @@ def outputs(directory, stage):
 
 
 def stage_inputs(directory, manifest, stage, supplied):
-    if set(supplied) != ROOT_FIELDS[stage]:
+    fields = ROOT_FIELDS[stage]
+    if set(supplied) != fields and not (stage == "runtime" and set(supplied) == fields | {"security_operator_id"}):
         raise ValueError(f"{stage} accepts exactly {sorted(ROOT_FIELDS[stage])}")
     common = {"run": manifest["run"], "tenant_id": manifest["tenant_id"]}
     if stage == "identity":
@@ -189,7 +196,11 @@ def stage_inputs(directory, manifest, stage, supplied):
     if stage in {"catalog-free", "sentinel-fixture"}:
         return common
     if stage == "runtime":
-        return common | {key: guid(value) for key, value in supplied.items()} | {"workload": None}
+        normalized = {key: guid(value) for key, value in supplied.items()}
+        operator = normalized.get("security_operator_id")
+        if operator is not None and operator in (normalized["image_publisher_id"], normalized["audit_reviewer_id"]):
+            raise ValueError("security operator must be distinct from the publisher and evidence reviewer")
+        return common | normalized | {"security_operator_id": operator, "workload": None}
     identity = outputs(directory, "identity")["protected_route"]
     if stage in ("gateway", "publish-gateway"):
         origin = outputs(directory, "publish-runtime")["catalog_origin"] if stage == "publish-gateway" else None
@@ -198,6 +209,8 @@ def stage_inputs(directory, manifest, stage, supplied):
                                           "catalog_gateway_role_id", "public_client_id")
         }
     runtime = read(directory / "runtime.inputs.json")
+    if runtime.get("security_operator_id") and not (directory / "suspension-initialized.json").is_file():
+        raise ValueError("the security operator must initialize suspension state before publishing")
     subjects = read(directory / "identity.inputs.json")["subjects"]
     gateway = outputs(directory, "gateway")["catalog"]
     return runtime | {"workload": supplied | {
