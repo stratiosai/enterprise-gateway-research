@@ -24,6 +24,7 @@ class FederationContractTest(unittest.TestCase):
             target["audience"] = ident(50 + index)
             self.pair["routes"][side] = {"run": run, "subscription_id": target["subscription_id"],
                                          "endpoint": f"https://{run}-apim.azure-api.net/hf-lab/mcp",
+                                         "origin": f"https://{run}-federation.fixture.azurecontainerapps.io",
                                          "policy_revision": target["policy_revision"], "policy_raw_sha256": "b" * 64}
 
     def capture(self, side):
@@ -40,8 +41,17 @@ class FederationContractTest(unittest.TestCase):
              "private-session", None, None),
             (200, {"jsonrpc": "2.0", "id": 3, "result": {"tools": [second]}}, "private-session", None, None),
         ])
+        def denied_origin(endpoint, token, method, data, *, captured_headers, timeout):
+            self.assertEqual(endpoint, self.pair["routes"][side]["origin"] + "/mcp")
+            self.assertEqual(token, "private-token")
+            self.assertEqual(method, "initialize")
+            captured_headers["empty_body"] = True
+            return 403, None, {}, False, None, None
+
         capture = conformance.capture(self.binding, self.pair, side, "codex-desktop", "private-token", self.contract,
-                                      send=send, token_verifier=verifier)
+                                      send=send, token_verifier=verifier,
+                                      check_destination=lambda *_: self.pair["routes"][side]["origin"],
+                                      send_origin=denied_origin)
         self.assertEqual(send.call_args.args[-3:], ({"cursor": "private-cursor"}, 3, "private-session"))
         self.assertNotIn("private-", json.dumps(capture))
         return capture
@@ -71,3 +81,6 @@ class FederationContractTest(unittest.TestCase):
             conformance.verify(self.binding, self.pair, self.contract, drifted)
         with self.assertRaisesRegex(ValueError, "different route"):
             conformance.verify(self.binding, self.pair, self.contract, captures | {"domain": captures["platform"]})
+        captures["domain"]["direct_origin_status"] = 200
+        with self.assertRaisesRegex(ValueError, "different route"):
+            conformance.verify(self.binding, self.pair, self.contract, captures)

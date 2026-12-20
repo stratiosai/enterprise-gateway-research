@@ -4,6 +4,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
+from urllib.parse import urlsplit
 
 import test_federation
 import federation_handoff as handoff
@@ -116,11 +117,44 @@ class FederationHandoffTest(unittest.TestCase):
                 patch.object(handoff, "terraform_state", return_value=stage_state), \
                 patch.object(handoff, "arm_get", side_effect=[service, {"properties": live},
                                                              {"properties": {"value": "\n" + policy}}, runtime, {}]), \
+                patch.object(handoff, "verify_telemetry", return_value={"configuration_verified": True}), \
                 patch.object(handoff, "probe_anonymous", return_value=401), \
                 patch.object(handoff, "probe_backend", return_value=200) as ready:
             proof = handoff.verify_live(Path(run), manifest, details, identity, self.actors)
             self.assertEqual((proof["anonymous_status"], proof["origin_health_status"]), (401, 200))
             ready.assert_called_once_with(backend["origin"])
+
+    def test_telemetry_requires_the_exact_regional_destination_and_no_payload_capture(self):
+        _, route, _ = self.resources["platform"]
+        gateway, workspace, insights = (route[key] for key in ("gateway_id", "workspace_id", "insights_id"))
+        logger = gateway + "/loggers/protected-read"
+        api_diagnostic = gateway + "/apis/hf-lab/diagnostics/applicationinsights"
+        diagnostic_scope = gateway + "/providers/microsoft.insights/diagnosticsettings"
+        capture = {"request": {"headers": [], "body": {"bytes": 0}}}
+        settings = {"loggerId": logger, "sampling": {"percentage": 100, "samplingType": "fixed"}, "logClientIp": False,
+                    "httpCorrelationProtocol": "W3C", "frontend": capture}
+        sink = {"workspaceId": workspace, "logAnalyticsDestinationType": "Dedicated",
+                "logs": [{"category": "GatewayLogs", "enabled": True}]}
+        rows = {workspace: {"id": workspace, "location": "East US"},
+                insights: {"id": insights, "properties": {"WorkspaceResourceId": workspace}},
+                logger: {"id": logger, "properties": {"resourceId": insights, "loggerType": "applicationInsights"}},
+                api_diagnostic.rsplit("/", 1)[0]: {"value": [{"id": api_diagnostic, "properties": settings}]},
+                gateway + "/diagnostics": {"value": []},
+                diagnostic_scope: {"value": [{"id": diagnostic_scope + "/protected-read", "properties": sink}]}}
+
+        def fetch(manifest, *args):
+            self.assertEqual(args[:4], ("rest", "--method", "get", "--url"))
+            return rows[urlsplit(args[4]).path]
+
+        checked = handoff.verify_telemetry({"region": "eastus"}, route, fetch)
+        self.assertTrue(checked["configuration_verified"])
+        capture["request"]["body"]["bytes"] = 1
+        with self.assertRaisesRegex(ValueError, "payload bytes"):
+            handoff.verify_telemetry({"region": "eastus"}, route, fetch)
+        capture["request"]["body"]["bytes"] = 0
+        sink["eventHubAuthorizationRuleId"] = "/other/sink"
+        with self.assertRaisesRegex(ValueError, "log sink"):
+            handoff.verify_telemetry({"region": "eastus"}, route, fetch)
 
     def test_assembles_only_receipts_for_exact_attempts_and_azure_read(self):
         binding, _, evidence = test_federation.fixture()

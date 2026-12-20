@@ -13,8 +13,10 @@ from urllib.parse import urlsplit
 from agent_audit import load_private
 from catalog_release import document_hash
 from federation import CLIENTS, GATEWAYS, make_plan, timestamp
+from federation_handoff import arm_get
 from probe import call
-from scenario import ROOT, checkpoint_once, guid, utc
+from protected_probe import request as origin_request
+from scenario import ROOT, az, checkpoint_once, guid, rg_scope, utc, verify_account
 from tool_contract import complete_tool_list, reviewed_schemas, verify_tool_list
 
 sys.path.insert(0, str(ROOT))
@@ -37,7 +39,24 @@ def route(binding, pair, side):
     return observed, target
 
 
-def capture(binding, pair, side, client, token, contract, *, send=call, token_verifier=AccessTokens):
+def destination_check(binding, observed, target):
+    manifest = {"run": observed["run"], "subscription_id": guid(target["subscription_id"]),
+                "tenant_id": guid(binding["tenant_id"])}
+    verify_account(manifest, az(manifest, "account", "show"))
+    gateway = target["resource_id"].lower()
+    api = arm_get(manifest, gateway + "/apis/hf-lab", "api-version=2025-09-01-preview")["properties"]
+    identifier = rg_scope(manifest).lower() + f"/providers/microsoft.app/containerapps/{manifest['run']}-federation"
+    app = arm_get(manifest, identifier, "api-version=2025-01-01")
+    live = "https://" + app["properties"]["configuration"]["ingress"]["fqdn"]
+    if (not re.fullmatch(rf"https://{manifest['run']}-federation\.[a-z0-9.-]+\.azurecontainerapps\.io", live)
+            or live != observed["origin"] or api["serviceUrl"].rstrip("/") != live
+            or app["tags"]["run"] != manifest["run"] or timestamp(app["tags"]["expires_at"]) <= utc()):
+        raise ValueError("gateway or direct origin is outside the approved disposable run")
+    return live
+
+
+def capture(binding, pair, side, client, token, contract, *, send=call, token_verifier=AccessTokens,
+            check_destination=destination_check, send_origin=origin_request):
     observed, target = route(binding, pair, side)
     if not timestamp(pair["verified_at"]) <= utc() < timestamp(pair["expires_at"]):
         raise ValueError("discovery requires a current verified route lease")
@@ -48,6 +67,7 @@ def capture(binding, pair, side, client, token, contract, *, send=call, token_ve
             or claims.get("idtyp") not in (None, "user") or claims.get("roles") != ["Mcp.Reader"]
             or "Mcp.Invoke" not in claims.get("scp", "").split()):
         raise ValueError("discovery needs the approved Reader and that route's delegated OAuth client")
+    origin = check_destination(binding, observed, target)
     host = urlsplit(observed["endpoint"]).hostname
     started = utc()
     version = contract["protocol_version"]
@@ -82,13 +102,19 @@ def capture(binding, pair, side, client, token, contract, *, send=call, token_ve
             break
         cursor = next_cursor
     verify_tool_list(contract["tools"], complete_tool_list(pages))
+    headers = {}
+    status, gateway_request, payload, marker, _, _ = send_origin(
+        origin + "/mcp", token, "initialize", {"protocolVersion": version}, captured_headers=headers, timeout=15)
+    if status != 403 or gateway_request is not None or payload or marker or not headers.get("empty_body"):
+        raise ValueError("direct origin did not return the expected refusal without the gateway credential")
     finished = utc()
     if finished > timestamp(pair["expires_at"]):
         raise ValueError("the route lease expired before discovery completed")
     return {"route": side, "run": observed["run"], "gateway": target["resource_id"],
             "endpoint": observed["endpoint"], "policy_revision": target["policy_revision"],
             "contract_version": contract["version"], "protocol_version": version,
-            "started": started.isoformat(), "finished": finished.isoformat(), "pages": pages}
+            "started": started.isoformat(), "finished": finished.isoformat(), "pages": pages,
+            "origin_sha256": sha256(origin.encode()).hexdigest(), "direct_origin_status": status}
 
 
 def verify(binding, pair, contract, captures, catalog=None):
@@ -103,11 +129,13 @@ def verify(binding, pair, contract, captures, catalog=None):
                     "endpoint": observed["endpoint"], "policy_revision": target["policy_revision"],
                     "contract_version": contract["version"], "protocol_version": contract["protocol_version"]}
         if (any(capture_row[key] != value for key, value in expected.items())
+                or capture_row["origin_sha256"] != sha256(observed["origin"].encode()).hexdigest()
+                or capture_row["direct_origin_status"] != 403
                 or not timestamp(pair["verified_at"]) <= timestamp(capture_row["started"])
                 <= timestamp(capture_row["finished"]) <= min(utc(), timestamp(pair["expires_at"]))):
             raise ValueError("discovery is stale or belongs to a different route, version or policy")
         verify_tool_list(contract["tools"], complete_tool_list(capture_row["pages"]))
-        routes[side] = expected
+        routes[side] = expected | {"direct_origin_status": 403}
     deployments = {}
     expires = timestamp(pair["expires_at"])
     if catalog is not None:
@@ -153,6 +181,11 @@ def main():
         make_plan(binding)
         contract = json.loads(CONTRACT.read_text())
         if args.action == "capture":
+            if guid(binding["tenant_id"]) != guid(os.environ["LAB_TENANT"]) or any(
+                guid(binding["gateways"][side]["subscription_id"]) != guid(os.environ[f"LAB_{side.upper()}_SUBSCRIPTION"])
+                for side in GATEWAYS
+            ):
+                raise ValueError("capture is outside the approved lab tenant or subscription pair")
             token = os.environ.pop("LAB_MCP_TOKEN", "")
             if not token:
                 raise ValueError("provide the approved delegated test token through the private credential broker")

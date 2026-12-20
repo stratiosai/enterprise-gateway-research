@@ -13,7 +13,7 @@ import xml.etree.ElementTree as ET
 from federation import CLIENTS, GATEWAYS, guid, make_plan, read as read_with_hash, reconcile, require, timestamp
 from protected_stage import STAGES, cloud_preflight, cost_check, federation_boundary, outputs, terraform_state
 from scenario import RUNS, az, digest, https_status, provider_override, read, rg_scope, run_lock, run_tags, utc, write_once
-from tenant_preflight import ARM
+from tenant_preflight import ARM, read_list
 from verify_federation_identity import verify as verify_identity
 
 POLICY_ADDRESS = "azurerm_api_management_api_policy.federation[0]"
@@ -78,6 +78,60 @@ def probe_backend(origin):
     return status
 
 
+def verify_telemetry(manifest, route, fetch=az):
+    gateway, workspace, insights = (route[key].lower() for key in ("gateway_id", "workspace_id", "insights_id"))
+    logger = gateway + "/loggers/protected-read"
+    route_diagnostic = gateway + "/apis/hf-lab/diagnostics/applicationinsights"
+
+    def get(resource, version):
+        row = fetch(manifest, "rest", "--method", "get", "--url", f"{ARM}{resource}?api-version={version}")
+        require(row["id"].lower() == resource, "telemetry read returned a different Azure resource")
+        return row
+
+    def listing(resource, version):
+        def read_page(url):
+            return fetch(manifest, "rest", "--method", "get", "--url", url)
+
+        return list(read_list(read_page, f"{ARM}{resource}?api-version={version}"))
+
+    store = get(workspace, "2023-09-01")
+    require(store["location"].replace(" ", "").lower() == manifest["region"], "workspace region differs from the approved route")
+    component = get(insights, "2020-02-02")
+    require(component["properties"]["WorkspaceResourceId"].lower() == workspace,
+            "Application Insights routes to an unexpected workspace")
+    target = get(logger, "2024-05-01")["properties"]
+    require(target["resourceId"].lower() == insights and target["loggerType"].lower() == "applicationinsights",
+            "APIM logger points to an unexpected telemetry component")
+
+    api_diagnostics = listing(route_diagnostic.rsplit("/", 1)[0], "2024-05-01")
+    require([row["id"].lower() for row in api_diagnostics] == [route_diagnostic]
+            and not listing(gateway + "/diagnostics", "2024-05-01"),
+            "unreviewed API-level or service-level APIM diagnostics")
+    settings = api_diagnostics[0]["properties"]
+    require(settings["loggerId"].lower() == logger and settings["httpCorrelationProtocol"].lower() == "w3c"
+            and settings["sampling"]["percentage"] == 100 and settings["sampling"]["samplingType"].lower() == "fixed"
+            and settings["logClientIp"] is False,
+            "APIM API diagnostics differ in logger, correlation, sampling or IP capture")
+    for endpoint in ("frontend", "backend"):
+        for direction in ("request", "response"):
+            capture = (settings.get(endpoint) or {}).get(direction) or {}
+            require(not capture.get("headers") and (capture.get("body") or {}).get("bytes", 0) == 0,
+                    "APIM API diagnostics expose header or payload bytes")
+
+    diagnostic_parent = gateway + "/providers/microsoft.insights/diagnosticsettings"
+    routes = listing(diagnostic_parent, "2021-05-01-preview")
+    require([row["id"].lower() for row in routes] == [diagnostic_parent + "/protected-read"],
+            "gateway has an unexpected Azure Monitor diagnostic destination")
+    diagnostics = routes[0]["properties"]
+    categories = [item.get("category") for item in diagnostics["logs"] if item["enabled"]]
+    require(diagnostics["workspaceId"].lower() == workspace and diagnostics["logAnalyticsDestinationType"] == "Dedicated"
+            and categories == ["GatewayLogs"] and not any(diagnostics.get(key) for key in
+                  ("storageAccountId", "eventHubName", "eventHubAuthorizationRuleId", "marketplacePartnerId", "serviceBusRuleId")),
+            "gateway diagnostics do not identify exactly the approved resource-specific log sink")
+    return {"workspace_id": workspace, "insights_id": insights, "gateway_category": "GatewayLogs",
+            "raw_payload_capture": False, "configuration_verified": True}
+
+
 def verify_live(directory, manifest, route, identity, actors):
     gateway = outputs(directory, "federation-gateway")["catalog"]
     gateway_principal, gateway_client = [guid(gateway[key]) for key in ("gateway_principal_id", "gateway_client_id")]
@@ -119,6 +173,7 @@ def verify_live(directory, manifest, route, identity, actors):
             "live origin differs from the leased federation Container App")
     arm_get(manifest, route["table_id"], "api-version=2023-05-01")
     return {"identity": roles["state"], "gateway_principal_id": gateway_principal,
+            "telemetry_routing": verify_telemetry(manifest, route),
             "anonymous_status": probe_anonymous(manifest["run"]), "origin_health_status": probe_backend(route["origin"]),
             "policy_xml_sha256": policy_hash(deployed), "policy_raw_sha256": sha256(deployed.encode()).hexdigest()}
 
