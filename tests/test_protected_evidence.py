@@ -1,5 +1,6 @@
 import copy
 from datetime import datetime, timedelta, timezone
+from hashlib import sha256
 import json
 from pathlib import Path
 import sys
@@ -11,12 +12,16 @@ from uuid import uuid4
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import protected_evidence
+import protected_pair
 import protected_probe
 
 
 class ProtectedEvidenceTest(unittest.TestCase):
     def setUp(self):
-        self.run = "eg-123456789abc"
+        self.prepare_sources("eg-123456789abc")
+
+    def prepare_sources(self, run):
+        self.run = run
         self.sources = {"gateway_logs": [], "traces": [], "catalog_logs": [], "records": []}
         self.sources["authority"] = {"tenant": str(uuid4()), "client": str(uuid4()),
                                      "gateway": self.run + "-apim", "revision": "a" * 16,
@@ -49,7 +54,7 @@ class ProtectedEvidenceTest(unittest.TestCase):
                                        "ingestion_utc": self.stamp, "span_utc": self.stamp,
                                        "tenant_id": authority["tenant"], "client_id": authority["client"],
                                        "principal_id": authority["subjects"][subject], "gateway": authority["gateway"],
-                                       "revision": authority["revision"]})
+                                       "revision": authority["revision"], "delegated_scopes": "Catalog.Invoke"})
 
     def test_catalog_to_records_positive_and_negative_links(self):
         links = protected_evidence.match(self.probe, **self.sources)
@@ -192,3 +197,98 @@ class ProtectedEvidenceTest(unittest.TestCase):
         with patch("protected_probe.request", side_effect=responses):
             with self.assertRaisesRegex(ValueError, "differs from the reviewed contract"):
                 protected_probe.initialize("https://example.invalid/catalog/mcp", "test-token")
+
+    def pair_lane(self, root, run_root, tenant, subjects, *, invalid=None):
+        run = self.run
+        authority = self.sources["authority"]
+        authority.update(tenant=tenant, subjects=subjects, catalog_audience=str(uuid4()), records_audience=str(uuid4()))
+        for row in self.sources["traces"]:
+            label = next(key for key, oid in self.original_subjects.items() if oid == row["principal_id"])
+            row.update(tenant_id=tenant, principal_id=subjects[label])
+        for row in self.sources["records"]:
+            row["utc"] = self.probe["started"]
+        start = datetime.fromisoformat(self.probe["started"])
+        self.probe["all_expected_responses"] = True
+        for case in self.probe["cases"]:
+            offset = 4 if invalid == "serial" and case["case"] == "b_concurrent" else 0
+            case["started"] = (start + timedelta(seconds=offset)).isoformat()
+            case["finished"] = (start + timedelta(seconds=offset + 2)).isoformat()
+        records = {"run": run, "source": "azure-table", "events": self.sources["records"]}
+        binding = {"run": run, "subscription_id": str(uuid4())}
+        links, spans = self.application_spans()
+        probe_id = uuid4().hex
+        folder = f"protected-{probe_id}"
+        join = f"{folder}/join-20261220T121212123456Z"
+        store = root / run
+        journal = run_root / run / "protected-read"
+        journal.mkdir(parents=True)
+
+        def write(path, value):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            payload = json.dumps(value).encode()
+            path.write_bytes(payload)
+            path.chmod(0o600)
+            return sha256(payload).hexdigest()
+
+        probe_name = f"{folder}/probe.json"
+        records_name = "records-20261220T121212123456Z.json"
+        files = {probe_name: write(store / probe_name, self.probe),
+                 records_name: write(store / records_name, records)}
+        for case in self.probe["cases"]:
+            name = f"{folder}/{case['case']}.json"
+            files[name] = write(store / name, case)
+        data = {"apim": self.sources["gateway_logs"], "policy": self.sources["traces"],
+                "catalog": self.sources["catalog_logs"], "application_spans": spans}
+        query_hashes = {source: sha256(query.encode()).hexdigest()
+                        for source, query in protected_evidence.queries(self.probe, binding).items()}
+        if invalid == "wrong scope":
+            data["policy"][0]["delegated_scopes"] = "Another.Permission"
+        workspace = protected_evidence.rg_scope(binding) + f"/providers/Microsoft.OperationalInsights/workspaces/{run}-logs"
+        name = f"{join}/collection-1.json"
+        files[name] = write(store / name, {"run": run, "utc": self.stamp, "workspace": workspace,
+                                           "data": data, "errors": {}, "query_sha256": query_hashes})
+        name = f"{join}/linked.json"
+        files[name] = write(store / name, {
+            **binding, "links": protected_evidence.attach_application_spans(links, spans, run), "authority": authority,
+            "probe_sha256": files[probe_name], "records_sha256": files[records_name],
+        })
+        index = write(journal / "evidence.json", {"run": run, "attempt": probe_id, "sha256": files})
+        deletion = write(journal / "teardown.json", {"group_absent": True, "state_empty": True, "utc": self.stamp})
+        return binding | {"index_sha256": index, "teardown_sha256": deletion}
+
+    def test_protected_pair_reconciles_two_raw_lanes_and_fails_closed(self):
+        for invalid, message in (
+            (None, None), ("wrong scope", "policy identity"), ("serial", "did not overlap"),
+            ("same subscription", "separate subscriptions"), ("unreviewed", "reviewed digest"),
+            ("different subject", "authority"), ("reused operation", "IDs were reused"),
+        ):
+            with self.subTest(invalid=invalid), TemporaryDirectory() as temp:
+                evidence = Path(temp).resolve() / "evidence"
+                runs = evidence.parent / "runs"
+                tenant = str(uuid4())
+                subjects = {label: str(uuid4()) for label in ("A", "B")}
+                routes = {}
+                for key, run in zip(protected_pair.ROUTES, ("eg-aaaaaaaaaaaa", "eg-bbbbbbbbbbbb"), strict=True):
+                    self.prepare_sources(run)
+                    self.original_subjects = self.sources["authority"]["subjects"]
+                    if invalid == "reused operation":
+                        self.sources["traces"][0]["operation"] = "7" * 32
+                    local_subjects = subjects
+                    if key == "domain" and invalid == "different subject":
+                        local_subjects = subjects | {"B": str(uuid4())}
+                    routes[key] = self.pair_lane(evidence, runs, tenant, local_subjects,
+                                                 invalid=invalid if key == "domain" else None)
+                if invalid == "same subscription":
+                    routes["domain"]["subscription_id"] = routes["platform"]["subscription_id"]
+                if invalid == "unreviewed":
+                    routes["domain"]["index_sha256"] = "0" * 64
+                approval = {"tenant_id": tenant, "subjects": subjects, "routes": routes}
+                if message:
+                    with self.assertRaisesRegex(ValueError, message):
+                        protected_pair.verify(approval, evidence, runs)
+                else:
+                    receipt = protected_pair.verify(approval, evidence, runs)
+                    self.assertEqual(receipt["primary_matrix_cases_added"], 0)
+                    self.assertEqual(receipt["routes"]["domain"]["record_B"], "deny_record_acl")
+                    self.assertEqual(receipt["routes"]["platform"]["overlap_microseconds"], 2_000_000)
+                    self.assertIn("app_only", receipt["other_control_receipts_required"])

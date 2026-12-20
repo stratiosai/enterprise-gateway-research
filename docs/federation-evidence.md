@@ -232,6 +232,22 @@ Produce the argument digest from the actual recorded tool arguments using sorted
 
 For each absence claim, query the independent backend recorder using the exact gateway and request ID. Wait for the bounded ingestion window to close and verify the recorder is healthy using the successful control calls on that route. Preserve the query scope, timestamp bounds, completion and returned count. An inaccessible or unfinished query leaves the result unresolved. For retries with a known request ID, supply both downstream receipts. Every known retry of a denied tool must show zero calls and no forwarding.
 
+## Reconcile protected Records across both gateways
+
+Run the [protected-read workflow](../infra/lab/protected/RUN.md) separately for the approved platform and domain subscriptions with the same two test users. Use separate run aliases and freshly provisioned exercise identities. Both users receive delegated `Catalog.Invoke`. Records grants A access to the synthetic record and denies B. The existing budget guard applies per deployment. Keep the evidence index and teardown receipt from each runner invocation. The two deployments can run sequentially. The A/B client request intervals must overlap within each deployment.
+
+Put the reviewed binding in a private JSON file. Set `tenant_id` and the `subjects` object with Entra object IDs for `A` and `B`. Under `routes`, put the `platform` and `domain` objects with their respective `subscription_id`, `run`, `index_sha256` and `teardown_sha256`. Hash the original `evidence.json` and `teardown.json` in each local protected-read run journal. The reviewer confirms the approved identities, scope, original source provenance and teardown before supplying the binding digest.
+
+```sh
+umask 077
+python3 scripts/protected_pair.py --approval "$PRIVATE_PAIR_APPROVAL" \
+  --approved-sha256 "$REVIEWED_PAIR_APPROVAL_SHA256" --out "$NEW_PRIVATE_PAIR_RECEIPT"
+```
+
+The verifier reads only the indexed local files. It checks the original gateway logs, APIM policy traces, Catalog and Records spans, decision audit rows, separate application registrations, and the eight client receipts per run. It verifies that both users passed the same delegated gateway requirement and that Records independently returned different outcomes. It measures overlap at the client request interval. Use the recorded application spans when reviewing where each request reached the backend. Run both lanes with the same repository revision used for collection so the query digests can be reproduced.
+
+The protected pair adds zero cases to the 18-call native client matrix. M08.06 also requires separately reviewed live receipts for the app-only identity, approved synthetic vendor boundary, duplicate write and emergency block. Preserve those results under their own case references.
+
 ## Acceptance
 
 - [ ] Verify both operators, subscriptions, gateways, budget alerts, policy digests and synthetic test data scope in the lab.

@@ -59,6 +59,7 @@
           <metadata name="tenant_id" value='@(((Jwt)context.Variables["caller"]).Claims.GetValueOrDefault("tid", ""))' />
           <metadata name="principal_id" value='@(((Jwt)context.Variables["caller"]).Claims.GetValueOrDefault("oid", ""))' />
           <metadata name="client_id" value='@(((Jwt)context.Variables["caller"]).Claims.GetValueOrDefault("azp", ""))' />
+          <metadata name="delegated_scopes" value="Catalog.Invoke" />
           <metadata name="gateway" value="${gateway_name}" />
           <metadata name="policy_revision" value="${policy_revision}" />
           <metadata name="event" value="mcp_pre_forward_denial" />
@@ -86,6 +87,7 @@
       <metadata name="tenant_id" value='@(((Jwt)context.Variables["caller"]).Claims.GetValueOrDefault("tid", ""))' />
       <metadata name="principal_id" value='@(((Jwt)context.Variables["caller"]).Claims.GetValueOrDefault("oid", ""))' />
       <metadata name="client_id" value='@(((Jwt)context.Variables["caller"]).Claims.GetValueOrDefault("azp", ""))' />
+      <metadata name="delegated_scopes" value="Catalog.Invoke" />
       <metadata name="gateway" value="${gateway_name}" />
       <metadata name="policy_revision" value="${policy_revision}" />
       <metadata name="event" value="mcp_pre_forward_allow" />

@@ -11,7 +11,7 @@ import time
 from uuid import UUID
 
 from protected_stage import outputs
-from scenario import ROOT, RUNS, az, guid, lab_cost, read, rg_scope, utc, verify_account, write_once
+from scenario import ROOT, RUNS, az, digest, guid, lab_cost, read, rg_scope, utc, verify_account, write_once
 
 CASES = {
     "a_read": ("allow", 200, "A"), "b_read": ("deny_record_acl", 200, "B"),
@@ -53,11 +53,12 @@ def policy_span(policy, authority, subject, http, seen, label):
         raise ValueError(f"{label}: missing, conflicting or reused HTTP span")
     if (uid(policy["tenant_id"]) != authority["tenant"] or uid(policy["client_id"]) != authority["client"]
             or uid(policy["principal_id"]) != authority["subjects"][subject]
-            or policy["gateway"] != authority["gateway"] or policy["revision"] != authority["revision"]):
+            or policy["gateway"] != authority["gateway"] or policy["revision"] != authority["revision"]
+            or "Catalog.Invoke" not in policy["delegated_scopes"].split()):
         raise ValueError(f"{label}: policy identity or revision differs from the run")
     seen.add((operation, span))
     return {"operation_id": operation, "http_span_id": span, "policy_revision": policy["revision"],
-            "subject": subject, "policy_event_utc": policy["event_utc"],
+            "subject": subject, "gateway_scope": "Catalog.Invoke", "policy_event_utc": policy["event_utc"],
             "policy_ingestion_utc": policy["ingestion_utc"], "http_span_utc": policy["span_utc"]}
 
 
@@ -184,7 +185,8 @@ def policy_scope(directory, manifest):
     if route["gateway_id"].lower() != expected.lower() or not re.fullmatch(r"[a-f0-9]{16}", revision):
         raise ValueError("published route lacks an approved gateway or policy revision")
     return {"tenant": manifest["tenant_id"], "client": guid(identity["public_client_id"]), "subjects": subjects,
-            "gateway": gateway, "revision": revision}
+            "gateway": gateway, "revision": revision, "catalog_audience": guid(identity["catalog_app_id"]),
+            "records_audience": guid(identity["records_app_id"])}
 
 
 def collect(args, manifest, probe, records, authority):
@@ -252,8 +254,12 @@ def main():
         args.output.mkdir(mode=0o700)
         start, end = [lab_cost.timestamp(probe[field]) for field in ("started", "finished")]
         records = [row for row in evidence["events"] if start <= lab_cost.timestamp(row["utc"]) <= end]
-        links = collect(args, manifest, probe, records, policy_scope(run_directory, manifest))
-        write_once(args.output / "linked.json", {"run": args.run, "links": links})
+        authority = policy_scope(run_directory, manifest)
+        links = collect(args, manifest, probe, records, authority)
+        write_once(args.output / "linked.json", {
+            "run": args.run, "links": links, "subscription_id": manifest["subscription_id"],
+            "authority": authority, "probe_sha256": digest(args.probe), "records_sha256": digest(args.records),
+        })
         print(json.dumps({"links": len(links), "evidence": str(args.output.relative_to(ROOT))}))
     except (ValueError, OSError, TypeError, KeyError, AttributeError) as error:
         parser.exit(2, f"{error}\n")
