@@ -48,6 +48,11 @@ def identifier(value):
     return value
 
 
+def verify_approver(intent, approver, lifetime):
+    if identifier(approver) == intent.subject or type(lifetime) is not int or not 1 <= lifetime <= 300:
+        raise ApprovalDenied("an independent approver and a bounded lifetime are required")
+
+
 @dataclass(frozen=True)
 class Intent:
     subject: str
@@ -102,8 +107,7 @@ class ApprovalStore:
             yield database
 
     def approve(self, intent, approver, lifetime):
-        if identifier(approver) == intent.subject or type(lifetime) is not int or not 1 <= lifetime <= 300:
-            raise ApprovalDenied("an independent approver and a bounded lifetime are required")
+        verify_approver(intent, approver, lifetime)
         nonce = str(uuid4())
         with self.transaction(write=True) as database:
             database.execute("INSERT INTO approvals VALUES (?, ?, ?, ?)",

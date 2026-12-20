@@ -32,8 +32,21 @@ The December 20 tracing build also passed a Linux AMD64 import smoke test for Ca
 
 ## Write approval replay
 
-Run `python3 scripts/write_replay.py` from the repository root. It starts a disposable loopback receiver with two synthetic callers and two synthetic OAuth client identities. Its independent approval fixture binds each grant to the subject, client, business operation ID, action, normalized arguments, destination and expiry. The requesting caller supplies the approval nonce. A change to any bound field invalidates that nonce.
+Run `python3 scripts/write_replay.py` from the repository root. It starts two disposable loopback receivers with two synthetic callers and two synthetic OAuth client identities. Its independent approval fixture binds each grant to the subject, client, business operation ID, action, normalized arguments, destination and expiry. The requesting caller supplies the approval nonce. A change to any bound field invalidates that nonce.
 
 The record change and its idempotency receipt commit in the same SQLite transaction. A first call commits and loses its HTTP response. Concurrent retries return the original persisted receipt. A fresh approval for the already committed business key is refused. An unused expired approval cannot execute. A matching retry of a completed request can retrieve its receipt after expiry while the caller remains authorized.
 
 The replay removes its SQLite file and leaves a private metadata-only receipt under `evidence/local-write-*/`. It checks changed caller, client, destination, action, operation, nonce and arguments, and verifies one committed change. Tests cover an injected transaction failure and competing first writes. The fixture models an approval issuer and tokens locally. A live finish requires an approved Entra write scope and issuer, a shared transactional store, deployment, and an approved agent replay. The existing Catalog MCP route remains read-only.
+
+### Shared-store replay with Azurite
+
+Install the emulator under the ignored tooling directory and use the environment that has the pinned service dependencies.
+
+```sh
+npm install --prefix .local/azurite-tools --no-fund --no-audit --save-exact azurite@3.35.0
+python3 scripts/write_replay.py --azurite-table .local/azurite-tools/node_modules/.bin/azurite-table
+```
+
+The two loopback receivers use independent Azure Tables SDK clients and share one emulator partition. The record mutation and the new receipt row commit in the same entity group transaction. The record update requires the observed ETag and the receipt insert requires a new business key. A refused ETag change leaves both rows unchanged. A lost response returns the original receipt through the peer, and two first writes with separately issued approvals yield one commit and one refusal. The runner uses a temporary loopback account, disables emulator telemetry, and stops the emulator and both receivers before writing its private result. [Azure Table Storage entity group transactions](https://learn.microsoft.com/rest/api/storageservices/performing-entity-group-transactions)
+
+The December 20 replay verified one durable mutation, four matching retry receipts across the two receivers, one winner in the forced first-write race, rollback of the stale transaction, and recovery of the persisted state after a graceful emulator restart. Azure deployment still needs an approved synthetic write route, Entra write authorization, independent approval issuance, scoped Table identities, and gateway/runtime evidence on the two live subscriptions. Keep the protected Catalog route read-only.

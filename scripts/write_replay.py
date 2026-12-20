@@ -1,6 +1,8 @@
 """Replay exact approval, lost response and idempotency over disposable loopback HTTP."""
 
+import argparse
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from http.client import RemoteDisconnected
 import json
 import os
@@ -18,9 +20,18 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from services.records.approved_write import ACTION, DESTINATION, AlreadyCommitted, ApprovalDenied, ApprovalStore, Intent
 
 
-def replay(path):
+def replay(path, *, stores=None, scope="local_loopback", recoverable=(sqlite3.Error,)):
     now = [1_000.0]
-    store = ApprovalStore(path, clock=lambda: now[0])
+
+    def clock():
+        return now[0]
+
+    if stores is None:
+        store = ApprovalStore(path, clock=clock)
+        backends = (store, store)
+    else:
+        backends = stores(clock)
+        store = backends[0]
     subject, other, client, different_client, approver = (str(uuid4()) for _ in range(5))
     token, other_user_token, other_client_token = (secrets.token_urlsafe() for _ in range(3))
     principals = {token: (subject, client), other_user_token: (other, client),
@@ -28,7 +39,7 @@ def replay(path):
     drop = Event()
     checked = {}
 
-    def handle(bearer, supplied):
+    def handle(backend, bearer, supplied):
         principal = principals.get(bearer)
         if principal is None:
             return 401, {"error": "unauthenticated"}
@@ -36,14 +47,14 @@ def replay(path):
             return 400, {"error": "invalid_request"}
         try:
             approved = Intent.from_request(*principal, supplied["intent"])
-            receipt = store.execute(approved, supplied["approval"])
+            receipt = backend.execute(approved, supplied["approval"])
         except ApprovalDenied:
             return 403, {"error": "approval_denied"}
         except AlreadyCommitted:
             return 409, {"error": "already_committed"}
         except (ValueError, TypeError, AttributeError):
             return 400, {"error": "invalid_request"}
-        except sqlite3.Error:
+        except recoverable:
             return 503, {"error": "write_unavailable"}
         if drop.is_set():
             drop.clear()
@@ -60,7 +71,12 @@ def replay(path):
     expired_nonce = store.approve(Intent.from_request(subject, client, expired), approver, 1)
     now[0] += 2
 
-    with serve(handle, threaded=True) as port:
+    with ExitStack() as stack:
+        port, peer = [
+            stack.enter_context(serve(lambda token, supplied, backend=backend: handle(backend, token, supplied),
+                                      threaded=True))
+            for backend in backends
+        ]
         for label, bearer, body, expected in (
             ("unauthenticated_denied", "invalid", request, 401),
             ("different_subject_denied", other_user_token, request, 403),
@@ -91,32 +107,39 @@ def replay(path):
 
         original_receipt = store.committed_receipt(intent["operation_id"])
         with ThreadPoolExecutor(max_workers=4) as executor:
-            results = list(executor.map(lambda _: post(port, token, request), range(4)))
+            results = list(executor.map(lambda route: post(route, token, request), (peer, port, peer, port)))
         if not original_receipt or any(code != 200 or body["receipt"] != original_receipt for code, body in results):
             raise RuntimeError("concurrent replays did not all return the original receipt")
         checked["replay_safe"] = True
         duplicate = store.approve(approved, approver, 60)
-        if post(port, token, request | {"approval": duplicate})[0] != 409:
+        if post(peer, token, request | {"approval": duplicate})[0] != 409:
             raise RuntimeError("a new approval repeated the same business operation")
         checked["duplicate_key_denied"] = True
 
         now[0] += 61
-        status, completed = post(port, token, request)
+        status, completed = post(peer, token, request)
         if status != 200 or completed["receipt"] != original_receipt:
             raise RuntimeError("the same completed operation could not be reconciled after expiry")
         checked["completed_receipt_retrievable"] = True
 
     proof = store.evidence()
-    if proof != {"commits": 1, "record_status": "reviewed"}:
+    if proof != {"commits": 1, "record_status": "reviewed"} or backends[1].evidence() != proof:
         raise RuntimeError("unexpected durable write count or final status")
-    return {"scope": "local_loopback", "cloud_evidence": False, **proof, **checked}
+    return {"scope": scope, "cloud_evidence": False, "http_listeners": 2, **proof, **checked}
 
 
 def main():
     os.umask(0o077)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--azurite-table", type=Path, help="path to a local Azurite Table executable")
+    args = parser.parse_args()
     run = "local-write-" + uuid4().hex
     with TemporaryDirectory(prefix="gateway-write-") as work:
-        proof = replay(Path(work) / "approvals.sqlite3")
+        if args.azurite_table:
+            from write_azurite import replay_azurite
+            proof = replay_azurite(args.azurite_table.resolve(strict=True), Path(work), replay)
+        else:
+            proof = replay(Path(work) / "approvals.sqlite3")
     destination = ROOT / "evidence" / run
     destination.mkdir(parents=True, mode=0o700)
     receipt = destination / "write-replay.json"
