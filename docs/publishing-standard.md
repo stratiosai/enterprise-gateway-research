@@ -89,6 +89,8 @@ The receipt binds the observation hash, endpoint and discovered schemas to the r
 
 The research repository's validation workflow checks the example manifest, plan structure, Python tests and seven Terraform roots with mocked providers. The tests cover schema drift, identity boundaries, policy drift, and plan and teardown guards. It uses read-only checkout and initializes Terraform without a backend and with the tracked lockfiles. The live release and cloud acceptance procedures remain under the gateway operator's reviewed deployment pipeline. [Validation workflow](../.github/workflows/validate.yml)
 
+The GitHub-hosted Linux run passed on revision `873fdd2` with Python 3.13, 185 Python tests and 30 mocked Terraform tests. The provider lockfiles include digests for Linux AMD64 and macOS ARM64. [Hosted validation receipt](https://github.com/stratiosai/enterprise-gateway-research/actions/runs/50645807570)
+
 To run the checks locally or in the internal build environment, install the two requirements files, use Terraform 1.15.7 for the research roots, then run:
 
 ```sh
