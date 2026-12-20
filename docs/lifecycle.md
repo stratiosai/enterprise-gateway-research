@@ -11,6 +11,16 @@ python3 scripts/lifecycle.py --inventory examples/lifecycle-inventory.json \
 
 The fixture reports one orphaned route, two stale grants and one stale group link. Exit 0 means the supplied inventory yielded zero findings, exit 1 means it found drift, and exit 2 means the input or report could not be processed. Reports include both source references, the inventory hash and the assessment time. Store real snapshots and reports in the permitted evidence location.
 
+## Replay a blocked subject locally
+
+With the service dependencies installed, run:
+
+```sh
+python3 scripts/lifecycle_replay.py
+```
+
+The script exercises the real Catalog and Records handlers with short-lived, locally signed fixture tokens and a temporary SQLite decision ledger. It applies the subject block through the existing conditional suspension update. The same still-valid Catalog bearer, a newly signed fixture bearer, and direct use of the old Records bearer each return 403. The Catalog forwards zero blocked calls, Records releases zero additional records, and the unrelated control route returns 200. The private receipt records those outcomes and the two control revisions. The script removes its temporary database. [Suspension control](suspension.md)
+
 ## Collect the operator inventory
 
 1. Start with the approved route contract, ownership register and identity grant approvals. Include each route, expected owner, delegated approval expiry, entitlement sponsor, client, principal and permission. Use stable IDs from the approved systems.
@@ -22,4 +32,4 @@ The fixture reports one orphaned route, two stale grants and one stale group lin
 1. Sign in as the approved test principal and make one successful request. Preserve the session for replay. Take a before snapshot and record the separate unaffected control route and grant.
 2. Apply a subject or server block through the [runtime suspension runbook](suspension.md). The identity owner removes the exact route grants and group memberships for the test principal and handles session revocation. Transfer the route to a verified owner through the team release process, or disable it through the owning gateway pipeline. [Manage application permissions](https://learn.microsoft.com/en-us/entra/identity/enterprise-apps/manage-application-permissions)
 3. Repeat the request in the existing session and with a fresh sign-in. Verify refusal and zero successful backend effects, and confirm the control still succeeds. Treat runtime denial and directory removal as separate evidence because readback and token renewal can occur at different times.
-4. Export complete after snapshots and run the same inventory check against them. Record the departure ID, policy revision, operator, before/after receipts and measured runtime results. The local fixture and tests cover the inventory comparison. Q15 requires the live departure, stale-token and active-session results with independently reviewed evidence.
+4. Export complete after snapshots and run the same inventory check against them. Record the departure ID, policy revision, operator, before/after receipts and measured runtime results. Q15 requires the live departure, stale-token and active-session results with independently reviewed evidence.

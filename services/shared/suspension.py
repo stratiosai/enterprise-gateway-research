@@ -52,14 +52,16 @@ def table(endpoint, credential):
     return TableClient(endpoint, TABLE, credential=credential, connection_timeout=3, read_timeout=3, retry_total=0)
 
 
-def managed_check(endpoint, run, client_id):
-    if not re.fullmatch(r"eg-[a-f0-9]{12}", run) or endpoint.rstrip("/") != f"https://eg{run[3:]}audit.table.core.windows.net":
-        raise ValueError("suspension table must match the disposable run")
-    credential = ManagedIdentityCredential(client_id=client_id, retry_total=0, connection_timeout=3, read_timeout=3)
-    client = table(endpoint, credential)
-
+def suspension_check(client, run):
     def suspended(subject, tool):
         rules, _ = state(client, run)
         return bool(rules["server"] or subject in rules["subject"] or tool in rules["tool"])
 
     return suspended
+
+
+def managed_check(endpoint, run, client_id):
+    if not re.fullmatch(r"eg-[a-f0-9]{12}", run) or endpoint.rstrip("/") != f"https://eg{run[3:]}audit.table.core.windows.net":
+        raise ValueError("suspension table must match the disposable run")
+    credential = ManagedIdentityCredential(client_id=client_id, retry_total=0, connection_timeout=3, read_timeout=3)
+    return suspension_check(table(endpoint, credential), run)

@@ -1,12 +1,14 @@
 from datetime import datetime, timezone
 from pathlib import Path
 import sys
+from tempfile import TemporaryDirectory
 from unittest import TestCase
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
 from lifecycle import audit
+from lifecycle_replay import replay
 from scenario import read
 
 
@@ -51,3 +53,15 @@ class LifecycleTest(TestCase):
         self.inventory["observed"]["principals"] *= 2
         with self.assertRaisesRegex(ValueError, "duplicate"):
             audit(self.inventory, self.now)
+
+    def test_signed_stale_credentials_are_denied_at_both_handlers(self):
+        with TemporaryDirectory() as directory:
+            report = replay(Path(directory))
+        self.assertEqual(report["baseline_http"], 200)
+        self.assertEqual(report["unchanged_token_http"], 403)
+        self.assertEqual(report["fresh_token_http"], 403)
+        self.assertEqual(report["direct_records_http"], 403)
+        self.assertEqual(report["control_http"], 200)
+        self.assertEqual(report["catalog_forwarded_after_block"], 0)
+        self.assertEqual(report["departing_records_releases_after_block"], 0)
+        self.assertFalse(report["cloud_evidence"])
