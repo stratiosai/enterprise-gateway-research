@@ -1,0 +1,8 @@
+// Use only where the approved gateway emits usage metadata with message capture disabled.
+ApiManagementGatewayLlmLog
+| where TimeGenerated >= datetime(<start-utc>) and TimeGenerated < datetime(<end-utc>)
+| where _ResourceId =~ "<gateway-arm-id>"
+| where TotalTokens >= <reviewed-token-threshold>
+| project TimeGenerated, CorrelationId, RequestId, SequenceNumber, ModelName, DeploymentName,
+          PromptTokens, CompletionTokens, TotalTokens
+| take 501

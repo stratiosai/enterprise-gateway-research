@@ -1,0 +1,6 @@
+// Substitute only the approved application component and known request trace IDs.
+AppExceptions
+| where TimeGenerated >= datetime(<start-utc>) and TimeGenerated < datetime(<end-utc>)
+| where _ResourceId =~ "<app-insights-arm-id>" and OperationId in ("<exact-trace-id>")
+| project TimeGenerated, OperationId, ParentId, SeverityLevel, OuterType
+| take 501

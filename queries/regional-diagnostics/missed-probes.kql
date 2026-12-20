@@ -1,0 +1,14 @@
+// Bind request IDs from the approved synthetic runner and use a complete ingestion window.
+let expected = datatable(request_id:string, sent_at:datetime)
+[
+    "<exact-probe-request-id>", datetime(<sent-utc>)
+];
+let observed = AppTraces
+| where TimeGenerated >= datetime(<start-utc>) and TimeGenerated < datetime(<end-utc>)
+| where _ResourceId =~ "<app-insights-arm-id>" and Message == "mcp.lifecycle"
+| extend a = parse_json(tostring(Properties.audit))
+| where tostring(a.gatewayResourceId) =~ "<gateway-arm-id>" and tostring(a.policyVersion) == "<policy-revision>"
+| where tostring(a.stage) == "response" and toint(a.transportStatus) == 200
+| project request_id=tostring(a.requestId);
+expected
+| join kind=leftanti observed on request_id

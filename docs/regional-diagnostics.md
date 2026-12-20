@@ -46,3 +46,29 @@ python3 scripts/verify_mcp_lifecycle.py --binding "$PRIVATE_LIFECYCLE_BINDING" \
 ```
 
 Keep M05.02 open until the live APIM run shows the expected lifecycle events and stopping points. Use the separate runtime result to distinguish an accepted HTTP response from a successful MCP tool action.
+
+## Investigate regional signals and prove reader access
+
+Run the regional queries within the approved workspace. The [lifecycle query](../queries/regional-diagnostics/mcp-lifecycle.kql) and [protected-read backend queries](../queries/protected-read/) connect the gateway and protected operation spans. The regional projections cover [denials](../queries/regional-diagnostics/denials.kql), [high token requests](../queries/regional-diagnostics/high-token-requests.kql), [exception types](../queries/regional-diagnostics/exceptions.kql), [policy writes](../queries/regional-diagnostics/policy-writes.kql) and [missing synthetic responses](../queries/regional-diagnostics/missed-probes.kql). Use bounded UTC windows and exact resource IDs. The token query requires approved usage telemetry with message capture disabled. The policy-write query surfaces changes for comparison with the approved revision. The missed-probe query uses request IDs actually sent by the approved runner. [Cross-workspace query permissions](https://learn.microsoft.com/en-us/azure/azure-monitor/logs/cross-workspace-query#permissions-required) · [Gateway token usage schema](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/apimanagementgatewayllmlog)
+
+Choose three existing approved workspaces containing one documented synthetic `AppRequests` event each. Use the following proof shape in the pilot. The named regional owner serves as a positive witness for the restricted event.
+
+| Delegated test role | Team workspace | Shared workspace | Restricted region |
+|---|---|---|---|
+| Team reader | Visible | Denied | Denied |
+| Central investigator | Visible | Visible | Denied |
+| Unauthorized control | Denied | Denied | Denied |
+| Regional owner | | | Visible |
+
+Create a private binding with `run`, UTC `start` and `end`, `tenant_id`, `login_subscription`, `principals` and `workspaces`. Use a subscription accessible to the designated test sessions for `login_subscription`. Bind distinct approved principal object IDs with the aliases `team`, `central`, `unauthorized` and `regional_owner`. The `workspaces` keys are `team`, `shared` and `restricted`. Each contains `workspace_id` (ARM ID), `workspace_guid` (customer ID), `insights_id` (component ARM ID), `region`, `trace_id` and `span_id` for its exact synthetic request. Use the same binding file for the location reader and every test session.
+
+```sh
+umask 077
+python3 scripts/regional_access.py locations --binding "$PRIVATE_BINDING" --out "$RECEIPTS/locations.json"
+python3 scripts/regional_access.py reader --role "$APPROVED_ROLE" --binding "$PRIVATE_BINDING" \
+  --out "$RECEIPTS/$APPROVED_ROLE.json"
+python3 scripts/regional_access.py verify --binding "$PRIVATE_BINDING" --receipts "$RECEIPTS" \
+  --out "$RECEIPTS/regional-verified.json"
+```
+
+Run `locations` with the approved metadata reader, then run `reader` once from each role's own signed-in Azure CLI context. These count-only queries execute independently per workspace. The verifier accepts an explicit `InsufficientAccessError` as a denial, a single matching row as visibility, and the independent regional-owner receipt as proof that the restricted test event exists. Review the effective Log Analytics access mode and any other exports as separate evidence for the regional data boundary. [Workspace access controls](https://learn.microsoft.com/en-us/azure/azure-monitor/logs/manage-access) · [Logs API authorization errors](https://learn.microsoft.com/en-us/azure/azure-monitor/logs/api/timeouts#insufficient-permissions)

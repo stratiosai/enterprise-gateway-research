@@ -1,0 +1,12 @@
+// Bind an approved App Insights component, APIM gateway, and bounded UTC window.
+AppTraces
+| where TimeGenerated >= datetime(<start-utc>) and TimeGenerated < datetime(<end-utc>)
+| where _ResourceId =~ "<app-insights-arm-id>" and Message == "mcp.lifecycle"
+| extend a = parse_json(tostring(Properties.audit))
+| where tostring(a.gatewayResourceId) =~ "<gateway-arm-id>"
+| where tostring(a.outcome) in ("authentication_error", "throttle", "policy_denied", "ineligible_caller",
+                               "method_not_allowed", "unsupported_media_type")
+| project TimeGenerated, OperationId, ParentId, request_id=tostring(a.requestId),
+          run=tostring(a.runId), route=tostring(a.route), revision=tostring(a.policyVersion),
+          reason=tostring(a.outcome), forwarding=tostring(a.forwarding), http_status=toint(a.transportStatus)
+| take 501

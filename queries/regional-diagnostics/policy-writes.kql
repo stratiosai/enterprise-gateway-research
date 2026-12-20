@@ -1,0 +1,10 @@
+// Specify the exact APIM policy resource IDs. Verify the live policy revision separately.
+AzureActivity
+| where TimeGenerated >= datetime(<start-utc>) and TimeGenerated < datetime(<end-utc>)
+| where _ResourceId in~ ("<exact-global-policy-arm-id>", "<exact-api-policy-arm-id>")
+| where OperationNameValue in~ ("MICROSOFT.APIMANAGEMENT/SERVICE/POLICIES/WRITE",
+                               "MICROSOFT.APIMANAGEMENT/SERVICE/POLICIES/DELETE",
+                               "MICROSOFT.APIMANAGEMENT/SERVICE/APIS/POLICIES/WRITE",
+                               "MICROSOFT.APIMANAGEMENT/SERVICE/APIS/POLICIES/DELETE")
+| project TimeGenerated, CorrelationId, OperationNameValue, ActivityStatusValue, _ResourceId
+| take 501
