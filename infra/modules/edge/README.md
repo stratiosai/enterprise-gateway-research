@@ -24,12 +24,12 @@ The module uses a single WAF v2 instance, one exact SNI listener, a TLS 1.2 mini
 ## Proof sequence
 
 1. Run `terraform test` in this module with the locked provider. Its plans use mock Azure resources.
-2. Use the [edge inventory](../../../docs/tenant-preflight.md#edge-and-dns-owner-walk-through) to resolve ownership and reusable ingress. In the disposable lane, attach the module to a separate reviewed edge root and lease, confirm both actual-spend alerts, and quote Standard v2 APIM, WAF, the certificate path, network, runner and diagnostics before any apply.
+2. Use the [edge inventory](../../../docs/tenant-preflight.md#edge-and-dns-owner-walk-through) to resolve ownership and reusable ingress. For the disposable lane, follow the [guarded edge stages](../../lab/network/README.md#run-the-private-employee-edge-slice) with a fresh edge-specific lease, both actual-spend alerts, and a quote for Standard v2 APIM, WAF, the certificate path, network and diagnostics.
 3. Read back the live listener, WAF policy, private endpoint approvals, certificate metadata, health probe, public APIM setting and workspace categories. Confirm approved employee DNS and TLS. Exercise wrong SNI, direct private origin rejection from the employee subnet, and the existing outside negative control.
 4. Run the authorized API and [transport probe](../../../docs/transport-proof.md) through the employee listener. Preserve the matched WAF access event, APIM request ID, runtime outcome, and the server cancellation control. For WAF enforcement, use a reviewed synthetic header block on the isolated listener, confirm the prevention event and confirm absence of backend forwarding. Run certificate renewal and check the deployed certificate fingerprint independently of the secret reference.
 5. Export the approved evidence, remove the temporary DNS record by its owner workflow, and tear down the edge and its disposable dependencies. Verify the resource group contents and Terraform state.
 
-The module is locally validated. The separate disposable edge root, applied controls and partner/public listener evidence remain open. Use the existing Standard v2 network runbook for M04.03 without introducing an additional WAF meter.
+The module and disposable root are locally validated. Applied controls and partner/public listener evidence remain open. Use the existing Standard v2 network runbook for M04.03 without introducing an additional WAF meter.
 
 ## Quote the private WAF slice
 
@@ -44,4 +44,4 @@ python3 scripts/campaign_cost.py --out "$PRIVATE_COST_RECEIPT" \
   --next-estimate-usd "$(jq -er .estimate_usd "$PRIVATE_EDGE_ESTIMATE")"
 ```
 
-The quote selects the regional WAF v2 fixed and capacity meters. It prices at least 10 capacity units per hour for the one configured instance. Use `--capacity-units` for a higher reviewed load. The module has no public IP. A December 20 two-hour East US example priced WAF at **$1.01** and the complete illustrative run at **$11.54**, including $1 each for certificates and incremental diagnostics pending owner pricing. The campaign had **$0.05** of room. These commands price and check the run. The guarded stage still only accepts the Developer and Standard v2 network profiles. [Application Gateway capacity billing](https://learn.microsoft.com/en-us/azure/application-gateway/understanding-pricing#capacity-units-related-to-instance-count)
+The quote selects the regional WAF v2 fixed and capacity meters. It prices at least 10 capacity units per hour for the one configured instance. Use `--capacity-units` for a higher reviewed load. The module has no public IP. A December 20 two-hour East US example priced WAF at **$1.01** and the complete illustrative run at **$11.54**, including $1 each for certificates and incremental diagnostics pending owner pricing. The campaign had **$0.05** of room. The guarded edge stage requires an independent `edge-waf` reservation that fits the active campaign limit. [Application Gateway capacity billing](https://learn.microsoft.com/en-us/azure/application-gateway/understanding-pricing#capacity-units-related-to-instance-count)

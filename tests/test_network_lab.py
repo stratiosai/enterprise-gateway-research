@@ -15,8 +15,8 @@ spec.loader.exec_module(guest)
 
 from network_run import deploy
 from protected_stage import (
-    ALTERNATE_NETWORK_VM, NETWORK_STAGES, verify_network_client_cost, verify_network_client_image,
-    verify_network_client_quota,
+    ALTERNATE_NETWORK_VM, EDGE_PROFILE, EDGE_STAGE, NETWORK_PROFILE, NETWORK_STAGES, edge_feature_preflight,
+    network_profile_for_stage, verify_network_client_cost, verify_network_client_image, verify_network_client_quota,
 )
 from verify_network_lab import binding, private, public, reconcile, serial_receipt
 
@@ -41,6 +41,27 @@ class NetworkLabTest(TestCase):
             "probe_path": "/network-proof/probe", "gateway_private_ip": "10.84.25.36", "storage_private_ip": "10.84.25.37",
         }
         self.target = binding(self.manifest, self.outputs)
+
+    def test_edge_and_direct_network_reservations_cannot_be_interchanged(self):
+        with TemporaryDirectory() as folder:
+            directory = Path(folder)
+            cost_binding = directory / "cost-binding.json"
+            cost_binding.write_text(json.dumps({"profile": NETWORK_PROFILE}))
+            self.assertEqual(network_profile_for_stage(directory, "network-client"), NETWORK_PROFILE)
+            with self.assertRaisesRegex(ValueError, "edge-waf cost reservation"):
+                network_profile_for_stage(directory, EDGE_STAGE)
+            cost_binding.write_text(json.dumps({"profile": EDGE_PROFILE}))
+            self.assertEqual(network_profile_for_stage(directory, EDGE_STAGE), EDGE_PROFILE)
+            self.assertEqual(network_profile_for_stage(directory, "network-foundation"), EDGE_PROFILE)
+            with self.assertRaisesRegex(ValueError, "network cost reservation"):
+                network_profile_for_stage(directory, "network-client")
+
+    def test_edge_requires_existing_subscription_feature_registration(self):
+        with patch("protected_stage.az", return_value={"properties": {"state": "NotRegistered"}}) as read:
+            with self.assertRaisesRegex(ValueError, "already be registered"):
+                edge_feature_preflight(self.manifest)
+            read.assert_called_once_with(self.manifest, "feature", "show", "--namespace", "Microsoft.Network",
+                                         "--name", "EnableApplicationGatewayNetworkIsolation")
 
     def test_binding_rejects_wrong_backend_scope_and_public_ip(self):
         with self.assertRaisesRegex(ValueError, "private-only route"):

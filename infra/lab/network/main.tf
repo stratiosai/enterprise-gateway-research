@@ -78,7 +78,7 @@ resource "azurerm_subnet" "endpoints" {
   resource_group_name               = local.group.name
   virtual_network_name              = azurerm_virtual_network.run.name
   address_prefixes                  = [cidrsubnet(var.address_space, 3, 1)]
-  private_endpoint_network_policies = "Disabled"
+  private_endpoint_network_policies = var.edge_perimeter ? "NetworkSecurityGroupEnabled" : "Disabled"
 }
 
 resource "azurerm_subnet" "clients" {

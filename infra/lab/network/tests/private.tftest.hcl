@@ -37,7 +37,9 @@ run "initial_foundation_has_no_probe" {
       strcontains(azurerm_api_management_policy.deny.xml_content, "403") &&
       length(azapi_update_resource.disable_public_gateway) == 0 &&
       length(azurerm_api_management_api_operation.probe) == 0 &&
-      length(azurerm_linux_virtual_machine.runner) == 0
+      length(azurerm_linux_virtual_machine.runner) == 0 &&
+      length(module.employee_edge) == 0 &&
+      azurerm_subnet.endpoints.private_endpoint_network_policies == "Disabled"
     )
     error_message = "Use one Standard v2 unit and private storage. Start with the deny policy and no probe."
   }
@@ -54,6 +56,56 @@ run "initial_foundation_has_no_probe" {
       azurerm_private_dns_zone.endpoint["storage"].name == "privatelink.blob.core.windows.net"
     )
     error_message = "Use separate integration and endpoint subnets with service-specific DNS links."
+  }
+}
+
+run "edge_foundation_isolates_private_endpoint_ingress" {
+  command = plan
+
+  variables {
+    edge_perimeter = true
+  }
+
+  assert {
+    condition = (
+      azurerm_subnet.endpoints.private_endpoint_network_policies == "NetworkSecurityGroupEnabled" &&
+      one(one(one(azurerm_subnet.edge).delegation).service_delegation).name == "Microsoft.Network/applicationGateways" &&
+      toset([for rule in one(azurerm_network_security_group.edge_endpoints).security_rule : rule.name]) ==
+      toset(["allow-edge-and-apim-integration", "deny-other-endpoint-ingress"]) &&
+      toset(one([for rule in one(azurerm_network_security_group.edge_endpoints).security_rule : rule
+        if rule.access == "Allow"
+      ]).source_address_prefixes) == toset(["10.84.25.96/27", "10.84.25.0/27"]) &&
+      length(azurerm_subnet_network_security_group_association.edge_endpoints) == 1 &&
+      length(module.employee_edge) == 0
+    )
+    error_message = "The edge profile must limit endpoint traffic before provisioning the WAF."
+  }
+}
+
+run "employee_edge_attaches_to_closed_gateway" {
+  command = plan
+
+  variables {
+    edge_perimeter = true
+    private_only   = true
+    publish_probe  = true
+    employee_edge = {
+      hostname              = "employee.example.com"
+      certificate_secret_id = "https://pilot-example.vault.azure.net/secrets/employee"
+      identity_id           = "/subscriptions/cccccccc-cccc-cccc-cccc-cccccccccccc/resourceGroups/rg-approved/providers/Microsoft.ManagedIdentity/userAssignedIdentities/edge"
+      workspace_id          = "/subscriptions/cccccccc-cccc-cccc-cccc-cccccccccccc/resourceGroups/rg-approved/providers/Microsoft.OperationalInsights/workspaces/edge"
+    }
+  }
+
+  assert {
+    condition = (
+      length(module.employee_edge) == 1 &&
+      length(data.azapi_resource.closed_gateway) == 1 &&
+      length(data.azapi_resource.approved_endpoint) == 2 &&
+      output.employee_edge_proof.listener_ip == "10.84.25.126" &&
+      output.employee_edge_proof.gateway_host == "eg-123456789abc-network-apim.azure-api.net"
+    )
+    error_message = "The employee edge must attach only to the private run-owned gateway."
   }
 }
 

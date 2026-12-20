@@ -8,6 +8,7 @@ import shutil
 import subprocess
 from datetime import timedelta
 from decimal import Decimal
+from ipaddress import ip_network
 
 import lab_cost
 from federation import CLIENTS
@@ -119,6 +120,17 @@ TYPES["federation-publish-gateway"] = REQUIRED_TYPES["federation-publish-gateway
 
 
 NETWORK_PROFILE = "apim-standard-v2-network"
+EDGE_PROFILE = lab_cost.WAF_PROFILE
+EDGE_STAGE = "network-employee-edge"
+EDGE_FOUNDATION_CREATES = {
+    "azurerm_subnet.edge[0]", "azurerm_network_security_group.edge_endpoints[0]",
+    "azurerm_subnet_network_security_group_association.edge_endpoints[0]",
+}
+EDGE_STAGE_CREATES = {
+    "module.employee_edge[0].azurerm_application_gateway.employee",
+    "module.employee_edge[0].azurerm_web_application_firewall_policy.employee",
+    "module.employee_edge[0].azurerm_monitor_diagnostic_setting.employee",
+}
 CAMPAIGN_CEILING_USD = Decimal("50")
 DEFAULT_NETWORK_VM = "Standard_B2ats_v2"
 ALTERNATE_NETWORK_VM = "Standard_D2ls_v6"
@@ -152,6 +164,10 @@ for name, (prior, fields, addresses) in NETWORK_STAGES.items():
     CLOUD_PREREQUISITE[name] = prior
     ROOT_FIELDS[name] = fields
     TYPES[name] = REQUIRED_TYPES[name] = {address.split(".", 1)[0] for address in addresses}
+STAGES[EDGE_STAGE] = STAGES["network-foundation"]
+CLOUD_PREREQUISITE[EDGE_STAGE] = "network-publish-probe"
+ROOT_FIELDS[EDGE_STAGE] = {"hostname", "certificate_secret_id", "identity_id", "workspace_id"}
+TYPES[EDGE_STAGE] = REQUIRED_TYPES[EDGE_STAGE] = {address.split(".")[2] for address in EDGE_STAGE_CREATES}
 
 
 def federation_boundary(manifest):
@@ -170,14 +186,14 @@ def scoped_federation_stage(directory, manifest, stage):
         incompatible = ("identity", FOUNDATION_STAGE)
     elif stage in {"identity", "gateway", "runtime", "publish-runtime", "publish-gateway"}:
         incompatible = ("federation-identity", FOUNDATION_STAGE)
-    elif stage in NETWORK_STAGES:
+    elif stage in NETWORK_STAGES or stage == EDGE_STAGE:
         federation_boundary(manifest)
         incompatible = ("identity", "federation-identity", FOUNDATION_STAGE, "catalog-free", "sentinel-fixture")
     elif stage in {"catalog-free", "sentinel-fixture"}:
         incompatible = ()
     else:
         return
-    if stage not in NETWORK_STAGES:
+    if stage not in NETWORK_STAGES and stage != EDGE_STAGE:
         incompatible += ("network-foundation",)
     if any((directory / f"{name}.inputs.json").exists() for name in incompatible):
         raise ValueError("protected-read, foundation, federation and private-network proofs must use separate run state")
@@ -274,8 +290,8 @@ def bind_cost(directory, manifest, estimate, ceiling, profile="apim-developer-mc
     limit = lab_cost.number(ceiling)
     if limit > 50:
         raise ValueError("protected-read campaign ceiling exceeds $50")
-    if profile not in {"apim-developer-mcp", NETWORK_PROFILE}:
-        raise ValueError("select the Developer or Standard v2 network estimate")
+    if profile not in {"apim-developer-mcp", NETWORK_PROFILE, EDGE_PROFILE}:
+        raise ValueError("select a supported deployment estimate")
     raw = estimate.read_bytes()
     amount = lab_cost.check(json.loads(raw), read(lab_cost.PROFILES)[profile], profile, manifest["region"], limit,
                             lab_cost.timestamp(manifest["expires_at"]), utc())
@@ -342,7 +358,10 @@ def review(plan, stage, manifest, parameters):
             continue
         if item["mode"] == "managed" and actions == ["no-op"]:
             continue
-        if item["mode"] != "managed" or actions != ["create"] or item["type"] not in TYPES[stage]:
+        allowed_types = TYPES[stage]
+        if stage == "network-foundation" and parameters.get("edge_perimeter"):
+            allowed_types |= {address.split(".", 1)[0] for address in EDGE_FOUNDATION_CREATES}
+        if item["mode"] != "managed" or actions != ["create"] or item["type"] not in allowed_types:
             raise ValueError(f"unexpected Terraform change at {item['address']}: {actions}")
         attrs = change["after"]
         if "resource_group_name" in attrs and attrs["resource_group_name"] != "rg-" + manifest["run"]:
@@ -373,6 +392,8 @@ def review(plan, stage, manifest, parameters):
                 or attrs["body"] != {"properties": {"publicNetworkAccess": "Disabled"}}
             ):
                 raise ValueError("the only authorized gateway patch disables public access on the run gateway")
+        if stage == EDGE_STAGE:
+            review_employee_edge(item["type"], attrs, parameters, manifest["run"])
         if stage == "network-client":
             runner_size = network_vm_size(parameters["runner"])
             if item["type"] == "azurerm_linux_virtual_machine" and (
@@ -416,8 +437,14 @@ def review(plan, stage, manifest, parameters):
         added.append(item["address"])
     if not REQUIRED_TYPES[stage] <= types:
         raise ValueError("stage did not plan all required resources")
-    if stage in NETWORK_STAGES and set(added) != NETWORK_STAGES[stage][2]:
-        raise ValueError("network stage differs from the reviewed isolated resources")
+    if stage in NETWORK_STAGES:
+        expected = NETWORK_STAGES[stage][2]
+        if stage == "network-foundation" and parameters.get("edge_perimeter"):
+            expected |= EDGE_FOUNDATION_CREATES
+        if set(added) != expected:
+            raise ValueError("network stage differs from the reviewed isolated resources")
+    if stage == EDGE_STAGE and set(added) != EDGE_STAGE_CREATES:
+        raise ValueError("employee edge stage differs from the three approved resources")
     if stage == FOUNDATION_STAGE and set(added) != FOUNDATION_CREATES:
         raise ValueError("gateway foundation must contain only the reviewed APIM and diagnostic resources")
     if stage in FEDERATION_CREATES and set(added) != FEDERATION_CREATES[stage]:
@@ -436,6 +463,62 @@ def outputs(directory, stage):
         raise ValueError(f"stage {stage} has no successful apply receipt")
     entries = terraform_json(directory / STAGES[stage], "output", "-json")
     return {key: row["value"] for key, row in entries.items()}
+
+
+def network_profile_for_stage(directory, stage):
+    profile = read(directory / "cost-binding.json").get("profile")
+    if stage in {EDGE_STAGE, "network-client"}:
+        expected = EDGE_PROFILE if stage == EDGE_STAGE else NETWORK_PROFILE
+        if profile != expected:
+            raise ValueError(f"{stage} requires its own {expected} cost reservation")
+    if profile not in {NETWORK_PROFILE, EDGE_PROFILE}:
+        raise ValueError("network stages require an approved network cost reservation")
+    return profile
+
+
+def review_employee_edge(kind, attrs, parameters, run):
+    approved = parameters["employee_edge"]
+    if kind == "azurerm_application_gateway":
+        frontend, = attrs["frontend_ip_configuration"]
+        listener, = attrs["http_listener"]
+        certificate, = attrs["ssl_certificate"]
+        backend, = attrs["backend_http_settings"]
+        pool, = attrs["backend_address_pool"]
+        port, = attrs["frontend_port"]
+        buffers, = attrs["global"]
+        identity, = attrs["identity"]
+        origin = f"{run}-network-apim.azure-api.net"
+        edge_network = list(ip_network(parameters["address_space"]).subnets(prefixlen_diff=3))[3]
+        edge_ip = str(edge_network[-2])
+        if (frontend.get("public_ip_address_id") or frontend["private_ip_address_allocation"] != "Static"
+                or frontend["private_ip_address"] != edge_ip or port["port"] != 443
+                or listener["host_name"] != approved["hostname"] or listener["protocol"] != "Https"
+                or not listener["require_sni"] or certificate["key_vault_secret_id"] != approved["certificate_secret_id"]
+                or identity["identity_ids"] != [approved["identity_id"]]
+                or pool["fqdns"] != [origin] or pool.get("ip_addresses")
+                or backend["host_name"] != origin or backend["sni_name"] != origin
+                or backend["protocol"] != "Https" or not backend["sni_validation_enabled"]
+                or not backend["certificate_chain_validation_enabled"]
+                or not buffers["request_buffering_enabled"] or buffers["response_buffering_enabled"]
+                or attrs["sku"] != [{"capacity": 1, "name": "WAF_v2", "tier": "WAF_v2"}]):
+            raise ValueError("employee edge must match the approved private WAF listener and APIM origin")
+    elif kind == "azurerm_web_application_firewall_policy":
+        settings, = attrs["policy_settings"]
+        if not settings["enabled"] or settings["mode"] != "Prevention" or not settings["request_body_check"]:
+            raise ValueError("the edge policy must enforce request inspection")
+    elif kind == "azurerm_monitor_diagnostic_setting":
+        if (attrs["log_analytics_workspace_id"] != approved["workspace_id"]
+                or {log["category"] for log in attrs["enabled_log"]} != {
+                    "ApplicationGatewayAccessLog", "ApplicationGatewayFirewallLog",
+                }):
+            raise ValueError("send the two edge diagnostic categories to the approved workspace")
+
+
+def edge_feature_preflight(manifest):
+    feature = az(manifest, "feature", "show", "--namespace", "Microsoft.Network",
+                 "--name", "EnableApplicationGatewayNetworkIsolation")
+    if feature["properties"]["state"] != "Registered":
+        raise ValueError("private Application Gateway network isolation must already be registered")
 
 
 def stage_inputs(directory, manifest, stage, supplied):
@@ -468,16 +551,32 @@ def stage_inputs(directory, manifest, stage, supplied):
     common |= {"subscription_id": manifest["subscription_id"], "expires_at": manifest["expires_at"]}
     if stage in {"catalog-free", "sentinel-fixture"}:
         return common
-    if stage in NETWORK_STAGES:
+    if stage in NETWORK_STAGES or stage == EDGE_STAGE:
         address = supplied["address_space"] if stage == "network-foundation" else read(
             directory / "network-foundation.inputs.json"
         )["address_space"]
         if stage == "network-client":
             verify_network_client_cost(directory, supplied)
-        return common | {"region": manifest["region"], "publisher_email": manifest["contact_email"],
-                         "address_space": address, "private_only": stage != "network-foundation",
-                         "publish_probe": stage in {"network-publish-probe", "network-client"},
-                         "runner": supplied | {"vm_size": network_vm_size(supplied)} if stage == "network-client" else None}
+        params = common | {
+            "region": manifest["region"], "publisher_email": manifest["contact_email"], "address_space": address,
+            "private_only": stage != "network-foundation",
+            "publish_probe": stage in {"network-publish-probe", "network-client", EDGE_STAGE},
+            "runner": supplied | {"vm_size": network_vm_size(supplied)} if stage == "network-client" else None,
+        }
+        if (directory / STAGES[stage] / "edge.tf").is_file():
+            profile = network_profile_for_stage(directory, stage)
+            params |= {"edge_perimeter": profile == EDGE_PROFILE,
+                       "employee_edge": supplied if stage == EDGE_STAGE else None}
+        if stage == EDGE_STAGE:
+            if not params.get("edge_perimeter"):
+                raise ValueError("start the edge lifecycle in a fresh edge-specific network root")
+            subscription = manifest["subscription_id"]
+            for field, suffix in (("identity_id", "microsoft.managedidentity/userassignedidentities"),
+                                  ("workspace_id", "microsoft.operationalinsights/workspaces")):
+                if not re.fullmatch(rf"/subscriptions/{subscription}/resourcegroups/[^/]+/providers/{suffix}/[^/]+",
+                                    supplied[field].lower()):
+                    raise ValueError("edge identity and workspace references must be in the bound subscription")
+        return params
     if stage == FOUNDATION_STAGE:
         return common | {"publisher_email": manifest["contact_email"], "catalog_app_id": None,
                          "catalog_principal_id": None, "catalog_gateway_role_id": None,
@@ -617,9 +716,14 @@ def plan_stage(directory, manifest, stage, supplied):
     work = directory / STAGES[stage]
     if not work.exists():
         source = STAGES["identity"] if stage == "federation-identity" else STAGES[stage]
-        shutil.copytree(ROOT / source, directory / source, ignore=shutil.ignore_patterns(
+        ignored = shutil.ignore_patterns(
             ".terraform", "*.tfstate*", "*.tfplan", "*.tfvars*", "*override.tf*",
-        ))
+        )
+        if source == STAGES["network-foundation"]:
+            edge_module = "infra/modules/edge"
+            if not (directory / edge_module).exists():
+                shutil.copytree(ROOT / edge_module, directory / edge_module, ignore=ignored)
+        shutil.copytree(ROOT / source, directory / source, ignore=ignored)
     params_file = directory / f"{stage}.inputs.json"
     params = stage_inputs(directory, manifest, stage, supplied)
     if stage == "network-client":
@@ -783,7 +887,7 @@ def cleanup_network(directory, manifest):
     active = terraform_state(work)
     destroy_plan = work / "cleanup-network.tfplan"
     if active:
-        stages = [stage for stage in NETWORK_STAGES if (directory / f"{stage}.inputs.json").exists()]
+        stages = [stage for stage in (*NETWORK_STAGES, EDGE_STAGE) if (directory / f"{stage}.inputs.json").exists()]
         variables = directory / f"{stages[-1]}.inputs.json"
         command("terraform", "plan", "-input=false", f"-var-file={variables}", "-destroy",
                 f"-out={destroy_plan.name}", cwd=work)
@@ -792,6 +896,7 @@ def cleanup_network(directory, manifest):
     if destroy_plan.is_file():
         plan = terraform_json(work, "show", "-json", destroy_plan.name)
         allowed = set().union(*(addresses for _, _, addresses in NETWORK_STAGES.values()))
+        allowed |= EDGE_FOUNDATION_CREATES | EDGE_STAGE_CREATES
         scope = rg_scope(manifest).lower() + "/providers/"
         for item in managed_rows(plan, "delete"):
             resource_id = item["change"]["before"]["id"].lower()
@@ -884,7 +989,8 @@ def main():
     parser.add_argument("--run", required=True)
     parser.add_argument("--stage", choices=STAGES)
     parser.add_argument("--estimate", type=Path)
-    parser.add_argument("--profile", choices=["apim-developer-mcp", NETWORK_PROFILE], default="apim-developer-mcp")
+    parser.add_argument("--profile", choices=["apim-developer-mcp", NETWORK_PROFILE, EDGE_PROFILE],
+                        default="apim-developer-mcp")
     parser.add_argument("--ceiling-usd", default="50")
     parser.add_argument("--inputs", type=Path)
     parser.add_argument("--plan-sha256")
@@ -920,9 +1026,13 @@ def main():
                 elif args.stage == "sentinel-fixture":
                     amount = sentinel_fixture.cost_check(directory, manifest)
                 else:
-                    profile = NETWORK_PROFILE if args.stage in NETWORK_STAGES else "apim-developer-mcp"
+                    profile = (network_profile_for_stage(directory, args.stage)
+                               if args.stage in NETWORK_STAGES or args.stage == EDGE_STAGE else "apim-developer-mcp")
                     amount = cost_check(directory, manifest, profile)
                 cloud_preflight(manifest)
+                if (args.stage in NETWORK_STAGES or args.stage == EDGE_STAGE) and profile == EDGE_PROFILE:
+                    federation_boundary(manifest)
+                    edge_feature_preflight(manifest)
                 if args.action == "plan":
                     result = plan_stage(directory, manifest, args.stage, read(args.inputs) if args.inputs else {})
                 else:

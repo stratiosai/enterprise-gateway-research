@@ -72,3 +72,25 @@ python3 scripts/verify_network_lab.py verify --run "$RUN" --outputs "$OUTPUT_JSO
 The private probe compares both resolved addresses with Terraform's private endpoints and requires the empty-container response through the gateway. The public probe requires the specific network-access-disabled response over verified HTTPS. An arbitrary HTTP 403 does not pass. Preserve each receipt and the combined output. Only a reviewed live result qualifies as network evidence. Offline tests cover the Terraform ordering, SKU, role, DNS, endpoint scopes and receipt checks.
 
 Run `python3 scripts/protected_stage.py cleanup --run "$RUN"`. The runner reviews scoped network-only deletions, verifies empty Terraform state, and removes the disposable budget and group. Verify any soft-deletion or delayed-cost residue separately. Clear temporary client connectivity and resolver entries with the respective owner. WAF, cross-region behavior, native hosted-client connectivity, streaming, and enterprise egress policies have separate proof gates.
+
+## Run the private employee edge slice
+
+Use a fresh run and an approved inside test host with connectivity and DNS to the private frontend. Confirm the subscription feature is registered, the certificate and its managed identity are available, and the workspace is ready before activating the lease. Use the [private WAF estimate](../../modules/edge/README.md#quote-the-private-waf-slice) and both budget alerts. The orchestrator checks the WAF feature at each plan and apply and refuses to use the direct-network profile for this stage.
+
+```sh
+python3 scripts/protected_stage.py bind-cost --run "$RUN" \
+  --profile edge-waf --estimate "$PRIVATE_EDGE_ESTIMATE" --ceiling-usd "$CEILING"
+```
+
+Review and apply `network-foundation`, `network-close-public`, and `network-publish-probe` in that order. With the edge reservation, the foundation creates a dedicated WAF subnet and enables private-endpoint NSG enforcement. HTTPS to the endpoint subnet is permitted from the edge and APIM integration subnets. This path excludes the direct-network VM stage.
+
+Give `network-employee-edge` a private input file containing `hostname`, `certificate_secret_id`, `identity_id` and `workspace_id`. Use the approved listener name, versionless certificate secret reference, and exact identity and workspace resource IDs in the bound subscription. Review the three planned Azure resources and apply the resulting digest.
+
+```sh
+python3 scripts/protected_stage.py plan --run "$RUN" --stage network-employee-edge \
+  --inputs "$PRIVATE_EDGE_INPUTS"
+python3 scripts/protected_stage.py apply --run "$RUN" --stage network-employee-edge \
+  --plan-sha256 "$REVIEWED_EDGE_DIGEST"
+```
+
+Use the private `employee_edge_proof` output to verify listener DNS, TLS, successful requests through the edge, and a direct APIM failure from that same employee source. Keep the distinct APIM public rejection. Collect evidence and run scoped `cleanup` even if an intermediate stage failed. The standalone runner for the direct Standard v2 proof does its own teardown and remains a separate command. The employee edge still needs a live run, approved inside host, and runtime log proof.
