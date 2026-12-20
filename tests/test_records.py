@@ -92,6 +92,14 @@ class ProtectedRecordsTest(unittest.TestCase):
         ).public_key()
         self.assertEqual(self.request(self.bearer(self.a))[0], "401 Unauthorized")
 
+    def test_catalog_preflight_requires_its_signed_user_role(self):
+        verifier = DelegatedTokens(self.tenant, self.api, self.catalog, "Catalog.Invoke", role="Lab.Caller")
+        verifier.keys = self.tokens.keys
+        self.assertEqual(verifier.verify(self.bearer(self.a, scp="Catalog.Invoke", roles=["Lab.Caller"]))[0], self.a)
+        for roles in (None, ["Gateway.Forward"], "Lab.Caller"):
+            with self.subTest(roles=roles), self.assertRaisesRegex(Forbidden, "caller role"):
+                verifier.verify(self.bearer(self.a, scp="Catalog.Invoke", roles=roles))
+
     def test_direct_records_is_blocked_on_the_same_grant(self):
         suspended = Mock(side_effect=[False, True, ValueError("state unavailable")])
         self.wsgi = validator(create_app(self.tokens.verify, self.a, self.b, self.audit, self.operator,

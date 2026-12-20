@@ -3,6 +3,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import stat
 import sys
 
@@ -23,8 +24,13 @@ def sign_in(manifest, label, *, client_factory=msal.PublicClientApplication, tim
     )
     access_token = result.get("access_token")
     if not access_token:
-        raise RuntimeError(f"Entra sign-in for subject {label} did not issue a Catalog token")
-    verifier = DelegatedTokens(tenant, catalog, public, "Catalog.Invoke")
+        error = result.get("error")
+        category = error if isinstance(error, str) and re.fullmatch(r"[a-z_]{1,48}", error) else "unavailable"
+        codes = result.get("error_codes")
+        safe = [str(code) for code in codes[:4] if type(code) is int and 0 < code <= 9999999] if isinstance(codes, list) else []
+        detail = f" ({', '.join(safe)})" if safe else ""
+        raise RuntimeError(f"Entra sign-in for subject {label} did not issue a Catalog token. Result {category}{detail}")
+    verifier = DelegatedTokens(tenant, catalog, public, "Catalog.Invoke", role="Lab.Caller")
     oid, _ = verifier.verify("Bearer " + access_token)
     if oid != expected_oid:
         raise Forbidden(f"The sign-in did not match configured subject {label}")
