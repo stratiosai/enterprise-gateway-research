@@ -54,11 +54,26 @@ Use `$COLLECTION_DIR/azure.json` and `$COLLECTION_DIR/backend.json` for the Azur
 python3 scripts/federation_handoff.py assemble --bindings "$HANDOFF_DIR/bindings.json" \
   --attempts "$ATTEMPTS_JSON" --azure "$AZURE_RECEIPT_JSON" --backend "$BACKEND_RECEIPT_JSON" \
   --out "$BUNDLE_JSON"
+python3 scripts/federation_native.py --pair-dir "$HANDOFF_DIR" --source-dir "$PRIVATE_NATIVE_SOURCES" \
+  --settings "$NATIVE_SETTINGS_JSON" --invocations "$NATIVE_CALLS_JSON" \
+  --bundle "$BUNDLE_JSON" --out "$NATIVE_RECEIPT_JSON"
 python3 scripts/scenario.py federation verify --bindings "$HANDOFF_DIR/bindings.json" \
-  --bundle "$BUNDLE_JSON" --out "$REPORT_JSON"
+  --bundle "$BUNDLE_JSON" --native-receipt "$NATIVE_RECEIPT_JSON" --out "$REPORT_JSON"
 ```
 
 The assembler checks the exact file digests and source completeness before reconciling and producing a single bundle. Preserve the original receipt files for independent review. The handoff and assembly have offline tests. This workflow still needs two deployed lab gateways and real native connections.
+
+## Confirm the native connection and invocation evidence
+
+Configure each native surface against the exact published URL in the handoff. Foundry uses its project connection with OAuth identity passthrough. Copilot Studio uses the approved OAuth 2.0 connection and a per-user sign-in. In Codex desktop, record the configured MCP server and the desktop session. If a bridge is needed, retain the desktop invocation and the distinct bridge receipt that carries the same case and request IDs. Use separate Reader and Analyst sessions on every surface. Retain the settings and invocation evidence through the product API where supported, or through the approved browser or desktop workflow. Keep temporary consent URLs, tokens and credentials out of evidence. [Foundry authentication](https://learn.microsoft.com/en-us/azure/foundry/agents/how-to/mcp-authentication) · [Copilot Studio MCP OAuth](https://learn.microsoft.com/en-us/microsoft-copilot-studio/mcp-add-existing-server-to-agent) · [Codex MCP configuration](https://developers.openai.com/codex/mcp)
+
+| Private projection | Required fields |
+| --- | --- |
+| `settings`, one row per surface and gateway | `route`, `surface`, `endpoint`, `tenant_id`, `client_id`, `connection_ref`, `auth_mode` set to `delegated-oauth`, exact `scope`, `observed_utc`, and `source`. Use `runtime` equal to `foundry-agent-service`, `copilot-studio-agent`, `codex-desktop-native`, or `codex-desktop-with-bridge` as applicable. Read the settings during the verified handoff lease. |
+| `invocations`, one row per primary attempt | `slot`, `request_id`, `case_ref`, `actor_id`, `client_id`, `connection_ref`, `session_ref`, `runtime`, `protocol_result`, `invoked_utc` and `source`. Include `agent_ref` and `model_ref` only where observed. For a bridged desktop call also supply `bridge_source`, `bridge_case_ref`, and `bridge_request_id`. |
+| Each source reference | Object with `file` naming a protected evidence basename under `--source-dir`, and `sha256` from the reviewed artifact. Use separate settings and runtime artifacts. A bridged call requires its own independent bridge artifact. |
+
+Run `federation_native.py` with only `--settings` to review the six native connection configurations before collecting matrix evidence. Add the invocation projection and assembled bundle for the final 18-call review. The verifier checks the native session, approved caller, OAuth connection and exact APIM request and case IDs. It flags a shared session across two test actors and rejects a protocol harness in place of a native runtime. The final lab matrix verifier reports incomplete native evidence without the matching receipt. The hashed source still needs independent review to confirm what its original portal, desktop or runtime evidence establishes.
 
 ## Review independent Azure release and investigation access
 
@@ -135,7 +150,7 @@ Use a protected, pre-existing directory such as `.local/federation/<run>` for th
 ```sh
 python3 scripts/scenario.py federation plan --bindings "$BINDINGS_JSON" --out "$PLAN_JSON"
 python3 scripts/scenario.py federation verify --bindings "$BINDINGS_JSON" \
-  --bundle "$BUNDLE_JSON" --out "$REPORT_JSON"
+  --bundle "$BUNDLE_JSON" --native-receipt "$NATIVE_RECEIPT_JSON" --out "$REPORT_JSON"
 ```
 
 Review the plan before invocation. These commands generate and reconcile evidence locally. The verifier rebuilds the expected matrix from the binding JSON and includes its digest so reviewers can compare it with the plan. Keep the raw exports under their owning workspace policy. Use private artifact references in the receipt entries with no bearer credentials, query tokens, raw prompts or payloads.

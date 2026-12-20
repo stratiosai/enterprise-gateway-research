@@ -188,6 +188,7 @@ def main(argv):
     parser.add_argument("--bundle", type=Path)
     parser.add_argument("--collection", type=Path)
     parser.add_argument("--azure-receipt", type=Path)
+    parser.add_argument("--native-receipt", type=Path)
     parser.add_argument("--out", required=True, type=Path)
     args = parser.parse_args(argv)
     try:
@@ -196,6 +197,7 @@ def main(argv):
         require((args.collection is not None) == collect_action, "--collection is required for collection")
         require((args.azure_receipt is not None) == (args.action == "collect-backend"),
                 "--azure-receipt is required only for collect-backend")
+        require(args.native_receipt is None or args.action == "verify", "--native-receipt is only used for verification")
         binding, binding_digest = read(args.bindings)
         result = make_plan(binding)
         incomplete = False
@@ -232,6 +234,21 @@ def main(argv):
             bundle, bundle_digest = read(args.bundle)
             result = reconcile(result, bundle)
             result["bundle_sha256"] = bundle_digest
+            if args.native_receipt is not None:
+                from agent_audit import load_private
+
+                native, native_digest = load_private(args.native_receipt)
+                require(result["environment"] == "lab" and native["binding_sha256"] == binding_digest
+                        and native["bundle_sha256"] == bundle_digest and native["verified_primary_receipts"] == 18
+                        and native["independent_source_review_required"] is True,
+                        "native evidence receipt differs from the exact lab binding or verified attempts")
+                requests = {item["slot"]: guid(item["request_id"]) for item in bundle["attempts"] if item["primary"]}
+                require({slot: guid(entry["request_id"]) for slot, entry in native["native"].items()} == requests,
+                        "native receipt does not cover all exact primary requests")
+                result.update(native_receipt_sha256=native_digest, native_primary_receipts=18)
+            elif result["environment"] == "lab":
+                result["status"] = "primary_reconciled_native_evidence_required"
+                incomplete = True
         result["bindings_sha256"] = binding_digest
         with args.out.open("x") as output:
             json.dump(result, output, indent=2)
