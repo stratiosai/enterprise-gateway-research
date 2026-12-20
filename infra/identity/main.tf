@@ -45,6 +45,7 @@ module "catalog" {
   scope        = "Catalog.Invoke"
   subjects     = local.verified_subjects
   gateway_role = true
+  probe_role   = var.app_only_control != null
   downstream   = { client_id = module.records.client_id, scope_id = module.records.scope_id }
 }
 

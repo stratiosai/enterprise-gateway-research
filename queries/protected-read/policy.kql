@@ -5,7 +5,7 @@ let decisions = AppTraces
 | project rid, outcome=tostring(Properties.outcome), operation=OperationId, span=ParentId,
           tenant_id=tostring(Properties.tenant_id), principal_id=tostring(Properties.principal_id),
           client_id=tostring(Properties.client_id), gateway=tostring(Properties.gateway),
-          revision=tostring(Properties.policy_revision), delegated_scopes=tostring(Properties.delegated_scopes),
+          revision=tostring(Properties.policy_revision), delegated_scopes=tostring(Properties.delegated_scopes), delegated_role=tostring(Properties.delegated_role),
           event_utc=TimeGenerated, ingestion_utc=ingestion_time();
 let requests = AppRequests
 | where $window and _ResourceId =~ '$insights'

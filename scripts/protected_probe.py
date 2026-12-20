@@ -12,13 +12,19 @@ from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
 import msal
+from azure.core.exceptions import AzureError
+from azure.identity import CertificateCredential
+from cryptography import x509
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.rsa import RSAPrivateKey
 
 from protected_login import sign_in
+from receipt_signatures import bounded_file
 from protected_stage import cloud_preflight, cost_check, outputs, protected_profile
 from scenario import ROOT, RUNS, az, checkpoint_once, lab_cost, read, run_lock, utc, write_once
 from tool_contract import schema_digest, verify_tool_list
 from services.catalog_mcp.app import TOOL
-from services.shared.entra import DelegatedTokens
+from services.shared.entra import AccessTokens, DelegatedTokens, app_id
 
 VERSION = "2025-06-18"
 LIMIT = 65_536
@@ -44,6 +50,38 @@ def exchange_for_records(binding, identity, workload, token):
     if oid != identity["subjects"]["B"]:
         raise ValueError("the audience control did not preserve subject B")
     return exchanged
+
+
+def verify_workload_token(identity, fixture, token):
+    tenant, audience = (app_id(identity[field]) for field in ("tenant_id", "catalog_app_id"))
+    client, principal = (app_id(fixture[field]) for field in ("client_id", "principal_id"))
+    oid, claims, _ = AccessTokens(tenant, audience).validated_claims("Bearer " + token)
+    if (oid != principal or claims["azp"] != client or claims.get("idtyp") not in (None, "app")
+            or "scp" in claims or claims.get("roles") != ["Probe.AppOnly"]):
+        raise ValueError("token does not correspond to the dedicated app-only control")
+    return {"tenant_id": tenant, "audience": audience, "client_id": client, "principal_id": principal,
+            "role": "Probe.AppOnly", "delegated_scope_present": False}
+
+
+def app_only_certificate(credential_file, public_pem, expires_at):
+    bundle = bounded_file(credential_file, 32_768, private=True)
+    certificate = x509.load_pem_x509_certificate(public_pem.encode())
+    supplied = x509.load_pem_x509_certificate(bundle)
+    private = serialization.load_pem_private_key(bundle, password=None)
+    if (certificate != supplied or not isinstance(private, RSAPrivateKey) or private.key_size < 2048
+            or private.public_key() != certificate.public_key()
+            or not certificate.not_valid_before_utc <= utc() < lab_cost.timestamp(expires_at)
+            <= certificate.not_valid_after_utc):
+        raise ValueError("app-only key, certificate, and lease do not match")
+    return bundle
+
+
+def app_only_case(endpoint, identity, fixture, certificate):
+    with CertificateCredential(identity["tenant_id"], fixture["client_id"], certificate_data=certificate,
+                               retry_total=0, connection_timeout=10, read_timeout=15) as credential:
+        token = credential.get_token(f"api://{identity['catalog_app_id']}/.default").token
+        workload = verify_workload_token(identity, fixture, token)
+        return measure("app_only", endpoint, token, READ, "deny_app_only") | {"workload": workload}
 
 
 def identifier(value):
@@ -170,6 +208,7 @@ def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run", required=True)
+    parser.add_argument("--app-only-key", type=Path, help="private PEM bundle for the provisioned workload control")
     parser.add_argument("--attempt", default=uuid4().hex, help=argparse.SUPPRESS)
     args = parser.parse_args()
     if not re.fullmatch(r"eg-[0-9a-f]{12}", args.run) or not re.fullmatch(r"[a-f0-9]{32}", args.attempt):
@@ -183,7 +222,11 @@ def main():
             cost_check(directory, binding, protected_profile(directory))
             cloud_preflight(binding)
             gateway, direct = endpoints(directory, args.run)
-            identity = outputs(directory, "identity")["protected_route"] | {
+            identity_outputs = outputs(directory, "identity")
+            fixture = identity_outputs.get("app_only_control")
+            if bool(fixture) != bool(args.app_only_key):
+                raise ValueError("the app-only control requires both the reviewed fixture and its private key")
+            identity = identity_outputs["protected_route"] | {
                 "subjects": read(directory / "identity.inputs.json")["subjects"],
             }
             workload = read(directory / "publish-runtime.inputs.json")["workload"]
@@ -219,6 +262,15 @@ def main():
                 if lab_cost.timestamp(binding["expires_at"]) <= utc():
                     raise ValueError("lease expired during probe")
                 keep(measure(*spec))
+            if fixture:
+                if lab_cost.timestamp(binding["expires_at"]) <= utc():
+                    raise ValueError("lease expired before the app-only probe")
+                configured = read(directory / "identity.inputs.json")["app_only_control"]
+                if lab_cost.timestamp(configured["expires_at"]) != lab_cost.timestamp(fixture["expires_at"]):
+                    raise ValueError("app-only credential expiry differs from the reviewed lease")
+                certificate = app_only_certificate(args.app_only_key, configured["certificate_pem"],
+                                                   configured["expires_at"])
+                keep(app_only_case(gateway, identity, fixture, certificate))
             with ThreadPoolExecutor(max_workers=2) as pool:
                 concurrent = [pool.submit(measure, "a_concurrent", gateway, a, READ, "allow"),
                               pool.submit(measure, "b_concurrent", gateway, b, READ, "deny_record_acl")]
@@ -231,7 +283,7 @@ def main():
                               "all_expected_responses": summary["all_expected_responses"]}))
             return 0 if summary["all_expected_responses"] else 2
     except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError,
-            IndexError, subprocess.SubprocessError, http.client.HTTPException) as error:
+            IndexError, subprocess.SubprocessError, http.client.HTTPException, AzureError) as error:
         parser.exit(2, f"Protected probe failed: {type(error).__name__}: inspect private run evidence.\n")
 
 

@@ -54,7 +54,8 @@ class ProtectedEvidenceTest(unittest.TestCase):
                                        "ingestion_utc": self.stamp, "span_utc": self.stamp,
                                        "tenant_id": authority["tenant"], "client_id": authority["client"],
                                        "principal_id": authority["subjects"][subject], "gateway": authority["gateway"],
-                                       "revision": authority["revision"], "delegated_scopes": "Catalog.Invoke"})
+                                       "revision": authority["revision"], "delegated_scopes": "Catalog.Invoke",
+                                       "delegated_role": "Lab.Caller"})
 
     def test_catalog_to_records_positive_and_negative_links(self):
         links = protected_evidence.match(self.probe, **self.sources)
@@ -292,3 +293,40 @@ class ProtectedEvidenceTest(unittest.TestCase):
                     self.assertEqual(receipt["routes"]["domain"]["record_B"], "deny_record_acl")
                     self.assertEqual(receipt["routes"]["platform"]["overlap_microseconds"], 2_000_000)
                     self.assertIn("app_only", receipt["other_control_receipts_required"])
+
+    def test_app_only_denial_requires_verified_workload_and_no_backend_arrival(self):
+        authority = self.sources["authority"]
+        fixture = {"client_id": str(uuid4()), "principal_id": str(uuid4())}
+        audience = str(uuid4())
+        authority.update(app_only=fixture, catalog_audience=audience)
+        request_id = str(uuid4())
+        projection = fixture | {"tenant_id": authority["tenant"], "audience": audience,
+                                "role": "Probe.AppOnly", "delegated_scope_present": False}
+        self.probe["cases"].append({"case": "app_only", "http": 401, "verified_response": True,
+                                    "expected": "deny_app_only", "gateway_request": request_id,
+                                    "catalog_call": None, "workload": projection})
+        self.sources["gateway_logs"].append({"rid": request_id, "http": 401, "backend": 0, "sent_backend": False})
+        result = protected_evidence.match(self.probe, **self.sources)
+        self.assertEqual(result[-1]["attribution"], "signed_probe_token_and_gateway_status")
+        for field, value in (("client_id", str(uuid4())), ("delegated_scope_present", True)):
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "signed workload identity"):
+                changed = copy.deepcopy(self.probe)
+                changed["cases"][-1]["workload"][field] = value
+                protected_evidence.match(changed, **self.sources)
+        self.sources["gateway_logs"][-1]["sent_backend"] = True
+        with self.assertRaisesRegex(ValueError, "unexpected downstream"):
+            protected_evidence.match(self.probe, **self.sources)
+
+    def test_workload_projection_requires_app_role_without_user_scope(self):
+        tenant, audience, client, principal = (str(uuid4()) for _ in range(4))
+        identity = {"tenant_id": tenant, "catalog_app_id": audience}
+        fixture = {"client_id": client, "principal_id": principal}
+        claims = {"azp": client, "roles": ["Probe.AppOnly"], "idtyp": "app"}
+        with patch("protected_probe.AccessTokens") as verifier:
+            verifier.return_value.validated_claims.return_value = (principal, claims, "discarded")
+            self.assertEqual(protected_probe.verify_workload_token(identity, fixture, "token")["role"], "Probe.AppOnly")
+            verifier.assert_called_with(tenant, audience)
+            for changed in ({"scp": "Catalog.Invoke"}, {"idtyp": "user"}, {"roles": ["Gateway.Forward"]}):
+                with self.subTest(changed=changed), self.assertRaisesRegex(ValueError, "dedicated app-only"):
+                    verifier.return_value.validated_claims.return_value = (principal, claims | changed, "discarded")
+                    protected_probe.verify_workload_token(identity, fixture, "token")

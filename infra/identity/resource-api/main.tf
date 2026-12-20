@@ -29,6 +29,15 @@ variable "gateway_role" {
   default = false
 }
 
+variable "probe_role" {
+  type    = bool
+  default = false
+}
+
+resource "random_uuid" "probe" {
+  count = var.probe_role ? 1 : 0
+}
+
 resource "random_uuid" "gateway" {
   count = var.gateway_role ? 1 : 0
 }
@@ -96,6 +105,17 @@ resource "azuread_application" "resource" {
     }
   }
 
+  dynamic "app_role" {
+    for_each = random_uuid.probe
+    content {
+      allowed_member_types = ["Application"]
+      description          = "Identifies the isolated app-only test caller for the delegated route refusal."
+      display_name         = "App-only refusal control"
+      id                   = app_role.value.result
+      value                = "Probe.AppOnly"
+    }
+  }
+
   dynamic "required_resource_access" {
     for_each = var.downstream == null ? [] : [var.downstream]
     content {
@@ -138,3 +158,5 @@ output "scope_id" { value = random_uuid.scope.result }
 output "gateway_role_id" { value = one(random_uuid.gateway[*].result) }
 
 output "user_role_ids" { value = local.role_ids }
+
+output "probe_role_id" { value = one(random_uuid.probe[*].result) }

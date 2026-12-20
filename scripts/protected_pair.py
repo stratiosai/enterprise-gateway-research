@@ -106,10 +106,13 @@ def lane(target, tenant, subjects, source_root, run_root):
         raise ValueError("raw Records and Azure sources disagree with the linked receipt")
     ids = [row[key] for row in joined for key in ("gateway", "catalog", "records", "operation_id") if key in row]
     apps = [guid(authority[key]) for key in ("client", "catalog_audience", "records_audience")]
+    if fixture := authority.get("app_only"):
+        apps.append(guid(fixture["client_id"]))
     overlap = verify_overlap(probe)
     return ids, apps, {"run": run, "cases": len(joined), "overlap_microseconds": overlap,
                        "technical_callers": ["A", "B"], "gateway_scope": "Catalog.Invoke",
                        "record_A": "allow", "record_B": "deny_record_acl", "teardown_verified": True,
+                       "app_only_denial_verified": any(row["case"] == "app_only" for row in joined),
                        "index_sha256": target["index_sha256"], "teardown_sha256": target["teardown_sha256"]}
 
 
@@ -132,8 +135,11 @@ def verify(approval, source_root, run_root):
             raise ValueError("the two protected routes require independent application registrations")
         seen_ids.update(ids)
         seen_apps.update(apps)
+    pending_controls = list(CASES_OUTSIDE_THIS_PROOF)
+    if all(route["app_only_denial_verified"] for route in proof.values()):
+        pending_controls.remove("app_only")
     return {"protected_read_pair_verified": True, "routes": proof, "primary_matrix_cases_added": 0,
-            "other_control_receipts_required": CASES_OUTSIDE_THIS_PROOF}
+            "other_control_receipts_required": pending_controls}
 
 
 def main():

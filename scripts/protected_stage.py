@@ -40,7 +40,8 @@ TYPES = {
     "catalog-free": {"azapi_resource"},
     "sentinel-fixture": set(sentinel_fixture.ADDRESS_TYPES.values()),
     "identity": {"azuread_application", "azuread_service_principal", "azuread_application_identifier_uri",
-                 "azuread_app_role_assignment", "azuread_service_principal_delegated_permission_grant", "random_uuid"},
+                 "azuread_app_role_assignment", "azuread_service_principal_delegated_permission_grant",
+                 "azuread_application_certificate", "random_uuid"},
     "gateway": {"azurerm_user_assigned_identity", "azuread_app_role_assignment", "azurerm_api_management",
                 "azurerm_api_management_policy", "azurerm_log_analytics_workspace",
                 "azurerm_application_insights", "azurerm_api_management_logger", "azurerm_monitor_diagnostic_setting"},
@@ -82,6 +83,11 @@ AGENT365_ROUTE_CREATES = {
 }
 PROTECTED_PROFILES = ("apim-developer-mcp", lab_cost.BASIC_AGENT_PROFILE)
 PROTECTED_WORKLOAD_STAGES = {"identity", "gateway", "runtime", "publish-runtime", "publish-gateway"}
+APP_ONLY_RESOURCES = {
+    "azuread_application.app_only_control[0]", "azuread_application_certificate.app_only_control[0]",
+    "azuread_service_principal.app_only_control[0]", "azuread_app_role_assignment.app_only_control[0]",
+    "module.catalog.random_uuid.probe[0]",
+}
 
 
 FEDERATION_STAGES = {
@@ -457,6 +463,15 @@ def review(plan, stage, manifest, parameters):
                 raise ValueError("delegated grant does not target a named lab user")
             if stage == "federation-identity" and attrs["claim_values"] != ["Mcp.Invoke"]:
                 raise ValueError("federation consent may only grant Mcp.Invoke")
+        if stage == "identity" and item["type"] == "azuread_application":
+            if attrs["display_name"] not in application_names(manifest, federation=False):
+                raise ValueError("protected lab app registration name is outside the run")
+        if stage == "identity" and item["type"] == "azuread_application_certificate":
+            fixture = parameters.get("app_only_control")
+            if (not fixture or item["address"] != "azuread_application_certificate.app_only_control[0]"
+                    or attrs["type"] != "AsymmetricX509Cert" or attrs["value"] != fixture["certificate_pem"]
+                    or attrs["end_date"] != fixture["expires_at"]):
+                raise ValueError("unexpected app-only control certificate")
         if stage == "federation-identity" and item["type"] == "azuread_application":
             if attrs["display_name"] not in application_names(manifest, federation=True):
                 raise ValueError("federation app registration name is outside the run")
@@ -481,6 +496,10 @@ def review(plan, stage, manifest, parameters):
         expected = FOUNDATION_CREATES | {"azuread_app_role_assignment.forward[0]"} if stage == "gateway" else AGENT365_ROUTE_CREATES
         if set(added) != expected:
             raise ValueError("Agent 365 stage differs from the reviewed isolated resources")
+    if stage == "identity":
+        expected_controls = APP_ONLY_RESOURCES if parameters.get("app_only_control") else set()
+        if APP_ONLY_RESOURCES.intersection(added) != expected_controls:
+            raise ValueError("app-only fixture differs from the approved identity plan")
     if stage in FEDERATION_CREATES and set(added) != FEDERATION_CREATES[stage]:
         raise ValueError("federation stage differs from the approved isolated resources")
     if stage == "sentinel-fixture" and set(added) != set(sentinel_fixture.ADDRESS_TYPES):
@@ -566,7 +585,8 @@ def edge_feature_preflight(manifest):
 def stage_inputs(directory, manifest, stage, supplied):
     fields = ROOT_FIELDS[stage]
     optional = ({"security_operator_id"} if stage in {"runtime", "federation-runtime"}
-                else {"vm_size"} if stage == "network-client" else set())
+                else {"vm_size"} if stage == "network-client"
+                else {"app_only_certificate_pem"} if stage == "identity" else set())
     if not fields <= set(supplied) <= fields | optional:
         raise ValueError(f"{stage} accepts exactly {sorted(ROOT_FIELDS[stage])}")
     common = {"run": manifest["run"], "tenant_id": manifest["tenant_id"]}
@@ -590,7 +610,20 @@ def stage_inputs(directory, manifest, stage, supplied):
         subjects = supplied["subjects"]
         if set(subjects) != {"A", "B"} or len({guid(value) for value in subjects.values()}) != 2:
             raise ValueError("supply distinct approved subject IDs for A and B")
-        return common | {"subjects": {key: guid(value) for key, value in subjects.items()}}
+        parameters = common | {"subjects": {key: guid(value) for key, value in subjects.items()}}
+        if (directory / STAGES[stage] / "app-only-control.tf").is_file():
+            certificate = supplied.get("app_only_certificate_pem")
+            if "app_only_certificate_pem" in supplied and (
+                not isinstance(certificate, str) or not 64 < len(certificate) <= 8192
+                or not re.fullmatch(r"-----BEGIN CERTIFICATE-----\n[A-Za-z0-9+/=\n]+\n-----END CERTIFICATE-----\n?", certificate)
+            ):
+                raise ValueError("provide one public PEM certificate, with no key material")
+            parameters["app_only_control"] = None if certificate is None else {
+                "certificate_pem": certificate, "expires_at": manifest["expires_at"],
+            }
+        elif "app_only_certificate_pem" in supplied:
+            raise ValueError("app-only control requires a fresh identity root")
+        return parameters
     common |= {"subscription_id": manifest["subscription_id"], "expires_at": manifest["expires_at"]}
     if stage in {"catalog-free", "sentinel-fixture"}:
         return common
@@ -857,7 +890,7 @@ def terraform_state(work):
 
 
 def application_names(manifest, *, federation):
-    suffixes = ("federation-api", *CLIENTS) if federation else ("catalog", "records", "public")
+    suffixes = ("federation-api", *CLIENTS) if federation else ("catalog", "records", "public", "app-only")
     return {manifest["run"] + "-" + suffix for suffix in suffixes}
 
 
@@ -887,6 +920,10 @@ def review_removal(plan, manifest, stage, identity_ids, *, federation=False):
             if kind == "azuread_application" and before["client_id"] in identity_ids["apps"]:
                 continue
             if kind == "azuread_service_principal" and before["client_id"] in identity_ids["apps"]:
+                continue
+            if (kind == "azuread_application_certificate" and stage == "identity" and not federation
+                    and row["address"] == "azuread_application_certificate.app_only_control[0]"
+                    and before["application_id"] in identity_ids.get("app_only_objects", set())):
                 continue
             if kind == "azuread_application_identifier_uri" and before["application_id"] in identity_ids["objects"]:
                 continue
@@ -991,7 +1028,8 @@ def cleanup_stages(directory, manifest):
         gateway_stage = FOUNDATION_STAGE
     identity = terraform_state(directory / STAGES[identity_stage])
     gateway = terraform_state(directory / STAGES[gateway_stage])
-    identity_ids = {"apps": set(), "objects": set(), "principals": set(), "gateway": set(), "actors": set()}
+    identity_ids = {"apps": set(), "objects": set(), "principals": set(), "gateway": set(), "actors": set(),
+                    "app_only_objects": set()}
     if federation:
         identity_ids["actors"] = set(read(directory / "federation-identity.inputs.json")["actors"].values())
     for item in identity.values():
@@ -1001,6 +1039,8 @@ def cleanup_stages(directory, manifest):
                 raise ValueError("identity state contains an application outside this run")
             identity_ids["apps"].add(values["client_id"])
             identity_ids["objects"].add(values["id"])
+            if not federation and values["display_name"] == manifest["run"] + "-app-only":
+                identity_ids["app_only_objects"].add(values["id"])
     for item in identity.values():
         if item["type"] == "azuread_service_principal" and item["values"]["client_id"] in identity_ids["apps"]:
             identity_ids["principals"].add(item["values"]["object_id"])

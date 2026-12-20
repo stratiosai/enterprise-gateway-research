@@ -16,7 +16,7 @@ For separately operated credentials or staged inspection, use the direct command
 Use the [security suspension rehearsal](../../../docs/suspension.md) with the staged workflow when a separate security operator will initialize and change suspension state.
 
 1. Generate the full single-region cost estimate under [the runbook](../../../plans.md#b1-lowest-cost-live-proof-target-commands). Include the ACR Basic registry, APIM Developer capacity, both Consumption apps, Vault transactions, table transactions and storage, log ingestion and egress. Bind the resulting file once with `python3 scripts/protected_stage.py bind-cost --run "$RUN" --estimate "$ESTIMATE" --ceiling-usd 50`. Staged runs in this workspace share the $50 ceiling. The ledger retains each estimate for a run that attempted any workload. For a retired budget-only run, `python3 scripts/protected_stage.py release-unused-cost --run "$RETIRED_RUN"` requires empty Terraform state, the absent lab group, the cleanup receipt, and matching successful Azure Activity Log entries for only the budget and group. The original estimate and release receipt remain in the private ledger.
-2. Write input JSON outside Git. The identity stage accepts only `{"subjects":{"A":"<lab object ID>","B":"<lab object ID>"}}`. The runtime stage accepts only `image_publisher_id` and `audit_reviewer_id`, both approved user or workload object IDs. The runtime publishing stage accepts only `digest`, `audit_secret_version` and `catalog_secret_version`. Gateway stages derive verified IDs from the existing run state and need no input file.
+2. Write input JSON outside Git. The identity stage requires `{"subjects":{"A":"<lab object ID>","B":"<lab object ID>"}}` and accepts an optional public certificate for the [app-only control](#add-the-app-only-refusal-control). The runtime stage accepts only `image_publisher_id` and `audit_reviewer_id`, both approved user or workload object IDs. The runtime publishing stage accepts only `digest`, `audit_secret_version` and `catalog_secret_version`. Gateway stages derive verified IDs from the existing run state and need no input file.
 3. Plan and review each stage in order, first `identity`, `gateway`, and `runtime`. For example:
 
    ```sh
@@ -33,6 +33,21 @@ Use the [security suspension rehearsal](../../../docs/suspension.md) with the st
 
 The combined runner has local tests for digest refusal, probe failure, timeout, interruption and cleanup ordering. The live Entra sign-ins, artifact upload, role propagation, evidence links and recovery on Azure still require rehearsal under M01.07.
 
+
+## Add the app-only refusal control
+
+Create a fresh private directory on the approved lab operator workstation. Generate a one-day client certificate for the run there. Supply the public PEM as the string value of `app_only_certificate_pem` in the protected identity input JSON. Terraform registers it only for the dedicated run-owned workload and limits the Entra credential to the run lease. Keep the private PEM bundle out of Terraform, shell output, evidence and the repository.
+
+```sh
+umask 077
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=$RUN-app-only" \
+  -keyout "$PRIVATE_CONTROL_DIR/key.pem" -out "$PRIVATE_CONTROL_DIR/cert.pem"
+cat "$PRIVATE_CONTROL_DIR/key.pem" "$PRIVATE_CONTROL_DIR/cert.pem" > "$PRIVATE_CONTROL_DIR/bundle.pem"
+```
+
+For the compound protected-read runner or the staged `protected_probe.py` command, include `--app-only-key "$PRIVATE_CONTROL_DIR/bundle.pem"`. The runner uses certificate-based client credentials and verifies the signed Entra tenant, Catalog audience, app, principal, dedicated `Probe.AppOnly` role and absence of delegated scope. It makes one synthetic `read_record` request through the same Catalog endpoint as the user controls. The evidence collector requires an attributed credential check at the client and an exact HTTP 401 gateway record with no forwarded backend request or matching Catalog execution. Gateway restrictions on both the caller and the delegated scope still apply. The successful subject A call is the positive route control.
+
+Preserve the metadata-only receipt in the protected evidence index. Repeat with a new workload, certificate and run in the second subscription. Teardown removes the lab app and certificate attachment with the rest of the identity stage. Remove the local private key and bundle after the evidence and teardown receipts are secured. [Microsoft certificate-based client credentials](https://learn.microsoft.com/en-us/entra/msal/python/advanced/client-credentials)
 
 ## Prove the APIM foundation before app registration
 

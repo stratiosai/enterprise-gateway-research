@@ -19,6 +19,7 @@ CASES = {
     "no_token": ("deny_authentication", 401, None), "b_direct": ("deny_direct", 403, None),
     "a_concurrent": ("allow", 200, "A"), "b_concurrent": ("deny_record_acl", 200, "B"),
 }
+APP_ONLY_CASE = ("deny_app_only", 401, None)
 
 
 def uid(value):
@@ -36,10 +37,12 @@ def exact(rows, key, value, label):
 
 def known_cases(probe):
     cases = probe["cases"]
-    if len(cases) != len(CASES) or {row["case"] for row in cases} != set(CASES):
+    labels = {row["case"] for row in cases}
+    expected = set(CASES) | ({"app_only"} if "app_only" in labels else set())
+    if len(cases) != len(expected) or labels != expected:
         raise ValueError("incomplete or duplicate protected probe cases")
     keys = [uid(row["gateway_request"]) for row in cases if row["gateway_request"]]
-    if len(keys) != len(CASES) - 1 or len(set(keys)) != len(keys):
+    if len(keys) != len(expected) - 1 or len(set(keys)) != len(keys):
         raise ValueError("ambiguous or incomplete APIM request IDs")
     return cases
 
@@ -54,11 +57,11 @@ def policy_span(policy, authority, subject, http, seen, label):
     if (uid(policy["tenant_id"]) != authority["tenant"] or uid(policy["client_id"]) != authority["client"]
             or uid(policy["principal_id"]) != authority["subjects"][subject]
             or policy["gateway"] != authority["gateway"] or policy["revision"] != authority["revision"]
-            or "Catalog.Invoke" not in policy["delegated_scopes"].split()):
+            or "Catalog.Invoke" not in policy["delegated_scopes"].split() or policy["delegated_role"] != "Lab.Caller"):
         raise ValueError(f"{label}: policy identity or revision differs from the run")
     seen.add((operation, span))
     return {"operation_id": operation, "http_span_id": span, "policy_revision": policy["revision"],
-            "subject": subject, "gateway_scope": "Catalog.Invoke", "policy_event_utc": policy["event_utc"],
+            "subject": subject, "gateway_scope": "Catalog.Invoke", "gateway_role": "Lab.Caller", "policy_event_utc": policy["event_utc"],
             "policy_ingestion_utc": policy["ingestion_utc"], "http_span_utc": policy["span_utc"]}
 
 
@@ -67,9 +70,12 @@ def match(probe, gateway_logs, traces, catalog_logs, records, authority):
     span_ids = set()
     catalog_ids = set()
     result = []
-    for case in known_cases(probe):
+    cases = known_cases(probe)
+    if bool(authority.get("app_only")) != any(case["case"] == "app_only" for case in cases):
+        raise ValueError("app-only evidence differs from the provisioned control")
+    for case in cases:
         label = case["case"]
-        expected, http, subject = CASES[label]
+        expected, http, subject = APP_ONLY_CASE if label == "app_only" else CASES[label]
         rid, cid = uid(case["gateway_request"]), uid(case["catalog_call"])
         if (case["verified_response"] is not True or case["expected"] != expected or case["http"] != http
                 or bool(cid) != bool(subject) or bool(rid) == (label == "b_direct")):
@@ -108,6 +114,14 @@ def match(probe, gateway_logs, traces, catalog_logs, records, authority):
             if statuses != (["unapproved_tool"] if expected == "deny_tool" else []):
                 raise ValueError(f"{label}: unexpected policy decision")
             attribution = {"attribution": "gateway_status_only"}
+            if label == "app_only":
+                authority_check = authority["app_only"] | {
+                    "tenant_id": authority["tenant"], "audience": authority["catalog_audience"],
+                    "role": "Probe.AppOnly", "delegated_scope_present": False,
+                }
+                if case["workload"] != authority_check:
+                    raise ValueError("app-only probe did not verify the exact signed workload identity")
+                attribution = {"attribution": "signed_probe_token_and_gateway_status"}
             if expected == "deny_tool":
                 attribution = policy_span(exact(traces, "rid", rid, label), authority, "B", http, span_ids, label)
             result.append({"case": label, "gateway": rid, "outcome": expected, "backend_response": False}
@@ -173,7 +187,8 @@ def attach_application_spans(links, spans, run):
 
 
 def policy_scope(directory, manifest):
-    identity = outputs(directory, "identity")["protected_route"]
+    state = outputs(directory, "identity")
+    identity = state["protected_route"]
     subjects = {key: guid(value) for key, value in read(directory / "identity.inputs.json")["subjects"].items()}
     if (guid(identity["tenant_id"]) != manifest["tenant_id"] or set(subjects) != {"A", "B"}
             or len(set(subjects.values())) != 2):
@@ -184,9 +199,12 @@ def policy_scope(directory, manifest):
     revision = route.get("policy_revision") or ""
     if route["gateway_id"].lower() != expected.lower() or not re.fullmatch(r"[a-f0-9]{16}", revision):
         raise ValueError("published route lacks an approved gateway or policy revision")
-    return {"tenant": manifest["tenant_id"], "client": guid(identity["public_client_id"]), "subjects": subjects,
-            "gateway": gateway, "revision": revision, "catalog_audience": guid(identity["catalog_app_id"]),
-            "records_audience": guid(identity["records_app_id"])}
+    authority = {"tenant": manifest["tenant_id"], "client": guid(identity["public_client_id"]), "subjects": subjects,
+                 "gateway": gateway, "revision": revision, "catalog_audience": guid(identity["catalog_app_id"]),
+                 "records_audience": guid(identity["records_app_id"])}
+    if fixture := state.get("app_only_control"):
+        authority["app_only"] = {key: guid(fixture[key]) for key in ("client_id", "principal_id")}
+    return authority
 
 
 def collect(args, manifest, probe, records, authority):

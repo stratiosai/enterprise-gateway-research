@@ -63,6 +63,9 @@ def index_sources(index_bytes, run):
         raise ValueError("invalid protected evidence index")
     folder = f"protected-{attempt}/"
     required = {folder + name + ".json" for name in (*CASES, "probe", "signin", "attempt", "tool-schemas")}
+    optional_control = folder + "app_only.json"
+    if optional_control in sources:
+        required.add(optional_control)
     records = {name for name in sources if re.fullmatch(rf"records-{STAMP}\.json", name)}
     linked = [name for name in sources if re.fullmatch(rf"{folder}join-{STAMP}/linked\.json", name)]
     if len(records) != 1 or len(linked) != 1 or not required.issubset(sources):

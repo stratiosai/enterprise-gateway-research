@@ -98,12 +98,14 @@ def deploy(binding, directory, identity_inputs, runtime_inputs, *, invoke=child,
                timeout=lease_limit(binding, 3650))
 
 
-def run_replay(binding, attempt, *, invoke=child, verify_file=evidence_file):
+def run_replay(binding, attempt, *, invoke=child, verify_file=evidence_file, app_only_key=None):
     run = binding["run"]
     root = ROOT / "evidence" / run
     expected_probe = root / f"protected-{attempt}" / "probe.json"
 
-    probe = invoke("protected_probe.py", "--run", run, "--attempt", attempt, timeout=lease_limit(binding, 1000))
+    options = ("--app-only-key", str(app_only_key.absolute())) if app_only_key else ()
+    probe = invoke("protected_probe.py", "--run", run, "--attempt", attempt, *options,
+                   timeout=lease_limit(binding, 1000))
     probe_path = verify_file(root, Path(probe["evidence"]) / "probe.json")
     if probe_path != expected_probe or probe["all_expected_responses"] is not True:
         raise ValueError("probe did not verify every response in this protected attempt")
@@ -218,6 +220,7 @@ def main(argv):
     parser.add_argument("--profile", choices=(PROFILE,), default=PROFILE)
     parser.add_argument("--identity-inputs", type=Path)
     parser.add_argument("--runtime-inputs", type=Path)
+    parser.add_argument("--app-only-key", type=Path, help="private PEM bundle for the provisioned workload control")
     parser.add_argument("--resume-evidence", action="store_true",
                         help="collect a completed probe after an abnormal exit, without deployment or tool calls")
     parser.add_argument("--export-approval", type=Path, help="approved regional evidence retention binding")
@@ -247,6 +250,12 @@ def main(argv):
             for path in (args.identity_inputs, args.runtime_inputs):
                 if not path.is_file() or path.stat().st_mode & 0o077:
                     raise ValueError("deployment input files must be private")
+            public_pem = read(args.identity_inputs).get("app_only_certificate_pem")
+            if bool(public_pem) != bool(args.app_only_key):
+                raise ValueError("supply both the public certificate in identity inputs and its private key bundle")
+            if args.app_only_key:
+                from protected_probe import app_only_certificate
+                app_only_certificate(args.app_only_key, public_pem, binding["expires_at"])
             if read(args.runtime_inputs).get("security_operator_id"):
                 raise ValueError("use staged deployment when a separate operator must initialize suspension state")
             if not (directory / "budget.json").is_file() or not (directory / "cost-binding.json").is_file():
@@ -257,7 +266,10 @@ def main(argv):
                 raise ValueError("cleanup started. Verify its receipts or rerun the scoped cleanup")
             if not args.resume_evidence and (journal / "started.json").exists():
                 raise ValueError("run already cleaned or attempted. Inspect evidence and use cleanup to recover")
-            result = execute(binding, journal, provision=provision, resume=args.resume_evidence, export=export)
+            def replay(selected_binding, attempt):
+                return run_replay(selected_binding, attempt, app_only_key=args.app_only_key)
+            result = execute(binding, journal, provision=provision, resume=args.resume_evidence,
+                             export=export, replay=replay)
         print(json.dumps(result))
         return 0
     except KeyboardInterrupt:
