@@ -117,6 +117,31 @@ TYPES["federation-publish-runtime"] = REQUIRED_TYPES["federation-publish-runtime
 TYPES["federation-publish-gateway"] = REQUIRED_TYPES["federation-publish-gateway"] = FEDERATION_ROUTE_TYPES
 
 
+NETWORK_PROFILE = "apim-standard-v2-network"
+NETWORK_STAGES = {
+    "network-foundation": (None, {"address_space"}, {
+        "azurerm_virtual_network.run", "azurerm_subnet.integration", "azurerm_subnet.endpoints", "azurerm_subnet.clients",
+        "azurerm_network_security_group.integration", "azurerm_subnet_network_security_group_association.integration",
+        "azurerm_user_assigned_identity.gateway", "azapi_resource.gateway", "azapi_resource.deny",
+        "azapi_resource.storage", "azapi_resource.container", "azurerm_role_assignment.private_origin",
+        *(f'{resource}["{role}"]' for role in ("gateway", "storage") for resource in (
+            "azurerm_private_endpoint.endpoint", "azurerm_private_dns_zone.endpoint",
+            "azurerm_private_dns_zone_virtual_network_link.endpoint",
+        )),
+    }),
+    "network-close-public": ("network-foundation", set(), {"azapi_update_resource.disable_public_gateway[0]"}),
+    "network-publish-probe": ("network-close-public", set(), {
+        "azurerm_api_management_api.probe[0]", "azurerm_api_management_api_policy.probe[0]",
+        "azurerm_api_management_api_operation.probe[0]",
+    }),
+}
+for name, (prior, fields, addresses) in NETWORK_STAGES.items():
+    STAGES[name] = "infra/lab/network"
+    CLOUD_PREREQUISITE[name] = prior
+    ROOT_FIELDS[name] = fields
+    TYPES[name] = REQUIRED_TYPES[name] = {address.split(".", 1)[0] for address in addresses}
+
+
 def federation_boundary(manifest):
     lab_tenant = guid(os.environ["LAB_TENANT"])
     subscriptions = {guid(os.environ[key]) for key in ("LAB_PLATFORM_SUBSCRIPTION", "LAB_DOMAIN_SUBSCRIPTION")}
@@ -133,10 +158,17 @@ def scoped_federation_stage(directory, manifest, stage):
         incompatible = ("identity", FOUNDATION_STAGE)
     elif stage in {"identity", "gateway", "runtime", "publish-runtime", "publish-gateway"}:
         incompatible = ("federation-identity", FOUNDATION_STAGE)
+    elif stage in NETWORK_STAGES:
+        federation_boundary(manifest)
+        incompatible = ("identity", "federation-identity", FOUNDATION_STAGE, "catalog-free", "sentinel-fixture")
+    elif stage in {"catalog-free", "sentinel-fixture"}:
+        incompatible = ()
     else:
         return
+    if stage not in NETWORK_STAGES:
+        incompatible += ("network-foundation",)
     if any((directory / f"{name}.inputs.json").exists() for name in incompatible):
-        raise ValueError("protected-read, foundation and federation must use separate run state")
+        raise ValueError("protected-read, foundation, federation and private-network proofs must use separate run state")
 
 
 def validate_campaign_reservation(directory, requested):
@@ -148,12 +180,13 @@ def validate_campaign_reservation(directory, requested):
         raise ValueError("combined gateway lab estimates exceed the USD 50 campaign ceiling")
 
 
-def cost_check(directory, manifest):
+def cost_check(directory, manifest, profile="apim-developer-mcp"):
     binding = read(directory / "cost-binding.json")
     estimate = directory / "cost-estimate.json"
     if digest(estimate) != binding["estimate_sha256"]:
         raise ValueError("cost estimate changed after binding")
-    profile = "apim-developer-mcp"
+    if binding.get("profile", "apim-developer-mcp") != profile:
+        raise ValueError("cost reservation was created for a different infrastructure profile")
     spec = read(lab_cost.PROFILES)[profile]
     ceiling = lab_cost.number(binding["ceiling_usd"])
     if ceiling > 50:
@@ -166,11 +199,12 @@ def cost_check(directory, manifest):
     return amount
 
 
-def bind_cost(directory, manifest, estimate, ceiling):
+def bind_cost(directory, manifest, estimate, ceiling, profile="apim-developer-mcp"):
     limit = lab_cost.number(ceiling)
     if limit > 50:
         raise ValueError("protected-read campaign ceiling exceeds $50")
-    profile = "apim-developer-mcp"
+    if profile not in {"apim-developer-mcp", NETWORK_PROFILE}:
+        raise ValueError("select the Developer or Standard v2 network estimate")
     raw = estimate.read_bytes()
     amount = lab_cost.check(json.loads(raw), read(lab_cost.PROFILES)[profile], profile, manifest["region"], limit,
                             lab_cost.timestamp(manifest["expires_at"]), utc())
@@ -180,7 +214,7 @@ def bind_cost(directory, manifest, estimate, ceiling):
         with path.open("xb") as output:
             output.write(raw)
         write_once(directory / "cost-binding.json", {
-            "estimate_sha256": digest(path), "ceiling_usd": str(limit), "reserved_usd": str(amount)
+            "estimate_sha256": digest(path), "ceiling_usd": str(limit), "reserved_usd": str(amount), "profile": profile,
         })
 
 
@@ -248,6 +282,8 @@ def review(plan, stage, manifest, parameters):
             "federation-publish-runtime": {"Microsoft.Storage/storageAccounts/tableServices/tables"},
             "publish-gateway": {"Microsoft.ApiManagement/service/apis"},
             "federation-publish-gateway": {"Microsoft.ApiManagement/service/apis"},
+            "network-foundation": {"Microsoft.ApiManagement/service/policies",
+                                   "Microsoft.Storage/storageAccounts/blobServices/containers"},
         }
         regionless_extension = (item["type"] == "azapi_resource" and attrs.get("location") is None
                                 and attrs.get("type", "").partition("@")[0] in regionless_types.get(stage, set()))
@@ -255,6 +291,18 @@ def review(plan, stage, manifest, parameters):
             raise ValueError("resource targets a different Azure region")
         if item["type"] == "azurerm_api_management" and attrs["sku_name"] != "Developer_1":
             raise ValueError("protected-read uses one Developer APIM unit")
+        if stage in NETWORK_STAGES:
+            scope = rg_scope(manifest).lower()
+            if item["address"] == "azapi_resource.gateway" and (
+                attrs["parent_id"].lower() != scope or attrs["body"]["sku"] != {"name": "StandardV2", "capacity": 1}
+                or attrs["body"]["properties"]["virtualNetworkType"] != "External"
+            ):
+                raise ValueError("the private lab must deploy one Standard v2 gateway inside the run")
+            if item["address"] == "azapi_update_resource.disable_public_gateway[0]" and (
+                attrs["resource_id"].lower() != scope + f"/providers/microsoft.apimanagement/service/{manifest['run']}-network-apim"
+                or attrs["body"] != {"properties": {"publicNetworkAccess": "Disabled"}}
+            ):
+                raise ValueError("the only authorized gateway patch disables public access on the run gateway")
         if stage == "catalog-free" and (
             attrs["type"] != "Microsoft.ApiCenter/services@2024-03-01"
             or attrs["name"] != manifest["run"] + "-inventory"
@@ -280,6 +328,8 @@ def review(plan, stage, manifest, parameters):
         added.append(item["address"])
     if not REQUIRED_TYPES[stage] <= types:
         raise ValueError("stage did not plan all required resources")
+    if stage in NETWORK_STAGES and set(added) != NETWORK_STAGES[stage][2]:
+        raise ValueError("network stage differs from the reviewed isolated resources")
     if stage == FOUNDATION_STAGE and set(added) != FOUNDATION_CREATES:
         raise ValueError("gateway foundation must contain only the reviewed APIM and diagnostic resources")
     if stage in FEDERATION_CREATES and set(added) != FEDERATION_CREATES[stage]:
@@ -329,6 +379,13 @@ def stage_inputs(directory, manifest, stage, supplied):
     common |= {"subscription_id": manifest["subscription_id"], "expires_at": manifest["expires_at"]}
     if stage in {"catalog-free", "sentinel-fixture"}:
         return common
+    if stage in NETWORK_STAGES:
+        address = supplied["address_space"] if stage == "network-foundation" else read(
+            directory / "network-foundation.inputs.json"
+        )["address_space"]
+        return common | {"region": manifest["region"], "publisher_email": manifest["contact_email"],
+                         "address_space": address, "private_only": stage != "network-foundation",
+                         "publish_probe": stage == "network-publish-probe"}
     if stage == FOUNDATION_STAGE:
         return common | {"publisher_email": manifest["contact_email"], "catalog_app_id": None,
                          "catalog_principal_id": None, "catalog_gateway_role_id": None,
@@ -557,8 +614,35 @@ def cleanup_foundation_action_group(directory, manifest):
     return {action_group}
 
 
+def cleanup_network(directory, manifest):
+    work = directory / STAGES["network-foundation"]
+    active = terraform_state(work)
+    if active:
+        stages = [stage for stage in NETWORK_STAGES if (directory / f"{stage}.inputs.json").exists()]
+        stage = stages[-1]
+        variables = directory / f"{stage}.inputs.json"
+        command("terraform", "plan", "-input=false", f"-var-file={variables}", "-destroy",
+                "-out=cleanup-network.tfplan", cwd=work)
+        plan = terraform_json(work, "show", "-json", "cleanup-network.tfplan")
+        allowed = set().union(*(addresses for _, _, addresses in NETWORK_STAGES.values()))
+        scope = rg_scope(manifest).lower() + "/providers/"
+        for item in managed_rows(plan, "delete"):
+            if item["address"] not in allowed or not item["change"]["before"]["id"].lower().startswith(scope):
+                raise ValueError("network cleanup refuses a resource outside the reviewed lab scope")
+        command("terraform", "apply", "-input=false", "cleanup-network.tfplan", cwd=work, timeout=1800)
+        if terraform_state(work):
+            raise ValueError("managed network resources remain after teardown")
+
+    from scenario import cleanup as budget_cleanup
+    result = budget_cleanup(directory / "infra/lab/bootstrap", directory, manifest)
+    result["workload_stages_deleted"] = ["network"] if active else []
+    return result
+
+
 def cleanup_stages(directory, manifest):
     verify_account(manifest, az(manifest, "account", "show"))
+    if (directory / "network-foundation.inputs.json").is_file():
+        return cleanup_network(directory, manifest)
     federation = (directory / "federation-identity.inputs.json").is_file()
     prefix = "federation-" if federation else ""
     identity_stage, gateway_stage, runtime_stage = [prefix + stage for stage in ("identity", "gateway", "runtime")]
@@ -628,6 +712,7 @@ def main():
     parser.add_argument("--run", required=True)
     parser.add_argument("--stage", choices=STAGES)
     parser.add_argument("--estimate", type=Path)
+    parser.add_argument("--profile", choices=["apim-developer-mcp", NETWORK_PROFILE], default="apim-developer-mcp")
     parser.add_argument("--ceiling-usd", default="50")
     parser.add_argument("--inputs", type=Path)
     parser.add_argument("--plan-sha256")
@@ -649,7 +734,7 @@ def main():
             if manifest["run"] != args.run or (args.action != "cleanup" and (directory / "cleanup.json").exists()):
                 raise ValueError("missing active budget foundation")
             if args.action == "bind-cost":
-                bind_cost(directory, manifest, args.estimate, args.ceiling_usd)
+                bind_cost(directory, manifest, args.estimate, args.ceiling_usd, args.profile)
                 result = {"cost_binding_created": True}
             elif args.action == "cleanup":
                 result = cleanup_stages(directory, manifest)
@@ -659,7 +744,8 @@ def main():
                 elif args.stage == "sentinel-fixture":
                     amount = sentinel_fixture.cost_check(directory, manifest)
                 else:
-                    amount = cost_check(directory, manifest)
+                    profile = NETWORK_PROFILE if args.stage in NETWORK_STAGES else "apim-developer-mcp"
+                    amount = cost_check(directory, manifest, profile)
                 cloud_preflight(manifest)
                 if args.action == "plan":
                     result = plan_stage(directory, manifest, args.stage, read(args.inputs) if args.inputs else {})
