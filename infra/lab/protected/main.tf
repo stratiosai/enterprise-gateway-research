@@ -166,6 +166,10 @@ resource "azapi_resource" "catalog" {
   depends_on = [azurerm_api_management_policy.foundation]
 }
 
+locals {
+  catalog_policy_revision = substr(filesha256("${path.module}/catalog-policy.xml.tftpl"), 0, 16)
+}
+
 resource "azurerm_api_management_api_policy" "catalog" {
   count               = var.catalog_origin == null ? 0 : 1
   api_name            = azapi_resource.catalog[0].name
@@ -177,7 +181,7 @@ resource "azurerm_api_management_api_policy" "catalog" {
     public_client_id  = var.public_client_id
     gateway_client_id = azurerm_user_assigned_identity.gateway.client_id
     gateway_name      = azurerm_api_management.lab.name
-    policy_revision   = substr(filesha256("${path.module}/catalog-policy.xml.tftpl"), 0, 16)
+    policy_revision   = local.catalog_policy_revision
   })
   depends_on = [azuread_app_role_assignment.forward]
 }
@@ -188,5 +192,6 @@ output "catalog" {
     gateway_id           = azurerm_api_management.lab.id
     gateway_client_id    = azurerm_user_assigned_identity.gateway.client_id
     gateway_principal_id = azurerm_user_assigned_identity.gateway.principal_id
+    policy_revision      = var.catalog_origin == null ? null : local.catalog_policy_revision
   }
 }

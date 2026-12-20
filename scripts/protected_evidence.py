@@ -1,14 +1,17 @@
 """Join probe cases to the exact disposable gateway, Catalog and Records decision IDs."""
 import argparse
 from datetime import timedelta
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
 import re
+from string import Template
 import time
 from uuid import UUID
 
-from scenario import ROOT, RUNS, az, lab_cost, read, rg_scope, utc, verify_account, write_once
+from protected_stage import outputs
+from scenario import ROOT, RUNS, az, guid, lab_cost, read, rg_scope, utc, verify_account, write_once
 
 CASES = {
     "a_read": ("allow", 200, "A"), "b_read": ("deny_record_acl", 200, "B"),
@@ -41,8 +44,27 @@ def known_cases(probe):
     return cases
 
 
-def match(probe, gateway_logs, traces, catalog_logs, records):
+def policy_span(policy, authority, subject, http, seen, label):
+    operation, span = policy["operation"], policy["span"]
+    if (not re.fullmatch(r"[a-f0-9]{32}", operation) or int(operation, 16) == 0
+            or not re.fullmatch(r"[a-f0-9]{16}", span) or int(span, 16) == 0
+            or (operation, span) in seen or str(policy["span_http"]) != str(http)
+            or not policy["span_utc"]):
+        raise ValueError(f"{label}: missing, conflicting or reused HTTP span")
+    if (uid(policy["tenant_id"]) != authority["tenant"] or uid(policy["client_id"]) != authority["client"]
+            or uid(policy["principal_id"]) != authority["subjects"][subject]
+            or policy["gateway"] != authority["gateway"] or policy["revision"] != authority["revision"]):
+        raise ValueError(f"{label}: policy identity or revision differs from the run")
+    seen.add((operation, span))
+    return {"operation_id": operation, "http_span_id": span, "policy_revision": policy["revision"],
+            "subject": subject, "policy_event_utc": policy["event_utc"],
+            "policy_ingestion_utc": policy["ingestion_utc"], "http_span_utc": policy["span_utc"]}
+
+
+def match(probe, gateway_logs, traces, catalog_logs, records, authority):
     record_ids = set()
+    span_ids = set()
+    catalog_ids = set()
     result = []
     for case in known_cases(probe):
         label = case["case"]
@@ -59,6 +81,10 @@ def match(probe, gateway_logs, traces, catalog_logs, records):
             raise ValueError(f"{label}: gateway status disagrees with probe")
         if subject:
             policy = exact(traces, "rid", rid, label)
+            attribution = policy_span(policy, authority, subject, http, span_ids, label)
+            if cid in catalog_ids:
+                raise ValueError(f"{label}: reused Catalog call ID")
+            catalog_ids.add(cid)
             if policy["outcome"] != "allow" or int(log["backend"]) != 200 or log["sent_backend"] is not True:
                 raise ValueError(f"{label}: gateway forwarding was not established")
             hop = exact(catalog_logs, "gateway_request", rid, label)
@@ -72,7 +98,7 @@ def match(probe, gateway_logs, traces, catalog_logs, records):
                 raise ValueError(f"{label}: Records ACL evidence disagrees")
             record_ids.add(record_id)
             result.append({"case": label, "gateway": rid, "catalog": cid, "records": record_id,
-                           "subject": subject, "outcome": expected})
+                           "outcome": expected} | attribution)
         else:
             if (int(log["backend"] or 0) != 0 or log["sent_backend"] is not False
                     or any(uid(row["gateway_request"]) == rid for row in catalog_logs)):
@@ -80,7 +106,11 @@ def match(probe, gateway_logs, traces, catalog_logs, records):
             statuses = [row["outcome"] for row in traces if uid(row["rid"]) == rid]
             if statuses != (["unapproved_tool"] if expected == "deny_tool" else []):
                 raise ValueError(f"{label}: unexpected policy decision")
-            result.append({"case": label, "gateway": rid, "outcome": expected, "backend_response": False})
+            attribution = {"attribution": "gateway_status_only"}
+            if expected == "deny_tool":
+                attribution = policy_span(exact(traces, "rid", rid, label), authority, "B", http, span_ids, label)
+            result.append({"case": label, "gateway": rid, "outcome": expected, "backend_response": False}
+                          | attribution)
     if {uid(row["request_id"]) for row in records} != record_ids or len(records) != len(record_ids):
         raise ValueError("unmatched Records decisions in the probe time window")
     return result
@@ -94,45 +124,47 @@ def queries(probe, manifest):
     if not timedelta(0) < finish - start <= timedelta(minutes=30) or finish > utc() + timedelta(seconds=20):
         raise ValueError("invalid probe evidence window")
     window = f"TimeGenerated between (datetime({start.isoformat()}) .. datetime({(finish + timedelta(minutes=2)).isoformat()}))"
-    base = rg_scope(manifest).lower() + "/providers/"
-    gateway = base + f"microsoft.apimanagement/service/{manifest['run']}-apim"
-    insights = base + f"microsoft.insights/components/{manifest['run']}-insights"
-    catalog = base + f"microsoft.app/containerapps/{manifest['run']}-catalog"
-    environment = base + f"microsoft.app/managedenvironments/{manifest['run']}-apps"
-    name = manifest["run"] + "-catalog"
-    return {
-        "apim": f"""ApiManagementGatewayLogs
-| where {window} and tolower(_ResourceId) == '{gateway}'
-| where tolower(CorrelationId) in (dynamic({ids}))
-| project rid=tolower(CorrelationId), http=ResponseCode, backend=coalesce(BackendResponseCode,0), sent_backend=isnotempty(BackendMethod) or isnotempty(BackendUrl)
-| take 64""",
-        "policy": f"""AppTraces
-| where {window} and tolower(_ResourceId) == '{insights}'
-| extend rid=tolower(tostring(Properties.request_id))
-| where rid in (dynamic({ids}))
-| project rid, outcome=tostring(Properties.outcome)
-| take 64""",
-        "catalog": rf"""ContainerAppConsoleLogs_CL
-| where {window} and ContainerAppName_s == '{name}'
-| where tolower(_ResourceId) in ('{catalog}', '{environment}')
-| extend d=parse_json(extract(@"(\{{.*\}})$", 1, Log_s))
-| extend gateway_request=tolower(tostring(d.gateway_request))
-| where gateway_request in (dynamic({ids}))
-| project gateway_request, catalog_call=tostring(d.catalog_call),
-          record_request=tostring(d.record_request), outcome=tostring(d.outcome)
-| take 64""",
-    }
+    alias = manifest["run"]
+    if not re.fullmatch(r"eg-[a-f0-9]{12}", alias) or probe["run"] != alias:
+        raise ValueError("probe and query target differ")
+    base = f"/subscriptions/{guid(manifest['subscription_id'])}/resourceGroups/rg-{alias}/providers/"
+    params = dict(window=window, ids=ids, gateway=base + f"Microsoft.ApiManagement/service/{alias}-apim",
+                  insights=base + f"Microsoft.Insights/components/{alias}-insights",
+                  catalog=base + f"Microsoft.App/containerApps/{alias}-catalog",
+                  environment=base + f"Microsoft.App/managedEnvironments/{alias}-apps", name=alias + "-catalog")
+    folder = ROOT / "queries" / "protected-read"
+    return {source: Template((folder / filename).read_text()).substitute(params)
+            for source, filename in (("apim", "gateway.kql"), ("policy", "policy.kql"), ("catalog", "catalog.kql"))}
 
 
-def collect(args, manifest, probe, records):
+def policy_scope(directory, manifest):
+    identity = outputs(directory, "identity")["protected_route"]
+    subjects = {key: guid(value) for key, value in read(directory / "identity.inputs.json")["subjects"].items()}
+    if (guid(identity["tenant_id"]) != manifest["tenant_id"] or set(subjects) != {"A", "B"}
+            or len(set(subjects.values())) != 2):
+        raise ValueError("identity readback differs from the protected trial")
+    route = outputs(directory, "publish-gateway")["catalog"]
+    gateway = manifest["run"] + "-apim"
+    expected = rg_scope(manifest) + "/providers/Microsoft.ApiManagement/service/" + gateway
+    revision = route.get("policy_revision") or ""
+    if route["gateway_id"].lower() != expected.lower() or not re.fullmatch(r"[a-f0-9]{16}", revision):
+        raise ValueError("published route lacks an approved gateway or policy revision")
+    return {"tenant": manifest["tenant_id"], "client": guid(identity["public_client_id"]), "subjects": subjects,
+            "gateway": gateway, "revision": revision}
+
+
+def collect(args, manifest, probe, records, authority):
     query_set = queries(probe, manifest)
     group = "rg-" + args.run
     workspace = az(manifest, "monitor", "log-analytics", "workspace", "show",
                    "--resource-group", group, "--workspace-name", args.run + "-logs")
-    workspace_id = uid(workspace["customerId"])
+    workspace_id = guid(workspace["customerId"])
     expected = rg_scope(manifest).lower() + f"/providers/microsoft.operationalinsights/workspaces/{args.run}-logs"
     if workspace["id"].lower() != expected:
         raise ValueError("workspace readback differs from run scope")
+    query_hashes = {source: sha256(query.encode()).hexdigest() for source, query in query_set.items()}
+    end = lab_cost.timestamp(probe["finished"]) + timedelta(minutes=2)
+    timespan = f"{probe['started']}/{end.isoformat()}"
     last_error = None
     for attempt in range(args.attempts):
         data = {}
@@ -140,16 +172,20 @@ def collect(args, manifest, probe, records):
         for source, query in query_set.items():
             try:
                 data[source] = az(manifest, "monitor", "log-analytics", "query", "-w", workspace_id,
-                                  "--analytics-query", query, "--timespan", "PT2H")
+                                  "--analytics-query", query, "--timespan", timespan)
+                if not isinstance(data[source], list) or len(data[source]) > 64:
+                    raise ValueError("source response exceeded safe row boundary")
             except ValueError as error:
+                data.pop(source, None)
                 errors[source] = str(error)
         write_once(args.output / f"collection-{attempt + 1}.json",
-                   {"utc": utc().isoformat(), "data": data, "errors": errors})
+                   {"run": args.run, "utc": utc().isoformat(), "workspace": workspace["id"],
+                    "query_sha256": query_hashes, "data": data, "errors": errors})
         try:
             if errors:
                 raise ValueError("one or more Azure log queries failed")
-            return match(probe, data["apim"], data["policy"], data["catalog"], records)
-        except ValueError as error:
+            return match(probe, data["apim"], data["policy"], data["catalog"], records, authority)
+        except (ValueError, TypeError, KeyError) as error:
             last_error = error
         if attempt + 1 < args.attempts:
             time.sleep(15)
@@ -171,7 +207,8 @@ def main():
         for path in (args.probe, args.records):
             if not path.resolve().is_relative_to(directory.resolve()):
                 raise ValueError("evidence must be stored under its run")
-        manifest = read(RUNS / args.run / "binding.json")
+        run_directory = RUNS / args.run
+        manifest = read(run_directory / "binding.json")
         probe, evidence = read(args.probe), read(args.records)
         if {manifest["run"], probe["run"], evidence["run"]} != {args.run} or evidence["source"] != "azure-table":
             raise ValueError("source or run binding mismatch")
@@ -180,7 +217,7 @@ def main():
         args.output.mkdir(mode=0o700)
         start, end = [lab_cost.timestamp(probe[field]) for field in ("started", "finished")]
         records = [row for row in evidence["events"] if start <= lab_cost.timestamp(row["utc"]) <= end]
-        links = collect(args, manifest, probe, records)
+        links = collect(args, manifest, probe, records, policy_scope(run_directory, manifest))
         write_once(args.output / "linked.json", {"run": args.run, "links": links})
         print(json.dumps({"links": len(links), "evidence": str(args.output.relative_to(ROOT))}))
     except (ValueError, OSError, TypeError, KeyError, AttributeError) as error:

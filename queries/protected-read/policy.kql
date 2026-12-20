@@ -1,0 +1,16 @@
+let decisions = AppTraces
+| where $window and _ResourceId =~ '$insights'
+| extend rid=tolower(tostring(Properties.request_id))
+| where rid in (dynamic($ids))
+| project rid, outcome=tostring(Properties.outcome), operation=OperationId, span=ParentId,
+          tenant_id=tostring(Properties.tenant_id), principal_id=tostring(Properties.principal_id),
+          client_id=tostring(Properties.client_id), gateway=tostring(Properties.gateway),
+          revision=tostring(Properties.policy_revision), event_utc=TimeGenerated, ingestion_utc=ingestion_time();
+let requests = AppRequests
+| where $window and _ResourceId =~ '$insights'
+| where OperationId in (decisions | where isnotempty(operation) | distinct operation)
+| project operation=OperationId, span=Id, span_http=ResultCode, span_utc=TimeGenerated;
+decisions
+| join kind=leftouter requests on operation, span
+| project-away operation1, span1
+| take 65

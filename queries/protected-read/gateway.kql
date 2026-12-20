@@ -1,0 +1,7 @@
+ApiManagementGatewayLogs
+| where $window and _ResourceId =~ '$gateway' and ApiId == 'catalog'
+| where tolower(CorrelationId) in (dynamic($ids))
+| project rid=tolower(CorrelationId), http=ResponseCode, backend=coalesce(BackendResponseCode,0),
+          sent_backend=isnotempty(BackendMethod) or isnotempty(BackendUrl),
+          event_utc=TimeGenerated, ingestion_utc=ingestion_time()
+| take 65

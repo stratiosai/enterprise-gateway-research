@@ -68,6 +68,11 @@
       <message>Forwarding approved MCP request</message>
       <metadata name="request_id" value="@(context.RequestId.ToString())" />
       <metadata name="outcome" value="allow" />
+      <metadata name="tenant_id" value='@(((Jwt)context.Variables["caller"]).Claims.GetValueOrDefault("tid", ""))' />
+      <metadata name="principal_id" value='@(((Jwt)context.Variables["caller"]).Claims.GetValueOrDefault("oid", ""))' />
+      <metadata name="client_id" value='@(((Jwt)context.Variables["caller"]).Claims.GetValueOrDefault("azp", ""))' />
+      <metadata name="gateway" value="${gateway_name}" />
+      <metadata name="policy_revision" value="${policy_revision}" />
     </trace>
   </inbound>
   <backend>
