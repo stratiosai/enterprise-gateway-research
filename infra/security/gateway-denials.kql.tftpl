@@ -1,0 +1,23 @@
+AppTraces
+| where tolower(_ResourceId) in (dynamic(${source_resources}))
+| where tostring(Properties.event) == "mcp_pre_forward_denial"
+| where tostring(Properties.outcome) == "unapproved_tool"
+| extend AadTenantId = tolower(tostring(toguid(tostring(Properties.tenant_id)))),
+    AadUserId = tolower(tostring(toguid(tostring(Properties.principal_id)))),
+    ClientId = tolower(tostring(toguid(tostring(Properties.client_id)))),
+    RequestId = tolower(tostring(toguid(tostring(Properties.request_id)))),
+    Gateway = tostring(Properties.gateway),
+    PolicyRevision = tostring(Properties.policy_revision),
+    ToolClass = tostring(Properties.tool_class)
+| where AadTenantId == "${tenant_id}" and isnotempty(AadUserId) and isnotempty(ClientId) and isnotempty(RequestId)
+| where isnotempty(Gateway) and PolicyRevision matches regex @"^[a-f0-9]{16}$" and ToolClass == "unapproved"
+%{ if proof != null ~}
+| where now() <= datetime(${proof.expires_utc})
+| where TimeGenerated between (datetime(${proof.starts_utc}) .. datetime(${proof.expires_utc}))
+| where RequestId == "${proof.request_id}" and AadUserId == "${proof.principal_id}" and ClientId == "${proof.client_id}"
+| where Gateway == "${proof.run}-apim"
+%{ endif ~}
+| summarize arg_max(TimeGenerated, *) by RequestId, AadTenantId, AadUserId, ClientId, Gateway, PolicyRevision, ToolClass
+| summarize arg_max(TimeGenerated, RequestId), Denials=count() by AadTenantId, AadUserId, ClientId, Gateway, PolicyRevision, ToolClass
+| where Denials >= ${minimum_denials}
+| project TimeGenerated, AadTenantId, AadUserId, ClientId, RequestId, Gateway, PolicyRevision, ToolClass, Denials

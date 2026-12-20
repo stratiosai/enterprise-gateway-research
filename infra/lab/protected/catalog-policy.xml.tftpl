@@ -42,6 +42,13 @@
           <message>Pre-forward rejection</message>
           <metadata name="request_id" value="@(context.RequestId.ToString())" />
           <metadata name="outcome" value='@((string)context.Variables["catalog-decision"])' />
+          <metadata name="tenant_id" value='@(((Jwt)context.Variables["caller"]).Claims.GetValueOrDefault("tid", ""))' />
+          <metadata name="principal_id" value='@(((Jwt)context.Variables["caller"]).Claims.GetValueOrDefault("oid", ""))' />
+          <metadata name="client_id" value='@(((Jwt)context.Variables["caller"]).Claims.GetValueOrDefault("azp", ""))' />
+          <metadata name="gateway" value="${gateway_name}" />
+          <metadata name="policy_revision" value="${policy_revision}" />
+          <metadata name="event" value="mcp_pre_forward_denial" />
+          <metadata name="tool_class" value='@((string)context.Variables["catalog-decision"] == "unapproved_tool" ? "unapproved" : "not_classified")' />
         </trace>
         <return-response>
           <set-status code="403" reason="Forbidden" />

@@ -158,6 +158,8 @@ resource "azurerm_api_management_api_policy" "catalog" {
     catalog_app_id    = var.catalog_app_id
     public_client_id  = var.public_client_id
     gateway_client_id = azurerm_user_assigned_identity.gateway.client_id
+    gateway_name      = azurerm_api_management.lab.name
+    policy_revision   = substr(filesha256("${path.module}/catalog-policy.xml.tftpl"), 0, 16)
   })
   depends_on = [azuread_app_role_assignment.forward]
 }
