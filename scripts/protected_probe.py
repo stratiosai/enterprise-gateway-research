@@ -5,14 +5,12 @@ import http.client
 import json
 import os
 import re
-import ssl
 import subprocess
 import sys
 import time
 from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
-import certifi
 import msal
 from azure.core.exceptions import AzureError
 from azure.identity import CertificateCredential
@@ -26,13 +24,11 @@ from protected_stage import cloud_preflight, cost_check, outputs, protected_prof
 from scenario import ROOT, RUNS, az, checkpoint_once, lab_cost, read, run_lock, utc, write_once
 from tool_contract import schema_digest, verify_tool_list
 from services.catalog_mcp.app import TOOL
-from services.shared.entra import AccessTokens, DelegatedTokens, app_id
+from services.shared.entra import AccessTokens, DelegatedTokens, TLS_CONTEXT, app_id
 
 VERSION = "2025-06-18"
 LIMIT = 65_536
 READ = {"name": "read_record", "arguments": {"record_id": "R"}}
-TLS_CONTEXT = ssl.create_default_context()
-TLS_CONTEXT.load_verify_locations(cafile=certifi.where())
 
 
 def exchange_for_records(binding, identity, workload, token):

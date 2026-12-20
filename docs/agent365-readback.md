@@ -26,6 +26,19 @@ python3 scripts/verify_agent365_export.py --http-status 200 --response "$PRIVATE
 
 The verifier rejects an HTTP 200 with absent, duplicate or unexpected spans, nonzero partial failures or a required sink that rejected the message. Choose the expected sink set from the documented workflow and licensed tenant. [OTLP ingestion response contract](https://learn.microsoft.com/en-us/microsoft-agent-365/developer/direct-open-telemetry-integration#validate-ingestion)
 
+## Lab CLI readiness
+
+On December 20 the lab verified Agent 365 CLI `3.0.6` with a project-local .NET `10.0.405` SDK. The operator environment can activate this installation without changing the system PATH.
+
+```sh
+export DOTNET_ROOT="$PWD/.local/agent365-cli/sdk"
+export DOTNET_CLI_HOME="$PWD/.local/agent365-cli"
+export PATH="$PWD/.local/agent365-cli/tools:$PATH"
+a365 --version
+```
+
+The independent Graph readback reported an entitlement assignment and resolved the managed CLI, Observability and Tooling Gateway service principals. The catalog read still returned a permission denial. Save approved tenant and application scope before running setup or consent. The CLI version check made no tenant changes. [Microsoft installation requirements](https://learn.microsoft.com/en-us/microsoft-agent-365/developer/agent-365-cli)
+
 ## Match a delegated agent call to APIM
 
 Use the Graph Purview projection produced by `collect.py --sources purview` or an equivalently projected owner export. The Graph adapter accepts direct audit properties and the documented dynamic property wrapper. It also projects the nested inference correlation fields when present. Scope to the approved tenant, agent, caller and narrow UTC window. Different platforms emit different shapes. Keep fields absent when the source does not supply them. Never substitute the Azure request ID for Microsoft's audit `RequestId`. [Graph audit record schema](https://learn.microsoft.com/en-us/graph/api/resources/security-auditlogrecord?view=graph-rest-1.0) · [Agent 365 observability attributes](https://learn.microsoft.com/en-us/microsoft-agent-365/developer/observability-attribute-reference)

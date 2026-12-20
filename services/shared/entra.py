@@ -1,9 +1,14 @@
 """Validate a delegated Entra v2 token at the API that owns its audience."""
 import re
+import ssl
 from uuid import UUID
 
+import certifi
 import jwt
 from jwt.exceptions import PyJWKClientConnectionError
+
+TLS_CONTEXT = ssl.create_default_context()
+TLS_CONTEXT.load_verify_locations(cafile=certifi.where())
 
 BEARER = re.compile(r"(?i:Bearer) ([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)")
 
@@ -33,7 +38,7 @@ class AccessTokens:
         self.audience = app_id(audience)
         self.issuer = f"https://login.microsoftonline.com/{self.tenant}/v2.0"
         self.keys = jwt.PyJWKClient(
-            f"https://login.microsoftonline.com/{self.tenant}/discovery/v2.0/keys", timeout=5
+            f"https://login.microsoftonline.com/{self.tenant}/discovery/v2.0/keys", timeout=5, ssl_context=TLS_CONTEXT
         )
 
     def validated_claims(self, authorization):
