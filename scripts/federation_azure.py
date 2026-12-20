@@ -80,7 +80,13 @@ def queries(scope, start, end, request_ids):
     | extend a=parse_json(tostring(Properties.audit))
     | where tostring(a.gatewayResourceId) =~ '{gateway}' and tolower(tostring(a.requestId)) in (dynamic({ids}))
     | distinct OperationId)
-| project OperationId, Id, ResultCode
+| extend native_session=tostring(Properties["gen_ai.conversation.id"])
+| project OperationId, Id, ResultCode, duration_ms=DurationMs,
+  native_operation=tostring(Properties["gen_ai.operation.name"]),
+  native_tool=tostring(Properties["gen_ai.tool.name"]),
+  native_session_sha256=iff(isempty(native_session), "", hash_sha256(native_session)),
+  protocol_version=tostring(Properties["network.protocol.version"]),
+  native_client=tostring(Properties["user_agent.name"])
 | take {MAX_ROWS + 1}""",
         "gateway": f"""ApiManagementGatewayLogs
 | where {time_filter} and _ResourceId =~ '{gateway}' and ApiId == 'hf-lab'
@@ -105,6 +111,11 @@ def normalize(route, expected, data):
             require(len(http) == 1, "requires one matching HTTP span")
             require(decision["operation"] == "tools/call" and int(http[0]["ResultCode"]) == int(front["status"]),
                     "HTTP span, gateway status, or operation disagrees")
+            native = http[0]
+            require(not native.get("native_tool") or native["native_tool"] == case["tool"],
+                    "native MCP tool dimension disagrees with the approved call")
+            require(not native.get("native_operation") or native["native_operation"] == "tools/call",
+                    "native MCP operation dimension is not a tool call")
             fields = ("gateway_id", "subscription_id", "tenant_id", "actor_id", "client_id",
                       "audience", "tool", "policy_revision", "arguments_sha256")
             require(all(decision.get(key) for key in fields), "required policy telemetry fields absent")
@@ -123,6 +134,10 @@ def normalize(route, expected, data):
                 "role": case["role"], "trace_id": decision["OperationId"], "span_id": decision["ParentId"],
                 "timestamp": decision["TimeGenerated"], "decision": outcome, "reason": decision["reason"],
                 "forwarded": front["forwarded"], "status": int(front["status"]), "source_ref": f"{route}/{rid}",
+                "native_mcp": {key: native[key] for key in (
+                    "native_operation", "native_tool", "native_session_sha256", "protocol_version",
+                    "native_client", "duration_ms",
+                ) if native.get(key) not in ("", None)},
             })
         except (KeyError, TypeError, ValueError, AttributeError) as err:
             gaps[rid] = str(err)

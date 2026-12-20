@@ -58,6 +58,18 @@ class FederationAzureTest(unittest.TestCase):
         rows["http"].append(rows["http"][0])
         self.assertEqual(normalize("platform", {rid: expected}, rows)[1][rid], "requires one matching HTTP span")
 
+    def test_native_mcp_dimensions_correlate_without_raw_session_values(self):
+        expected, rid, rows = self.rows(0)
+        rows["http"][0].update(native_operation="tools/call", native_tool="hf_repo_info",
+                               native_session_sha256="a" * 64, duration_ms=45)
+        receipts, gaps = normalize("platform", {rid: expected}, rows)
+        self.assertEqual(gaps, {})
+        self.assertEqual(receipts[0]["native_mcp"]["native_session_sha256"], "a" * 64)
+        rows["http"][0]["native_tool"] = "hf_models_search"
+        receipts, gaps = normalize("platform", {rid: expected}, rows)
+        self.assertEqual(receipts, [])
+        self.assertIn("native MCP tool dimension", gaps[rid])
+
     def test_collection_reads_only_two_bound_workspaces_and_exact_requests(self):
         selected = [self.bundle["attempts"][0], self.bundle["attempts"][9]]
         data = dict(platform=self.rows(0)[2], domain=self.rows(9)[2])
