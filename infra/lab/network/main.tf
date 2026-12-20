@@ -197,16 +197,9 @@ resource "azapi_resource" "gateway" {
   ]
 }
 
-resource "azapi_resource" "deny" {
-  type      = "Microsoft.ApiManagement/service/policies@2024-05-01"
-  parent_id = azapi_resource.gateway.id
-  name      = "policy"
-  body = {
-    properties = {
-      format = "rawxml"
-      value  = "<policies><inbound><return-response><set-status code='403' reason='Forbidden' /></return-response></inbound><backend /><outbound /><on-error /></policies>"
-    }
-  }
+resource "azurerm_api_management_policy" "deny" {
+  api_management_id = azapi_resource.gateway.id
+  xml_content       = "<policies><inbound><return-response><set-status code='403' reason='Forbidden' /></return-response></inbound><backend><forward-request /></backend><outbound /><on-error /></policies>"
 }
 
 resource "azapi_resource" "storage" {
@@ -270,5 +263,5 @@ resource "azapi_update_resource" "disable_public_gateway" {
   type        = "Microsoft.ApiManagement/service@2024-05-01"
   resource_id = azapi_resource.gateway.id
   body        = { properties = { publicNetworkAccess = "Disabled" } }
-  depends_on  = [data.azapi_resource.approved_endpoint, azapi_resource.deny]
+  depends_on  = [data.azapi_resource.approved_endpoint, azurerm_api_management_policy.deny]
 }

@@ -122,7 +122,7 @@ NETWORK_STAGES = {
     "network-foundation": (None, {"address_space"}, {
         "azurerm_virtual_network.run", "azurerm_subnet.integration", "azurerm_subnet.endpoints", "azurerm_subnet.clients",
         "azurerm_network_security_group.integration", "azurerm_subnet_network_security_group_association.integration",
-        "azurerm_user_assigned_identity.gateway", "azapi_resource.gateway", "azapi_resource.deny",
+        "azurerm_user_assigned_identity.gateway", "azapi_resource.gateway", "azurerm_api_management_policy.deny",
         "azapi_resource.storage", "azapi_resource.container", "azurerm_role_assignment.private_origin",
         *(f'{resource}["{role}"]' for role in ("gateway", "storage") for resource in (
             "azurerm_private_endpoint.endpoint", "azurerm_private_dns_zone.endpoint",
@@ -286,8 +286,7 @@ def review(plan, stage, manifest, parameters):
             "federation-publish-runtime": {"Microsoft.Storage/storageAccounts/tableServices/tables"},
             "publish-gateway": {"Microsoft.ApiManagement/service/apis"},
             "federation-publish-gateway": {"Microsoft.ApiManagement/service/apis"},
-            "network-foundation": {"Microsoft.ApiManagement/service/policies",
-                                   "Microsoft.Storage/storageAccounts/blobServices/containers"},
+            "network-foundation": {"Microsoft.Storage/storageAccounts/blobServices/containers"},
         }
         regionless_extension = (item["type"] == "azapi_resource" and attrs.get("location") is None
                                 and attrs.get("type", "").partition("@")[0] in regionless_types.get(stage, set()))

@@ -34,6 +34,7 @@ run "initial_foundation_has_no_probe" {
       azapi_resource.storage.body.properties.publicNetworkAccess == "Disabled" &&
       azapi_resource.storage.body.properties.allowSharedKeyAccess == false &&
       azurerm_role_assignment.private_origin.role_definition_name == "Storage Blob Data Reader" &&
+      strcontains(azurerm_api_management_policy.deny.xml_content, "403") &&
       length(azapi_update_resource.disable_public_gateway) == 0 &&
       length(azurerm_api_management_api_operation.probe) == 0 &&
       length(azurerm_linux_virtual_machine.runner) == 0

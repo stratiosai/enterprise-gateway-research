@@ -37,7 +37,7 @@ resource "azurerm_api_management_api" "probe" {
   path                  = "network-proof"
   protocols             = ["https"]
   subscription_required = false
-  depends_on            = [data.azapi_resource.closed_gateway, azapi_resource.deny]
+  depends_on            = [data.azapi_resource.closed_gateway, azurerm_api_management_policy.deny]
 }
 
 resource "azurerm_api_management_api_operation" "probe" {

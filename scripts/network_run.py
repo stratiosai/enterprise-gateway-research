@@ -1,0 +1,97 @@
+"""Review, deploy, probe and tear down the isolated Standard v2 private-network lab."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import signal
+import subprocess
+import sys
+
+from protected_run import child, evidence_file, execute, interrupt, lease_limit, review_digest
+from protected_stage import NETWORK_PROFILE, NETWORK_STAGES, cost_check, federation_boundary, outputs
+from scenario import ROOT, RUNS, digest, read, run_lock, write_once
+
+
+def deploy(binding, journal, foundation, client, *, invoke=child, approve=review_digest):
+    options = ("--run", binding["run"])
+    for stage, (_, _, addresses) in NETWORK_STAGES.items():
+        inputs = {"network-foundation": foundation, "network-client": client}.get(stage)
+        supplied = ("--inputs", str(inputs)) if inputs else ()
+        scope = (*options, "--stage", stage)
+        plan = invoke("protected_stage.py", "plan", *scope, *supplied, timeout=lease_limit(binding, 600))
+        checksum = plan["plan_sha256"]
+        if plan["stage"] != stage or set(plan["creates"]) != addresses or not re.fullmatch(r"[a-f0-9]{64}", checksum):
+            raise ValueError("unexpected network stage plan")
+        write_once(journal / f"{stage}.plan.json", plan)
+        if approve(plan, lease_limit(binding, 600)) != checksum:
+            raise ValueError(f"reviewed digest did not match for {stage}")
+        receipt = invoke("protected_stage.py", "apply", *scope, "--plan-sha256", checksum,
+                         timeout=lease_limit(binding, 3650))
+        if receipt["stage"] != stage or receipt["sha256"] != checksum or set(receipt["creates"]) != addresses:
+            raise ValueError("network apply receipt did not match the reviewed plan")
+        write_once(journal / f"{stage}.applied.json", receipt)
+
+
+def replay(binding, attempt, *, invoke=child, read_outputs=outputs):
+    run = binding["run"]
+    root = ROOT / "evidence" / run
+    folder = root / f"network-{attempt}"
+    folder.mkdir(parents=True, mode=0o700)
+    snapshot = folder / "bindings.json"
+    write_once(snapshot, read_outputs(RUNS / run, "network-client")["network_proof"])
+    shared = ("--run", run, "--outputs", str(snapshot))
+    for plane in ("control", "private-vm", "public", "verify"):
+        output = folder / f"{plane.removesuffix('-vm')}.json"
+        result = invoke("verify_network_lab.py", plane, *shared, "--out", str(output), "--receipts", str(folder), "--json",
+                        timeout=lease_limit(binding, 550 if plane == "private-vm" else 150))
+        if result != {"run": run, "receipt": str(output)}:
+            raise ValueError("network probe returned a different receipt reference")
+    return {str(path.relative_to(root)): digest(evidence_file(root, path))
+            for path in (snapshot, *(folder / f"{name}.json" for name in ("control", "private", "public", "verify")))}
+
+
+def main(argv):
+    os.umask(0o077)
+    parser = argparse.ArgumentParser(prog="scenario.py network-private", description=__doc__)
+    parser.add_argument("--run", required=True)
+    parser.add_argument("--foundation-inputs", required=True, type=Path)
+    parser.add_argument("--client-inputs", required=True, type=Path)
+    args = parser.parse_args(argv)
+    if not re.fullmatch(r"eg-[0-9a-f]{12}", args.run):
+        parser.error("invalid run alias")
+    if not sys.stdin.isatty():
+        parser.error("use a terminal to review every network plan")
+    directory = RUNS / args.run
+    journal = directory / "network-private"
+    previous = signal.signal(signal.SIGTERM, interrupt)
+    try:
+        binding = read(directory / "binding.json")
+        if binding["run"] != args.run:
+            raise ValueError("run binding mismatch")
+        federation_boundary(binding)
+        for path in (args.foundation_inputs, args.client_inputs):
+            if not path.is_file() or path.stat().st_mode & 0o077:
+                raise ValueError("network inputs must be private files")
+        with run_lock(journal):
+            if not (directory / "budget.json").is_file():
+                raise ValueError("the network proof requires its applied budget foundation")
+            if ((journal / "started.json").exists() or (directory / "cleanup.json").exists()
+                    or any(path.name != "apply-started.json" for path in directory.glob("*.started.json"))
+                    or any((directory / (stage + ".inputs.json")).exists()
+                           for stage in ("identity", "federation-identity", "gateway-foundation",
+                                         "catalog-free", "sentinel-fixture"))):
+                raise ValueError("use an isolated network run with no prior apply attempts")
+            cost_check(directory, binding, NETWORK_PROFILE)
+            result = execute(binding, journal, replay=replay,
+                             provision=lambda: deploy(binding, journal,
+                                                      args.foundation_inputs, args.client_inputs))
+        print(json.dumps(result))
+        return 0
+    except KeyboardInterrupt:
+        return 130
+    except (OSError, ValueError, TypeError, KeyError, IndexError, subprocess.SubprocessError) as error:
+        parser.exit(2, f"Network scenario stopped: {error}. Inspect the private run receipts.\n")
+    finally:
+        signal.signal(signal.SIGTERM, previous)

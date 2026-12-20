@@ -4,7 +4,7 @@ This disposable profile tests two separate paths. Inbound HTTPS resolves the gat
 
 ## Delivery sequence
 
-Start after the protected-record prerequisite and the profile's reviewed cost and scope gates. Create one disposable resource group in the approved region. Set the approved lab tenant and subscription boundaries, verify the live $25 and $50 actual-spend alerts, and bind an `apim-standard-v2-network` estimate. East US, one Standard v2 unit, and a dedicated /27 integration subnet are the initial lab choices. Review the /24 VNet CIDR against the approved client network before connectivity is arranged. The foundation stages leave client compute and peering outside their footprint. Add the optional private runner only if the lab has no approved inside host, and reserve its compute and disk costs before apply. [Budget and lease rules](../../../plans.md#disposable-lab-profiles-and-cost-guardrails)
+Use the reviewed cost and scope gates before apply. A separate infrastructure rehearsal can verify the private path while protected-record identities are pending. Complete the protected-record prerequisite before accepting M04 for real client traffic. Create one disposable resource group in the approved region. Set the approved lab tenant and subscription boundaries, verify the live $25 and $50 actual-spend alerts, and bind an `apim-standard-v2-network` estimate. East US, one Standard v2 unit, and a dedicated /27 integration subnet are the initial lab choices. Review the /24 VNet CIDR against the approved client network before connectivity is arranged. The foundation stages leave client compute and peering outside their footprint. Add the optional private runner only if the lab has no approved inside host, and reserve its compute and disk costs before apply. [Budget and lease rules](../../../plans.md#disposable-lab-profiles-and-cost-guardrails)
 
 ```sh
 python3 scripts/protected_stage.py bind-cost --run "$RUN" \
@@ -35,6 +35,17 @@ python3 scripts/verify_network_lab.py private-vm --run "$RUN" --outputs "$OUTPUT
 ```
 
 Use this receipt in place of the existing inside-host receipt. Retain the independent outside-host probe. Confirm the VM, managed disk and entire resource group are removed at the end of the run.
+
+## Run the full private-network scenario
+
+On an approved outside host with ordinary public DNS, apply the budget foundation and bind the dated network estimate. Then run the scenario from a terminal with the two private input files. It requires the same approved lab tenant and subscription environment variables as the staged commands.
+
+```sh
+python3 scripts/scenario.py network-private --run "$RUN" \
+  --foundation-inputs "$NETWORK_INPUTS" --client-inputs "$PRIVATE_CLIENT_INPUTS"
+```
+
+The scenario pauses to review and approve every saved plan. It compares inside and outside probes against one Terraform output snapshot, records hashes of the source receipts, and runs scoped Terraform teardown even if a plan is declined or a probe fails. Use the staged commands instead when reusing an approved inside host. If teardown is interrupted, recover with the scoped cleanup command below and verify residual resources.
 
 ## Verification and teardown
 

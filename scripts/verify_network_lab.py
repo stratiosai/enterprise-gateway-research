@@ -242,6 +242,7 @@ def main():
     parser.add_argument("--outputs", required=True, type=Path)
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--receipts", type=Path, help="directory containing control.json, private.json and public.json")
+    parser.add_argument("--json", action="store_true", help="print the private receipt reference")
     parser.add_argument("--attempts", type=int, choices=range(1, 21), default=12, metavar="1..20")
     args = parser.parse_args()
     try:
@@ -265,6 +266,8 @@ def main():
                       "public": lambda: public(target)}[args.plane]()
         write_once(args.out, {"run": args.run, "utc": utc().isoformat(), "plane": "private" if args.plane == "private-vm" else args.plane,
                               "bindings_sha256": output_hash, "observed": result})
+        if args.json:
+            print(json.dumps({"run": args.run, "receipt": str(args.out)}))
     except ReadFailure as error:
         parser.exit(2, f"Azure network inspection stopped: {error.state}\n")
     except (KeyError, OSError, ValueError, TypeError, AttributeError, ET.ParseError, subprocess.SubprocessError) as error:

@@ -2,9 +2,10 @@ from datetime import datetime, timedelta, timezone
 import importlib.util
 import json
 from pathlib import Path
+from tempfile import TemporaryDirectory
 import sys
 from unittest import TestCase
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -12,6 +13,8 @@ spec = importlib.util.spec_from_file_location("network_guest_probe", ROOT / "inf
 guest = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(guest)
 
+from network_run import deploy
+from protected_stage import NETWORK_STAGES
 from verify_network_lab import binding, private, public, reconcile, serial_receipt
 
 RUN = "eg-123456789abc"
@@ -101,3 +104,32 @@ class NetworkLabTest(TestCase):
             with self.assertRaisesRegex(ValueError, "DNS did not match"):
                 guest.measure(self.target)
             send.assert_not_called()
+
+    def test_orchestrator_preserves_stage_order_and_review(self):
+        issued = []
+
+        def invoke(script, action, *args, timeout):
+            stage = args[args.index("--stage") + 1]
+            issued.append((action, stage))
+            receipts = {"stage": stage, "creates": sorted(NETWORK_STAGES[stage][2])}
+            return receipts | ({"plan_sha256": "a" * 64} if action == "plan" else {"sha256": "a" * 64})
+
+        with TemporaryDirectory() as temp:
+            journal = Path(temp)
+            manifest = self.manifest | {"expires_at": (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()}
+            deploy(manifest, journal, journal / "foundation.json", journal / "client.json",
+                   invoke=invoke, approve=lambda *_: "a" * 64)
+            self.assertEqual(issued, [(action, stage) for stage in NETWORK_STAGES for action in ("plan", "apply")])
+            self.assertEqual(len(list(journal.glob("*.json"))), 8)
+
+    def test_declined_network_plan_is_never_applied(self):
+        stage = "network-foundation"
+        with TemporaryDirectory() as temp:
+            journal = Path(temp)
+            manifest = self.manifest | {"expires_at": (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()}
+            with self.assertRaisesRegex(ValueError, "did not match"):
+                invoke = Mock(return_value={"stage": stage, "plan_sha256": "b" * 64,
+                                            "creates": sorted(NETWORK_STAGES[stage][2])})
+                deploy(manifest, journal, journal / "foundation.json", journal / "client.json",
+                       invoke=invoke, approve=lambda *_: "declined")
+            self.assertEqual(invoke.call_count, 1)

@@ -92,6 +92,12 @@ The preceding run `eg-428cd9e08421` exposed a response-shape issue. Azure omitte
 
 Run `eg-8317f6976242` exercised the new `scenario.py catalog-deployment` entry point in Post Proof Development, East US. The runner applied the reviewed budget foundation, checked USD $25 and $50 actual-spend alerts, paused at the catalog plan review, and applied the reviewed Free tier only. It stored private SHA-256 hashes of all six evidence checkpoints. An independent file read verified every hash and file mode. Automated teardown recorded empty Terraform state and an absent resource group at 03:32:24 UTC. A separate Azure CLI read confirmed the group was absent. This run exercises the synthetic catalog lifecycle. The actual APIM source, portal discovery with a scoped reader and protected invocation remain separate gates.
 
+## Live Standard v2 private-network foundation attempt
+
+Run `eg-5a99abb74f57` targeted Post Proof Development, East US. The two-hour estimate was USD 8.37 under a USD 10 run ceiling. Azure verified the USD $25 and $50 actual-spend alerts before apply. One Standard v2 APIM unit and the private storage foundation were created. Separate ARM reads confirmed both the APIM Gateway and Storage Blob private endpoint connections were approved.
+
+The foundation attempt stopped when the AzAPI create for the default APIM policy encountered the existing policy Azure supplies. This attempt reached neither public ingress closure nor the private HTTP probe. The Terraform root now uses the AzureRM service-policy resource for policy upsert, matching the Developer foundation's live-tested mechanism.
+
 ## Live Sentinel configuration fixture
 
 Run `eg-0f3d8b062d7a` used Post Proof Development in East US. The budget readback verified both $25 and $50 actual-spend alerts. The paid-rate contingency reserved $1.65 for two daily quota periods with a 25% allowance. No ingestion was planned. Terraform applied one workspace, its Sentinel onboarding state, and a disabled scheduled rule with incident creation off. ARM readback independently verified `PerGB2018`, 30 days of retention, a 0.1 GB daily quota, disabled public ingestion and shared-key authentication, enabled Sentinel workspace onboarding, and zero data connectors. The fixture verifies control-plane configuration. A fresh protected APIM denial, real Sentinel incident and Defender portal readback remain separate acceptance checks.
