@@ -81,7 +81,7 @@ def queries(scope, start, end, request_ids):
     | where tostring(a.gatewayResourceId) =~ '{gateway}' and tolower(tostring(a.requestId)) in (dynamic({ids}))
     | distinct OperationId)
 | extend native_session=tostring(Properties["gen_ai.conversation.id"])
-| project OperationId, Id, ResultCode, duration_ms=DurationMs,
+| project OperationId, Id, upstream_span=ParentId, ResultCode, duration_ms=DurationMs,
   native_operation=tostring(Properties["gen_ai.operation.name"]),
   native_tool=tostring(Properties["gen_ai.tool.name"]),
   native_session_sha256=iff(isempty(native_session), "", hash_sha256(native_session)),
@@ -132,6 +132,7 @@ def normalize(route, expected, data):
             result.append({
                 **{key: decision[key] for key in fields}, "request_id": rid, "case_ref": guid(decision["case_ref"]),
                 "role": case["role"], "trace_id": decision["OperationId"], "span_id": decision["ParentId"],
+                "http_parent_id": native.get("upstream_span"),
                 "timestamp": decision["TimeGenerated"], "decision": outcome, "reason": decision["reason"],
                 "forwarded": front["forwarded"], "status": int(front["status"]), "source_ref": f"{route}/{rid}",
                 "native_mcp": {key: native[key] for key in (

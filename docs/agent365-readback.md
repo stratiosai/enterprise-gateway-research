@@ -26,6 +26,25 @@ python3 scripts/verify_agent365_export.py --http-status 200 --response "$PRIVATE
 
 The verifier rejects an HTTP 200 with absent, duplicate or unexpected spans, nonzero partial failures or a required sink that rejected the message. Choose the expected sink set from the documented workflow and licensed tenant. [OTLP ingestion response contract](https://learn.microsoft.com/en-us/microsoft-agent-365/developer/direct-open-telemetry-integration#validate-ingestion)
 
+## Match a delegated agent call to APIM
+
+Use the Graph Purview projection produced by `collect.py --sources purview` or an equivalently projected owner export. The Graph adapter accepts direct audit properties and the documented dynamic property wrapper. It also projects the nested inference correlation fields when present. Scope to the approved tenant, agent, caller and narrow UTC window. Different platforms emit different shapes. Keep fields absent when the source does not supply them. Never substitute the Azure request ID for Microsoft's audit `RequestId`. [Graph audit record schema](https://learn.microsoft.com/en-us/graph/api/resources/security-auditlogrecord?view=graph-rest-1.0) · [Agent 365 observability attributes](https://learn.microsoft.com/en-us/microsoft-agent-365/developer/observability-attribute-reference)
+
+Run the matcher under the evidence-reader role using private, read-only inputs. The APIM input is the Azure federation collector receipt with a top-level `gateway` array. Give it one reviewed receipt per selected attempt. The private binding contains `run`, `tenant_id`, `start`, `end` and a `cases` array. Each case contains `request_id`, `gateway_id`, `actor_id`, `client_id`, `agent_id`, `apim_tool`, `audit_tool` and expected `decision` (`allow` or `deny_before_forward`). Keep separate attempts for retries and bind the expected tool names before collecting. Approve an allow and a denial for the Q06 replay.
+
+```sh
+python3 scripts/agent_audit.py --binding "$PRIVATE_AUDIT_BINDING" \
+  --gateway "$PRIVATE_GATEWAY_RECEIPT" --audit "$PRIVATE_PURVIEW_PROJECTION" \
+  --out "$PRIVATE_EVIDENCE/agent-audit-match.json"
+```
+
+- **Matched** requires a full shared trace, APIM's HTTP parent equal to that request's tool span, and the tool span linked to an invocation for the approved agent, conversation and human caller. The invocation's `TargetAgentId` identifies the invoked agent and its `UserKey` identifies the caller. Tool-record `UserKey` can instead describe the agent's account. [Agent 365 caller and span mapping](https://learn.microsoft.com/en-us/microsoft-agent-365/developer/observability-attribute-reference)
+- **Contextual** means the audit record identifies the expected tool and caller in the same trace, while the APIM parent join is missing. The current verifier covers a direct parent. Where instrumentation inserts a dependency span between the tool and APIM, collect that chain separately before claiming an exact link. A timestamp, conversation identifier, device process or trace prefix alone does not qualify.
+- **Missing, incomplete, conflict and ambiguous** preserve distinct causes. The matcher does not credit reused tool records across separate requests. Inference is recorded when it has the same invocation parent and context. Missing or malformed inference is reported separately. The report stores source digests and audit record references with no tokens, prompts, tool arguments, response bodies, caller IDs or conversation values.
+- The APIM receipt supplies the decision. The matcher checks its bindings and makes no new assertion about the backend business effect. Keep the independent backend counters and the source review. A partial result exits 2 and retains the private diagnostic receipt.
+
+The local suite covers exact joins, duplicate and retried calls, missing parent, a different actor or tenant, and optional inference. A real Agent 365 or Purview destination export for approved live calls is still required. App-only, desktop and hosted clients with no compatible trace propagation need separate evidence profiles.
+
 ## Observed in the lab
 
 The scoped readback reported two consumed seats on the enabled Agent 365 SKU. The Microsoft-managed CLI enterprise application and Observability service principal were present and enabled. The local CLI executable was absent. Graph denied package inventory to the current CLI session. The browser reached the Microsoft 365 account picker. A separate Entra read could not resolve the two former Observable-MCP test accounts cached in that browser. This run made no Azure or tenant changes. Keep the Agent 365 registration, package visibility, scoped export and downstream evidence gates open.

@@ -11,11 +11,12 @@ import sys
 import time
 from urllib.parse import urlsplit
 from uuid import uuid4
+from agent_audit import OPERATIONS as AGENT_OPERATIONS, audit_projection
 from lab import ROOT, capture, guid
 
 GRAPH = "graph.microsoft.com"
 SOURCES = ("azure", "sentinel", "agent", "device", "purview")
-OPERATIONS = ["InvokeAgent", "InferenceCall", "ExecuteToolBySDK", "ExecuteToolByGateway", "ExecuteToolByMCPServer"]
+OPERATIONS = sorted(AGENT_OPERATIONS)
 
 
 def check(pattern, value):
@@ -86,15 +87,7 @@ def audit(c, output):
         for item in result["value"]:
             if item.get("operation") not in operations:
                 continue
-            meta = item.get("auditData") or {}
-            if isinstance(meta, str):
-                meta = json.loads(meta)
-            keep = {k: item.get(k) for k in ("id", "createdDateTime", "operation", "service")}
-            for key in ("TraceId", "OpId", "ParentId", "ConversationId", "AgentId", "ToolName",
-                        "TargetAgentId", "UserKey", "RequestId", "ErrorCode"):
-                if isinstance(meta.get(key), str):
-                    keep[key] = meta[key][:256]
-            rows.append(keep)
+            rows.append(audit_projection(item))
         link = result.get("@odata.nextLink")
         if not link:
             return rows

@@ -1,0 +1,97 @@
+from copy import deepcopy
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+import sys
+import unittest
+from uuid import uuid4
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+from agent_audit import audit_projection, reconcile
+
+
+class AgentAuditTests(unittest.TestCase):
+    def setUp(self):
+        principal, agent, tenant, client, request = [str(uuid4()) for _ in range(5)]
+        gateway_id = (f"/subscriptions/{uuid4()}/resourceGroups/rg-lab"
+                      "/providers/Microsoft.ApiManagement/service/lab-apim")
+        now = datetime.now(timezone.utc) - timedelta(minutes=1)
+        self.case = {"request_id": request, "actor_id": principal, "agent_id": agent, "client_id": client,
+                     "gateway_id": gateway_id, "audit_tool": "catalog.read_record", "apim_tool": "read_record",
+                     "decision": "deny_before_forward"}
+        self.binding = {"run": "eg-123456789abc", "tenant_id": tenant,
+                        "start": (now - timedelta(seconds=10)).isoformat(),
+                        "end": (now + timedelta(seconds=10)).isoformat(), "cases": [self.case]}
+        self.gateway = {"request_id": request, "actor_id": principal, "client_id": client, "gateway_id": gateway_id,
+                        "tenant_id": tenant, "tool": "read_record", "decision": "deny_before_forward",
+                        "trace_id": "a" * 32, "span_id": "b" * 16, "http_parent_id": "d" * 16,
+                        "timestamp": now.isoformat()}
+        base = {"OrganizationId": tenant, "TraceId": "a" * 32, "ConversationId": "private-conversation",
+                "createdDateTime": now.isoformat(), "AgentId": agent}
+        self.audit = [
+            base | {"id": str(uuid4()), "operation": "InvokeAgent", "OpId": "c" * 16, "TargetAgentId": agent,
+                    "AgentId": "00000000-0000-0000-0000-000000000000", "UserKey": principal},
+            base | {"id": str(uuid4()), "operation": "ExecuteToolBySDK", "OpId": "d" * 16, "ParentId": "c" * 16,
+                    "UserKey": str(uuid4()), "ToolName": "catalog.read_record"},
+            base | {"id": str(uuid4()), "operation": "InferenceCall", "OpId": "e" * 16, "ParentId": "c" * 16},
+        ]
+
+    def links(self):
+        return reconcile(self.binding, [self.gateway], self.audit)["links"]
+
+    def test_exact_link_uses_invocation_human_actor_not_tool_user(self):
+        link, = self.links()
+        self.assertEqual(link["status"], "matched")
+        self.assertEqual(link["gateway_decision"], "deny_before_forward")
+        self.assertEqual(len(link["inference_record_ids"]), 1)
+        self.assertNotIn("private-conversation", str(link))
+        self.assertNotIn(self.gateway["actor_id"], str(link))
+
+    def test_no_apim_parent_does_not_credit_exact_match(self):
+        self.gateway["http_parent_id"] = None
+        self.assertEqual(self.links()[0]["status"], "contextual")
+        self.audit.append(self.audit[1] | {"id": str(uuid4()), "OpId": "f" * 16})
+        self.assertEqual(self.links()[0]["status"], "ambiguous")
+
+    def test_same_trace_retries_use_distinct_tool_spans(self):
+        retry = str(uuid4())
+        self.binding["cases"].append(self.case | {"request_id": retry})
+        retry_gateway = self.gateway | {"request_id": retry, "span_id": "f" * 16, "http_parent_id": "9" * 16}
+        self.audit.append(self.audit[1] | {"id": str(uuid4()), "OpId": "9" * 16})
+        summary = reconcile(self.binding, [self.gateway, retry_gateway], self.audit)
+        self.assertEqual(summary["counts"], {"matched": 2})
+        retry_gateway["http_parent_id"] = self.gateway["http_parent_id"]
+        summary = reconcile(self.binding, [self.gateway, retry_gateway], self.audit)
+        self.assertEqual(summary["counts"], {"ambiguous": 2})
+
+    def test_refuses_parent_actor_conflict_and_wrong_tool_parent(self):
+        pristine = deepcopy(self.audit)
+        cases = ((0, "UserKey", str(uuid4()), "invocation_actor_agent_or_conversation_disagrees"),
+                 (0, "ConversationId", "other", "invocation_actor_agent_or_conversation_disagrees"),
+                 (1, "ParentId", "5" * 16, "tool_parent_invocation_not_evidenced"),
+                 (1, "OrganizationId", str(uuid4()), "audit_boundary_disagrees"))
+        for index, field, value, reason in cases:
+            with self.subTest(field=field):
+                self.audit = deepcopy(pristine)
+                self.audit[index][field] = value
+                self.assertEqual(self.links()[0]["reason"], reason)
+
+    def test_records_incomplete_optional_inference_without_crediting_it(self):
+        del self.audit[2]["OpId"]
+        link, = self.links()
+        self.assertEqual(link["status"], "matched")
+        self.assertEqual(link["inference_record_ids"], [])
+        self.assertEqual(link["incomplete_inference_records"], 1)
+
+    def test_projection_supports_nested_inference_and_never_copies_payloads(self):
+        source = {"operation": "InferenceCall", "id": str(uuid4()),
+                  "auditData": {"dynamicProperties": {"CopilotEventData": {"TraceId": "a" * 32,
+                                  "ConversationId": "test", "Prompt": "sensitive"},
+                                "OpId": "4" * 16, "ClientIP": "192.0.2.10"}, "ToolArguments": "sensitive"}}
+        row = audit_projection(source)
+        self.assertEqual(row["TraceId"], "a" * 32)
+        self.assertEqual(row["OpId"], "4" * 16)
+        self.assertNotIn("sensitive", str(row))
+        self.assertNotIn("ClientIP", str(row))
+        source["auditData"]["TraceId"] = "b" * 32
+        with self.assertRaisesRegex(ValueError, "conflicting audit TraceId"):
+            audit_projection(source)
