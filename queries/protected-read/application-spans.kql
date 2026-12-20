@@ -1,0 +1,20 @@
+let spans = materialize(
+    ContainerAppConsoleLogs_CL
+    | where $window
+    | where (ContainerAppName_s == '$name' and _ResourceId in~ ('$catalog', '$environment'))
+         or (ContainerAppName_s == '$records_name' and _ResourceId in~ ('$records', '$environment'))
+    | extend d=parse_json(extract(@"(\{.*\})$$", 1, Log_s))
+    | where d.event == "protected_read_span"
+    | project app=ContainerAppName_s, name=tostring(d.name), kind=tostring(d.kind),
+              trace_id=tostring(d.trace_id), span_id=tostring(d.span_id), parent=tostring(d.parent_span_id),
+              gateway_request=tostring(d.attributes["gateway.request_id"]),
+              catalog_call=tostring(d.attributes["catalog.call_id"]),
+              record_request=tostring(d.attributes["records.request_id"]),
+              outcome=tostring(d.attributes["decision.outcome"])
+);
+let traces = spans
+    | where app == '$name' and name == "catalog.read_record" and gateway_request in (dynamic($ids))
+    | distinct trace_id;
+spans
+| where trace_id in (traces)
+| take 65

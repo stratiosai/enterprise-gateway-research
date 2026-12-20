@@ -117,16 +117,49 @@ class ProtectedEvidenceTest(unittest.TestCase):
         self.assertIn("join kind=leftouter requests on operation, span", queries["policy"])
         self.assertNotIn("join kind=innerunique", queries["policy"])
         self.assertNotIn("Url", queries["policy"])
+        self.assertIn("Microsoft.App/containerApps/" + self.run + "-records", queries["application_spans"])
+
+    def application_spans(self):
+        links = protected_evidence.match(self.probe, **self.sources)
+        spans = []
+        for link in links:
+            if "records" not in link:
+                continue
+            tool, obo, http, records = (uuid4().hex[:16] for _ in range(4))
+            trace = {"trace_id": link["operation_id"]}
+            spans.extend([
+                trace | {"app": self.run + "-catalog", "name": "catalog.read_record", "kind": "SERVER",
+                         "span_id": tool, "gateway_request": link["gateway"], "catalog_call": link["catalog"],
+                         "record_request": link["records"], "outcome": link["outcome"]},
+                trace | {"app": self.run + "-catalog", "name": "entra.obo_exchange", "kind": "CLIENT",
+                         "span_id": obo, "parent": tool},
+                trace | {"app": self.run + "-catalog", "name": "catalog.records_http", "kind": "CLIENT",
+                         "span_id": http, "parent": tool, "record_request": link["records"]},
+                trace | {"app": self.run + "-records", "name": "records.read", "kind": "SERVER",
+                         "span_id": records, "parent": http, "record_request": link["records"], "outcome": link["outcome"]},
+            ])
+        return links, spans
+
+    def test_application_spans_reject_unrelated_parent_and_mismatched_trace(self):
+        links, spans = self.application_spans()
+        attached = protected_evidence.attach_application_spans(links, spans, self.run)
+        self.assertEqual(sum("application_spans" in row for row in attached), 4)
+        for fields in ({"parent": uuid4().hex[:16]}, {"trace_id": uuid4().hex}, {"app": "other"}):
+            with self.subTest(fields=fields), self.assertRaisesRegex(ValueError, "linked application span"):
+                changed = copy.deepcopy(spans)
+                changed[3].update(fields)
+                protected_evidence.attach_application_spans(links, changed, self.run)
 
     def test_delayed_source_is_collected_again_without_changing_time_window(self):
         manifest = {"run": self.run, "subscription_id": str(uuid4())}
         sources = self.sources
         workspace = protected_evidence.rg_scope(manifest) + (
             f"/providers/Microsoft.OperationalInsights/workspaces/{self.run}-logs")
+        _, application_spans = self.application_spans()
         responses = [
             {"id": workspace, "customerId": str(uuid4())},
-            sources["gateway_logs"], [], sources["catalog_logs"],
-            sources["gateway_logs"], sources["traces"], sources["catalog_logs"],
+            sources["gateway_logs"], [], sources["catalog_logs"], application_spans,
+            sources["gateway_logs"], sources["traces"], sources["catalog_logs"], application_spans,
         ]
         with TemporaryDirectory() as temp:
             args = SimpleNamespace(run=self.run, output=Path(temp), attempts=2)
@@ -137,7 +170,7 @@ class ProtectedEvidenceTest(unittest.TestCase):
             self.assertFalse(first["data"]["policy"])
             self.assertTrue(second["data"]["policy"])
             self.assertEqual(first["query_sha256"], second["query_sha256"])
-            self.assertEqual(read_azure.call_args_list[2], read_azure.call_args_list[5])
+            self.assertEqual(read_azure.call_args_list[2], read_azure.call_args_list[6])
 
     def test_probe_refuses_a_denial_that_exposes_the_synthetic_marker(self):
         now = datetime.now(timezone.utc)

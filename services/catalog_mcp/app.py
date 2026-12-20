@@ -9,10 +9,12 @@ from uuid import UUID, uuid4
 
 import msal
 from azure.core.exceptions import AzureError
+from opentelemetry.trace import SpanKind, StatusCode
 
 from services.shared.entra import (
     DelegatedTokens, Forbidden, GatewayTokens, SigningKeysUnavailable, Unauthorized, app_id,
 )
+from services.shared.tracing import TRACE_CONTEXT, incoming_context, span
 
 VERSION = "2025-06-18"
 TOOL = {
@@ -133,15 +135,23 @@ def create_app(verify, read_record, *, verify_gateway, allowed_origin=None, reso
                 or params.get("arguments") != {"record_id": "R"}):
             return rpc(start, request_id, error={"code": -32602, "message": "Invalid tool or arguments"})
         call_id = str(uuid4())
-        try:
-            record, backend_id = read_record(token)
-            result = {"content": [{"type": "text", "text": json.dumps(record)}]} if record else {
-                "isError": True, "content": [{"type": "text", "text": "Record access denied."}]
-            }
-            outcome = "allow" if record else "deny_record_acl"
-        except DownstreamUnavailable:
-            backend_id, outcome = None, "downstream_unavailable"
-            result = {"isError": True, "content": [{"type": "text", "text": "Record service unavailable."}]}
+        with span("catalog.read_record", kind=SpanKind.SERVER, context=incoming_context(environ)) as tool_span:
+            tool_span.set_attribute("catalog.call_id", call_id)
+            if gateway_request:
+                tool_span.set_attribute("gateway.request_id", gateway_request)
+            try:
+                record, backend_id = read_record(token)
+                result = {"content": [{"type": "text", "text": json.dumps(record)}]} if record else {
+                    "isError": True, "content": [{"type": "text", "text": "Record access denied."}]
+                }
+                outcome = "allow" if record else "deny_record_acl"
+                if backend_id:
+                    tool_span.set_attribute("records.request_id", backend_id)
+            except DownstreamUnavailable:
+                tool_span.set_status(StatusCode.ERROR)
+                backend_id, outcome = None, "downstream_unavailable"
+                result = {"isError": True, "content": [{"type": "text", "text": "Record service unavailable."}]}
+            tool_span.set_attribute("decision.outcome", outcome)
         LOG.info(json.dumps({"gateway_request": gateway_request, "catalog_call": call_id,
                              "record_request": backend_id, "outcome": outcome}))
         result["_meta"] = {"labCallId": call_id}
@@ -160,32 +170,45 @@ class RecordsClient:
         self.client, self.scope = client, scope
 
     def read(self, assertion):
-        connection = http.client.HTTPSConnection(self.host, self.port, timeout=8)
-        try:
-            exchange = self.client.acquire_token_on_behalf_of(user_assertion=assertion, scopes=[self.scope])
-            access_token = exchange.get("access_token")
+        with span("entra.obo_exchange", kind=SpanKind.CLIENT) as exchange_span:
+            try:
+                exchange = self.client.acquire_token_on_behalf_of(user_assertion=assertion, scopes=[self.scope])
+                access_token = exchange.get("access_token")
+            except (OSError, http.client.HTTPException, ValueError, TypeError, KeyError, AttributeError) as error:
+                exchange_span.set_status(StatusCode.ERROR)
+                raise DownstreamUnavailable() from error
             if not access_token:
+                exchange_span.set_status(StatusCode.ERROR)
                 raise DownstreamUnavailable()
-            connection.request("GET", "/records/R", headers={"Authorization": "Bearer " + access_token,
-                                                              "Accept": "application/json"})
-            response = connection.getresponse()
-            if response.status not in (200, 403):
-                raise DownstreamUnavailable()
-            body = response.read(MAX_BYTES + 1)
-            if len(body) > MAX_BYTES:
-                raise DownstreamUnavailable()
-            data = json.loads(body)
-            request_id = str(UUID(data["request_id"]))
-            if response.status == 403:
-                return None, request_id
-            record = data["record"]
-            if record["id"] != "R" or not isinstance(record["value"], str):
-                raise DownstreamUnavailable()
-            return {"id": "R", "value": record["value"]}, request_id
-        except (OSError, http.client.HTTPException, ValueError, TypeError, KeyError, AttributeError) as error:
-            raise DownstreamUnavailable() from error
-        finally:
-            connection.close()
+
+        with span("catalog.records_http", kind=SpanKind.CLIENT) as request_span:
+            connection = http.client.HTTPSConnection(self.host, self.port, timeout=8)
+            try:
+                headers = {"Authorization": "Bearer " + access_token, "Accept": "application/json"}
+                TRACE_CONTEXT.inject(headers)
+                connection.request("GET", "/records/R", headers=headers)
+                response = connection.getresponse()
+                request_span.set_attribute("http.response.status_code", response.status)
+                if response.status not in (200, 403):
+                    raise DownstreamUnavailable()
+                body = response.read(MAX_BYTES + 1)
+                if len(body) > MAX_BYTES:
+                    raise DownstreamUnavailable()
+                data = json.loads(body)
+                request_id = str(UUID(data["request_id"]))
+                request_span.set_attribute("records.request_id", request_id)
+                if response.status == 403:
+                    return None, request_id
+                record = data["record"]
+                if record["id"] != "R" or not isinstance(record["value"], str):
+                    raise DownstreamUnavailable()
+                return {"id": "R", "value": record["value"]}, request_id
+            except (DownstreamUnavailable, OSError, http.client.HTTPException, ValueError,
+                    TypeError, KeyError, AttributeError) as error:
+                request_span.set_status(StatusCode.ERROR)
+                raise DownstreamUnavailable() from error
+            finally:
+                connection.close()
 
 
 def from_environment():

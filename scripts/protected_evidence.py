@@ -131,10 +131,44 @@ def queries(probe, manifest):
     params = dict(window=window, ids=ids, gateway=base + f"Microsoft.ApiManagement/service/{alias}-apim",
                   insights=base + f"Microsoft.Insights/components/{alias}-insights",
                   catalog=base + f"Microsoft.App/containerApps/{alias}-catalog",
-                  environment=base + f"Microsoft.App/managedEnvironments/{alias}-apps", name=alias + "-catalog")
+                  environment=base + f"Microsoft.App/managedEnvironments/{alias}-apps", name=alias + "-catalog",
+                  records=base + f"Microsoft.App/containerApps/{alias}-records", records_name=alias + "-records")
     folder = ROOT / "queries" / "protected-read"
     return {source: Template((folder / filename).read_text()).substitute(params)
-            for source, filename in (("apim", "gateway.kql"), ("policy", "policy.kql"), ("catalog", "catalog.kql"))}
+            for source, filename in (("apim", "gateway.kql"), ("policy", "policy.kql"), ("catalog", "catalog.kql"),
+                                     ("application_spans", "application-spans.kql"))}
+
+
+def attach_application_spans(links, spans, run):
+    used = set()
+
+    def select(trace, name, app, kind, **keys):
+        matches = [row for row in spans if row["trace_id"] == trace and row["name"] == name
+                   and row["app"] == run + "-" + app and row["kind"] == kind
+                   and all(row[key] == value for key, value in keys.items())]
+        if len(matches) != 1:
+            raise ValueError(f"{name}: expected one linked application span, got {len(matches)}")
+        row = matches[0]
+        identifier = row["span_id"]
+        if not re.fullmatch(r"[a-f0-9]{16}", identifier) or not int(identifier, 16) or (trace, identifier) in used:
+            raise ValueError(f"{name}: invalid or reused application span ID")
+        used.add((trace, identifier))
+        return identifier
+
+    for link in links:
+        if "records" not in link:
+            continue
+        trace = link["operation_id"]
+        tool = select(trace, "catalog.read_record", "catalog", "SERVER", gateway_request=link["gateway"],
+                      catalog_call=link["catalog"], record_request=link["records"], outcome=link["outcome"])
+        obo = select(trace, "entra.obo_exchange", "catalog", "CLIENT", parent=tool)
+        http = select(trace, "catalog.records_http", "catalog", "CLIENT", parent=tool, record_request=link["records"])
+        records = select(trace, "records.read", "records", "SERVER", parent=http, record_request=link["records"],
+                         outcome=link["outcome"])
+        link["application_spans"] = {"catalog": tool, "obo": obo, "records_http": http, "records": records}
+    if len(used) != len(spans):
+        raise ValueError("unmatched application spans in the probe time window")
+    return links
 
 
 def policy_scope(directory, manifest):
@@ -184,7 +218,8 @@ def collect(args, manifest, probe, records, authority):
         try:
             if errors:
                 raise ValueError("one or more Azure log queries failed")
-            return match(probe, data["apim"], data["policy"], data["catalog"], records, authority)
+            links = match(probe, data["apim"], data["policy"], data["catalog"], records, authority)
+            return attach_application_spans(links, data["application_spans"], manifest["run"])
         except (ValueError, TypeError, KeyError) as error:
             last_error = error
         if attempt + 1 < args.attempts:

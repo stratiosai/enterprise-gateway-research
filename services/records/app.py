@@ -3,16 +3,19 @@ from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 import hmac
 import json
+import logging
 import os
 from pathlib import Path
 import sqlite3
 from uuid import uuid4
 
 from azure.core.exceptions import AzureError
+from opentelemetry.trace import SpanKind, StatusCode
 
 from services.shared.entra import (
     DelegatedTokens, Forbidden, SigningKeysUnavailable, Unauthorized, app_id,
 )
+from services.shared.tracing import incoming_context, span
 
 RECORD = {"id": "R", "value": "synthetic restricted record"}
 SCHEMA = """
@@ -80,7 +83,7 @@ def create_app(verify, allowed_subject, denied_subject, decisions, operator_secr
         raise ValueError("use a separate random URL-safe audit credential of at least 32 characters")
     secret = f"Bearer {operator_secret}".encode()
 
-    def application(environ, start):
+    def dispatch(environ, start):
         path = environ["PATH_INFO"]
         if path not in {"/healthz", "/records/R", "/_audit/counts"}:
             return response(start, "404 Not Found", {"error": "not_found"})
@@ -96,8 +99,13 @@ def create_app(verify, allowed_subject, denied_subject, decisions, operator_secr
                 return response(start, "200 OK", decisions.counts())
             except (sqlite3.Error, AzureError):
                 return response(start, "503 Service Unavailable", {"error": "audit_unavailable"})
+        with span("records.read", kind=SpanKind.SERVER, context=incoming_context(environ)) as record_span:
+            return read_record(authorization, start, record_span)
+
+    def read_record(authorization, start, record_span):
         subject, outcome = "unknown", "deny_invalid_token"
         request_id = str(uuid4())
+        record_span.set_attribute("records.request_id", request_id)
         try:
             oid, _ = verify(authorization)
             if oid == allowed_subject:
@@ -121,21 +129,26 @@ def create_app(verify, allowed_subject, denied_subject, decisions, operator_secr
         try:
             decisions.append(request_id, subject, outcome)
         except (sqlite3.Error, AzureError):
+            record_span.set_status(StatusCode.ERROR)
+            record_span.set_attribute("decision.outcome", "audit_unavailable")
             return response(start, "503 Service Unavailable", {"error": "audit_unavailable"})
+        record_span.set_attribute("decision.outcome", outcome)
         if outcome == "allow":
             return response(start, "200 OK", {"request_id": request_id, "record": RECORD})
         if outcome == "deny_invalid_token":
             return response(start, "401 Unauthorized", {"error": "unauthorized", "request_id": request_id},
                             authenticate=True)
         if outcome in {"signing_keys_unavailable", "suspension_state_unavailable"}:
+            record_span.set_status(StatusCode.ERROR)
             return response(start, "503 Service Unavailable", {"error": "temporarily_unavailable",
                                                                "request_id": request_id})
         return response(start, "403 Forbidden", {"error": "forbidden", "request_id": request_id})
 
-    return application
+    return dispatch
 
 
 def from_environment():
+    logging.basicConfig(level=logging.INFO)
     tokens = DelegatedTokens(os.environ["LAB_TENANT_ID"], os.environ["RECORDS_APP_ID"],
                              os.environ["CATALOG_APP_ID"], "Records.Read")
     if endpoint := os.getenv("RECORDS_AUDIT_TABLE_ENDPOINT"):

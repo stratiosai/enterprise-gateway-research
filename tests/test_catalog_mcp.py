@@ -1,5 +1,6 @@
 import io
 import json
+import logging
 import unittest
 from unittest.mock import Mock
 from uuid import uuid4
@@ -7,6 +8,7 @@ from wsgiref.util import setup_testing_defaults
 from wsgiref.validate import validator
 
 from services.catalog_mcp.app import VERSION, RecordsClient, create_app
+from services.records.app import create_app as create_records
 from services.shared.entra import Unauthorized
 
 
@@ -98,3 +100,52 @@ class CatalogTest(unittest.TestCase):
             user_assertion="catalog-audience-token", scopes=["api://records/Records.Read"])
         actual = connection.return_value.request.call_args.kwargs["headers"]["Authorization"]
         self.assertEqual(actual, "Bearer records-audience-token")
+
+    @unittest.mock.patch("services.catalog_mcp.app.http.client.HTTPSConnection")
+    def test_delegated_calls_keep_one_trace_through_exchange_and_records(self, connection):
+        client = Mock()
+        client.acquire_token_on_behalf_of.side_effect = [
+            {"access_token": "records-only-a"}, {"access_token": "records-only-b"},
+        ]
+        backend = RecordsClient("https://records.example", client, "api://records/Records.Read")
+        self.app = validator(create_app(self.verify, backend.read, verify_gateway=self.gateway))
+        records_verify = Mock(side_effect=[("test-a", "a"), ("test-b", "b")])
+        decisions = Mock()
+        records = create_records(records_verify, "test-a", "test-b", decisions, "x" * 32)
+
+        def request_records(method, path, *, headers):
+            response = Mock()
+
+            def start(status, _headers):
+                response.status = int(status[:3])
+
+            chunks = records({"PATH_INFO": path, "REQUEST_METHOD": method,
+                              "HTTP_AUTHORIZATION": headers["Authorization"],
+                              "HTTP_TRACEPARENT": headers["traceparent"]}, start)
+            response.read.return_value = b"".join(chunks)
+            connection.return_value.getresponse.return_value = response
+
+        connection.return_value.request.side_effect = request_records
+        request = {"id": 1, "method": "tools/call", "params": {"name": "read_record",
+                                                             "arguments": {"record_id": "R"}}}
+        for trace_id, outcome in (("a" * 32, "allow"), ("b" * 32, "deny_record_acl")):
+            with self.assertLogs("protected_read_spans", logging.INFO) as captured:
+                _, read = self.request(request, HTTP_TRACEPARENT=f"00-{trace_id}-{'f' * 16}-01")
+            self.assertEqual(read["result"].get("isError", False), outcome != "allow")
+            self.assertEqual(len(captured.records), 4)
+            spans = {item["name"]: item for item in (json.loads(row.msg) for row in captured.records)}
+            self.assertEqual({item["trace_id"] for item in spans.values()}, {trace_id})
+            tool = spans["catalog.read_record"]
+            http = spans["catalog.records_http"]
+            record = spans["records.read"]
+            self.assertEqual(tool["parent_span_id"], "f" * 16)
+            self.assertEqual(spans["entra.obo_exchange"]["parent_span_id"], tool["span_id"])
+            self.assertEqual(http["parent_span_id"], tool["span_id"])
+            self.assertEqual(record["parent_span_id"], http["span_id"])
+            self.assertEqual(record["attributes"]["records.request_id"], decisions.append.call_args.args[0])
+            self.assertEqual(record["attributes"]["decision.outcome"], outcome)
+            self.assertEqual(record["attributes"]["records.request_id"], tool["attributes"]["records.request_id"])
+            telemetry = "\n".join(captured.output)
+            self.assertNotIn("records-only", telemetry)
+            self.assertNotIn("catalog-audience-token", telemetry)
+            self.assertNotIn("synthetic restricted record", telemetry)

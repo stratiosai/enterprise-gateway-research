@@ -7,3 +7,5 @@
 !records/*.py
 !catalog_mcp/
 !catalog_mcp/*.py
+!transport_mcp/
+!transport_mcp/*.py

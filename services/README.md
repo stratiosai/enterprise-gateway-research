@@ -11,7 +11,7 @@ The Catalog MCP handler checks the Catalog audience and `Catalog.Invoke` for the
 
 Both processes need `LAB_TENANT_ID`, `CATALOG_APP_ID` and `RECORDS_APP_ID`. Keep credentials in the deployment credential store. For local tests, the Records service uses a private SQLite file. For the Azure runtime, set `LAB_RUN`, `RECORDS_AUDIT_TABLE_ENDPOINT`, and `RECORDS_AUDIT_CLIENT_ID` to use the run-owned Azure Table Storage sink and its Records managed identity. The audit endpoint exposes aggregate attempted and allowed counts. Database events store an opaque subject class and outcome for each decision. Export the private evidence before tearing down storage.
 
-The Catalog implements the JSON response path of MCP Streamable HTTP for protocol version 2025-06-18, without server-pushed events or a server-side session. It emits a Catalog call ID and logs the trusted request ID returned by Records for supported outcomes. Hosted client discovery, full tracing, live gateway policy and managed identity enforcement, and live OAuth handoffs remain open in the delivery plan.
+The Catalog implements the JSON response path of MCP Streamable HTTP for protocol version 2025-06-18 with no server-side session. OpenTelemetry spans connect the Catalog tool invocation, Entra OBO exchange, Catalog's Records HTTP request, and the Records decision. The outbound API call carries W3C trace context and a Records-audience token. Console span records carry trace and request IDs, timing and decision outcome. They exclude tokens, request headers and record data. The protected evidence collector matches this chain to the APIM operation and the independent Records audit row. Hosted client discovery, Azure ingestion, APIM-to-Catalog propagation and Entra token issuance still require the live proof. [Span query](../queries/protected-read/application-spans.kql)
 
 ## Local evidence
 
@@ -21,12 +21,14 @@ python3 -m venv .local/service-tests
 .local/service-tests/bin/python -m unittest discover -s tests -v
 ```
 
-The Records tests use signed tokens and local fixture keys to check audience, tenant, scope, client, expiry and record ACL. They verify concurrent isolation, audit access and fail-closed evidence writes. Catalog tests use controlled identity and backend adapters to verify the original bearer stays out of the downstream HTTP request, reject unknown tools before forwarding, and handle a Records refusal without leaking data. The suite verifies code behavior with synthetic dependencies. Azure Entra, gateway enforcement, private reachability, telemetry and OBO issuance still need the live run.
+The Records tests use signed tokens and local fixture keys to check audience, tenant, scope, client, expiry and record ACL. They verify concurrent isolation, audit access and fail-closed evidence writes. Catalog tests verify that the original bearer stays out of the downstream HTTP request, unknown tools never reach Records, and a Records refusal returns no data. A synthetic A/B replay asserts the four span IDs and the parent chain for both outcomes. A separate collector test rejects a mismatched parent, trace or app. Azure Entra, gateway enforcement, private reachability, telemetry ingestion and OBO issuance still need the live run.
 
 
 ## Package the shared lab image
 
 From the repo root, build with `docker build -f services/Dockerfile -t protected-read-lab services`. Run the image with either `services.records.app:from_environment()` or `services.catalog_mcp.app:from_environment()` as its factory argument. The image pins its Python base digest, starts Gunicorn as a non-root user, and exposes port 8080. Build and push an approved Linux AMD64 image for the Azure runtime, then deploy its registry digest. The Linux AMD64 image built locally, and the container returned HTTP 200 for Records health and HTTP 401 for an unauthenticated read. ACR publication and Azure deployment remain pending.
+
+The December 20 tracing build also passed a Linux AMD64 import smoke test for Catalog, Records, the streaming fixture and the OpenTelemetry SDK. The build includes the streaming fixture in the Docker context.
 
 ## Write approval replay
 
