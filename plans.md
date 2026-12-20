@@ -385,7 +385,7 @@ Use the following as the setup guide and as the checklist for work that must hap
 
 ## Runbook
 
-Commands below are implemented except those expressly marked as future work. Run from this repository root with Python 3.11+ and a private working directory. No cloud setup is needed for the local demo. Use isolated credentials, never production variables, for a disposable replay. The cost estimator in B1 is implemented. The scenario commands remain implementation targets under M00.06 and M01.07.
+Commands below are implemented except those expressly marked as future work. Run from this repository root with Python 3.11+ and a private working directory. No cloud setup is needed for the local demo. Use isolated credentials, never production variables, for a disposable replay. The cost estimator in B1 and the budget foundation in B0 are implemented. The protected workload commands remain implementation targets under M00.06 and M01.07.
 
 ### A. Start now without cloud access
 
@@ -444,6 +444,19 @@ unset LAB_MCP_TOKEN
 ```
 
 After supplying the **Analyst's own** token, repeat with `--as-role analyst` and clear it. Inspect trusted role evidence. The flag only states the expected outcome. Unexpected errors, expired credentials, streaming-only responses and vendor changes remain inconclusive until investigated. Never retry a write blindly.
+
+### B0. Plan and verify the Azure budget foundation
+
+The budget foundation creates a dedicated resource group and a Cost Management budget. It contains no workload. It verifies the selected Azure CLI tenant and subscription, rejects any existing group, and requires an exact reviewed plan digest before apply. The private run directory contains Terraform plans, state, and the alert recipient. Keep it out of Git. Set the variables below from the selected lab subscription, its tenant, the approved region and alert recipient, a fresh run ID, and a UTC expiry within eight hours.
+
+```sh
+python3 scripts/scenario.py budget-plan --run "$RUN" --tenant "$LAB_TENANT" \
+  --subscription "$LAB_SUBSCRIPTION" --region "$LAB_REGION" \
+  --expires-at "$LAB_EXPIRES_AT" --contact-email "$LAB_ALERT_EMAIL"
+python3 scripts/scenario.py budget-apply --run "$RUN" --plan-sha256 "$REVIEWED_DIGEST"
+```
+
+The apply retrieves the scoped budget and checks both actual thresholds and the recipient. A failed apply or readback attempts recovery. If the billing currency has not appeared in the readback, verify it before provisioning any workload. For a budget-only test, close it with `python3 scripts/scenario.py cleanup --run "$RUN"`. Cleanup refuses a populated resource group and verifies that both the resource group and the managed state are empty. The operator's teardown command for a future workload must first remove its own state before removing this foundation.
 
 ### B1. Lowest-cost live proof (target commands)
 

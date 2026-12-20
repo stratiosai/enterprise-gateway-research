@@ -41,3 +41,9 @@ A fresh Git archive of `d2ccbbe` ran the local proof again with Python 3.14.4 on
 The next implementation added the region-scoped cost estimator and resource-group budget module. The East US public USD hourly APIM rates returned by Azure Retail Prices were $0.06580 for Developer, $0.20548 for Basic v2, and $0.95890 for Standard v2. These observations cover only APIM capacity. Private runtime, registry, logs, network, and optional tenant services must be priced before approval.
 
 The Python suite passed 15 tests including ceiling, stale quote, region, lease and footprint checks. Two mocked Terraform tests passed for the $25/$50 alert configuration and refusal of a shared resource group. APIM is registered in the selected development subscription, and initial provider discovery listed East US. The secondary development subscription does not yet have APIM registered. A live budget and a protected MCP route remain unverified.
+
+## Live budget foundation
+
+On December 19, 2026 Eastern time, budget-only run `eg-001842c3d978` used Post Proof Development in East US. The reviewed Terraform plan created exactly one disposable resource group and its $50 monthly Azure Cost Management budget. The ARM readback showed USD and both enabled actual-spend notifications at 50% and 100%. The recipient matched the signed-in lab operator. This verifies configuration. No spend threshold was crossed to test email delivery.
+
+Terraform cleanup completed at 00:09:21 UTC on December 20. The run receipt confirmed empty state and Azure independently returned ResourceGroupNotFound. No protected API, gateway, or app registration was part of this run. M00.06 remains open for workload cost binding, evidence and cleanup across the protected deployment.
