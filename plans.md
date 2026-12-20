@@ -476,6 +476,8 @@ The apply retrieves the scoped budget and checks both actual thresholds and the 
 
 ### B1. Lowest-cost live proof (target commands)
 
+The [foundation rehearsal](infra/lab/protected/RUN.md#prove-the-apim-foundation-before-app-registration) can check the actual Developer gateway, default deny, diagnostic resource scope, budget and cleanup before the app registrations exist. It is a separate disposable run with no published MCP surface. The live record and federation acceptance tests still require their own approved identities and deployments.
+
 This is the intended first live cloud run after M00.05–M00.06 and M01.07 are implemented. It uses the `apim-developer-mcp` profile in one region. Classic Developer has no SLA and does not support the Agent 365/APIM v2 integration. Use it only for the protected MCP, identity, policy and record-authorization proof when its dated estimate fits the approved ceiling. Azure API Center Free is enough for the small catalog check. Do not add the WAF, Basic v2 governance, Standard v2 network, second region, Sentinel data connector or tenant-wide Microsoft 365 setup unless that specific acceptance gate is being exercised.
 
 1. Complete the local proof and choose a unique run alias. Set the exact lab tenant, subscription and region from an approved inventory. Supply an expiry no more than eight hours after apply begins and a reviewed USD ceiling. An eight-hour expiry is a cleanup trigger for the operator, not automatic Azure deletion.

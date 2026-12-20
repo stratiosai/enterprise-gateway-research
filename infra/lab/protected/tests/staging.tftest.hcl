@@ -144,3 +144,39 @@ run "reject_federation_origin_outside_run" {
 
   expect_failures = [azapi_resource.federation]
 }
+
+run "foundation_rehearsal_has_no_directory_assignment_or_route" {
+  command = plan
+
+  variables {
+    catalog_app_id          = null
+    catalog_principal_id    = null
+    catalog_gateway_role_id = null
+    public_client_id        = null
+  }
+
+  assert {
+    condition = (
+      length(data.azuread_service_principal.catalog) == 0 &&
+      length(azuread_app_role_assignment.forward) == 0 &&
+      length(azapi_resource.catalog) == 0 && length(azapi_resource.federation) == 0 &&
+      azurerm_api_management.lab.sku_name == "Developer_1" &&
+      azurerm_monitor_diagnostic_setting.gateway.log_analytics_destination_type == "Dedicated"
+    )
+    error_message = "An unbound lab foundation must have only APIM, its identity and diagnostics."
+  }
+}
+
+run "foundation_rehearsal_refuses_unbound_route" {
+  command = plan
+
+  variables {
+    catalog_app_id          = null
+    catalog_principal_id    = null
+    catalog_gateway_role_id = null
+    public_client_id        = null
+    catalog_origin          = "https://catalog.some-environment.eastus.azurecontainerapps.io"
+  }
+
+  expect_failures = [azurerm_api_management.lab]
+}

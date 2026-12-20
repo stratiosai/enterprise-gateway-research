@@ -63,6 +63,18 @@ CLOUD_PREREQUISITE = {
 }
 
 
+FOUNDATION_STAGE = "gateway-foundation"
+STAGES[FOUNDATION_STAGE] = STAGES["gateway"]
+ROOT_FIELDS[FOUNDATION_STAGE] = set()
+CLOUD_PREREQUISITE[FOUNDATION_STAGE] = None
+TYPES[FOUNDATION_STAGE] = REQUIRED_TYPES[FOUNDATION_STAGE] = TYPES["gateway"] - {"azuread_app_role_assignment"}
+FOUNDATION_CREATES = {
+    "azurerm_user_assigned_identity.gateway", "azurerm_api_management.lab", "azurerm_api_management_policy.foundation",
+    "azurerm_log_analytics_workspace.lab", "azurerm_application_insights.lab",
+    "azurerm_api_management_logger.lab", "azurerm_monitor_diagnostic_setting.gateway",
+}
+
+
 FEDERATION_STAGES = {
     "federation-identity": ("infra/identity/federation", None, "identity", {"actors", "clients"}),
     "federation-gateway": ("infra/lab/protected", "federation-identity", "gateway", set()),
@@ -112,15 +124,18 @@ def federation_boundary(manifest):
 
 
 def scoped_federation_stage(directory, manifest, stage):
-    if stage in FEDERATION_STAGES:
+    if stage == FOUNDATION_STAGE:
         federation_boundary(manifest)
-        incompatible = "identity"
+        incompatible = ("identity", "federation-identity")
+    elif stage in FEDERATION_STAGES:
+        federation_boundary(manifest)
+        incompatible = ("identity", FOUNDATION_STAGE)
     elif stage in {"identity", "gateway", "runtime", "publish-runtime", "publish-gateway"}:
-        incompatible = "federation-identity"
+        incompatible = ("federation-identity", FOUNDATION_STAGE)
     else:
         return
-    if (directory / f"{incompatible}.inputs.json").exists():
-        raise ValueError("protected-read and federation must use separate run state")
+    if any((directory / f"{name}.inputs.json").exists() for name in incompatible):
+        raise ValueError("protected-read, foundation and federation must use separate run state")
 
 
 def validate_campaign_reservation(directory, requested):
@@ -238,6 +253,8 @@ def review(plan, stage, manifest, parameters):
         added.append(item["address"])
     if not REQUIRED_TYPES[stage] <= types:
         raise ValueError("stage did not plan all required resources")
+    if stage == FOUNDATION_STAGE and set(added) != FOUNDATION_CREATES:
+        raise ValueError("gateway foundation must contain only the reviewed APIM and diagnostic resources")
     if stage in FEDERATION_CREATES and set(added) != FEDERATION_CREATES[stage]:
         raise ValueError("federation stage differs from the approved isolated resources")
     if stage == "sentinel-fixture" and set(added) != set(sentinel_fixture.ADDRESS_TYPES):
@@ -275,6 +292,10 @@ def stage_inputs(directory, manifest, stage, supplied):
     common |= {"subscription_id": manifest["subscription_id"], "expires_at": manifest["expires_at"]}
     if stage in {"catalog-free", "sentinel-fixture"}:
         return common
+    if stage == FOUNDATION_STAGE:
+        return common | {"publisher_email": manifest["contact_email"], "catalog_app_id": None,
+                         "catalog_principal_id": None, "catalog_gateway_role_id": None,
+                         "public_client_id": None, "catalog_origin": None, "federation": None}
     if stage in ("runtime", "federation-runtime"):
         normalized = {key: guid(value) for key, value in supplied.items()}
         operator = normalized.get("security_operator_id")
@@ -469,6 +490,8 @@ def cleanup_stages(directory, manifest):
     federation = (directory / "federation-identity.inputs.json").is_file()
     prefix = "federation-" if federation else ""
     identity_stage, gateway_stage, runtime_stage = [prefix + stage for stage in ("identity", "gateway", "runtime")]
+    if (directory / f"{FOUNDATION_STAGE}.inputs.json").is_file():
+        gateway_stage = FOUNDATION_STAGE
     identity = terraform_state(directory / STAGES[identity_stage])
     gateway = terraform_state(directory / STAGES[gateway_stage])
     identity_ids = {"apps": set(), "objects": set(), "principals": set(), "gateway": set(), "actors": set()}

@@ -57,6 +57,7 @@ resource "azurerm_user_assigned_identity" "gateway" {
 }
 
 data "azuread_service_principal" "catalog" {
+  count     = var.catalog_app_id == null ? 0 : 1
   client_id = var.catalog_app_id
 
   lifecycle {
@@ -71,9 +72,15 @@ data "azuread_service_principal" "catalog" {
 }
 
 resource "azuread_app_role_assignment" "forward" {
-  app_role_id         = data.azuread_service_principal.catalog.app_role_ids["Gateway.Forward"]
+  count               = var.catalog_app_id == null ? 0 : 1
+  app_role_id         = data.azuread_service_principal.catalog[0].app_role_ids["Gateway.Forward"]
   principal_object_id = azurerm_user_assigned_identity.gateway.principal_id
-  resource_object_id  = data.azuread_service_principal.catalog.object_id
+  resource_object_id  = data.azuread_service_principal.catalog[0].object_id
+}
+
+moved {
+  from = azuread_app_role_assignment.forward
+  to   = azuread_app_role_assignment.forward[0]
 }
 
 resource "azurerm_api_management" "lab" {
@@ -84,6 +91,17 @@ resource "azurerm_api_management" "lab" {
   publisher_email     = var.publisher_email
   sku_name            = "Developer_1"
   tags                = local.tags
+
+  lifecycle {
+    precondition {
+      condition = var.catalog_app_id == null ? alltrue([
+        var.catalog_principal_id == null, var.catalog_gateway_role_id == null,
+        var.public_client_id == null, var.catalog_origin == null, var.federation == null,
+      ]) : alltrue([var.catalog_principal_id != null, var.catalog_gateway_role_id != null, var.public_client_id != null])
+      error_message = "A route requires the complete Entra resource and client binding. An unbound foundation cannot publish a route."
+    }
+  }
+
   identity {
     type         = "UserAssigned"
     identity_ids = [azurerm_user_assigned_identity.gateway.id]

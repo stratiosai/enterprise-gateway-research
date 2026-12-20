@@ -32,3 +32,18 @@ Use the [security suspension rehearsal](../../../docs/suspension.md) with the st
 6. Once evidence is exported, run `python3 scripts/protected_stage.py cleanup --run "$RUN"`. Cleanup works after lease expiry. It removes the Catalog route while the runtime is still available, then destroys runtime, gateway, identity and budget state in that order. It validates the delete plans and refuses unrelated objects. Recover a partial stage using the original private run state. If state is missing, compare Azure and Entra inventory before any manual recovery. An empty Terraform state alone does not prove that Azure billing or directory cleanup is complete.
 
 The combined runner has local tests for digest refusal, probe failure, timeout, interruption and cleanup ordering. The live Entra sign-ins, artifact upload, role propagation, evidence links and recovery on Azure still require rehearsal under M01.07.
+
+
+## Prove the APIM foundation before app registration
+
+For a disposable lab with approved spend, run the standalone foundation rehearsal while the identity owners prepare the two lab accounts. Set the approved tenant and the two subscription IDs in `LAB_TENANT`, `LAB_PLATFORM_SUBSCRIPTION`, and `LAB_DOMAIN_SUBSCRIPTION`. Supply a fresh run alias, the target East US lab subscription, and the approved budget recipient.
+
+```sh
+python3 scripts/prove_gateway_foundation.py --run "$RUN" --tenant "$LAB_TENANT" \
+  --subscription "$LAB_PLATFORM_SUBSCRIPTION" --region eastus --contact "$BUDGET_CONTACT" \
+  --ceiling-usd 10
+```
+
+The runner retrieves the Developer retail quote, applies and verifies the USD 50 budget with $25 and $50 actual-spend alerts, reserves the estimate, and reviews a saved plan against the seven expected foundation resource addresses. It applies one Developer APIM unit, its dedicated workload identity, a global deny policy, and scoped diagnostic resources. It polls through the Terraform apply, independently reads the live Azure configuration, checks the unpublished MCP path, saves evidence, and removes the test. Developer provisioning can take 30–40 minutes. [Microsoft Developer deployment guidance](https://learn.microsoft.com/en-us/azure/api-management/quickstart-arm-template)
+
+This rehearsal exercises the actual APIM foundation. It publishes neither MCP route, creates no Entra apps, and does not prove that a forwarded tool call or its logs are available. The protected-record and federation routes still need a separate approved run. If the process stops before cleanup, use `python3 scripts/protected_stage.py cleanup --run "$RUN"` and verify the budget group and Terraform state. Retain any Azure soft-deletion metadata and associated follow-up owner in the closeout. [Azure APIM soft deletion](https://learn.microsoft.com/en-us/azure/api-management/soft-delete)

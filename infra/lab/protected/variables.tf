@@ -2,10 +2,22 @@ variable "tenant_id" { type = string }
 variable "subscription_id" { type = string }
 variable "expires_at" { type = string }
 variable "publisher_email" { type = string }
-variable "catalog_app_id" { type = string }
-variable "catalog_principal_id" { type = string }
-variable "catalog_gateway_role_id" { type = string }
-variable "public_client_id" { type = string }
+variable "catalog_app_id" {
+  type    = string
+  default = null
+}
+variable "catalog_principal_id" {
+  type    = string
+  default = null
+}
+variable "catalog_gateway_role_id" {
+  type    = string
+  default = null
+}
+variable "public_client_id" {
+  type    = string
+  default = null
+}
 
 variable "run" {
   type = string
