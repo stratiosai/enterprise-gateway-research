@@ -215,10 +215,10 @@ def collect(args, manifest, probe, records, authority):
         links = match(probe, data["apim"], data["policy"], data["catalog"], records, authority)
         return attach_application_spans(links, data["application_spans"], manifest["run"])
 
-    return collect_sources(args, manifest, probe, queries(probe, manifest), reconcile)
+    return collect_sources(args, manifest, probe, queries(probe, manifest), reconcile, poll_interval=25)
 
 
-def collect_sources(args, manifest, probe, query_set, reconcile):
+def collect_sources(args, manifest, probe, query_set, reconcile, *, poll_interval=15):
     group = "rg-" + args.run
     workspace = az(manifest, "monitor", "log-analytics", "workspace", "show",
                    "--resource-group", group, "--workspace-name", args.run + "-logs")
@@ -252,7 +252,7 @@ def collect_sources(args, manifest, probe, query_set, reconcile):
         except (ValueError, TypeError, KeyError) as error:
             last_error = error
         if attempt + 1 < args.attempts:
-            time.sleep(15)
+            time.sleep(poll_interval)
     raise ValueError(f"protected evidence incomplete: {last_error}")
 
 
@@ -262,7 +262,7 @@ def main():
     parser.add_argument("--run", required=True)
     parser.add_argument("--probe", type=Path, required=True)
     parser.add_argument("--records", type=Path, required=True)
-    parser.add_argument("--attempts", type=int, choices=range(1, 9), metavar="1..8", default=4)
+    parser.add_argument("--attempts", type=int, choices=range(1, 9), metavar="1..8", default=8)
     args = parser.parse_args()
     if not re.fullmatch(r"eg-[0-9a-f]{12}", args.run):
         parser.error("invalid run")
