@@ -11,8 +11,24 @@
 **December 20, 2026 · 8 of 97 tasks checked off · 0 of 23 cloud acceptance decisions verified.**
 
 - **M04.03 passed on Azure.** Run `eg-7dda85678b3f` proved Standard v2 private DNS resolution to both planned endpoints, a TLS-verified HTTP 200 from the private synthetic Blob origin, and Azure's explicit outside 403. The VM, gateway and all other resources were removed. Terraform verified both states empty at 19:21:23 UTC, and a separate Azure read confirmed both lab subscriptions had zero tagged run groups or resources. [Live private-network evidence](docs/local-proof.md#live-standard-v2-end-to-end-private-network-proof)
-- **Spend notifications are active for each disposable run at $25, $50, and $100.** The Standard v2 run was estimated at $8.53. At 19:21 UTC, Azure showed $1.03 posted before tax across the campaign and the new run's charges were pending. No run remains active. [Campaign cost report](docs/campaign-cost.md)
+- **Spend notifications are active for each disposable run at $25, $50, and $100.** The Standard v2 run was estimated at $8.53. At 19:21 UTC, Azure showed $1.03 posted before tax across the campaign and the new run's charges were pending. Charges for later activity may post after the run. [Campaign cost report](docs/campaign-cost.md)
 - **M01 identity preflight passed.** Run `eg-76a9f3992d76` verified two scoped synthetic users, principal-specific grants, browser MFA enrollment and signed Catalog access tokens from both users. The run started no billable gateway or runtime. At 19:57 UTC Azure confirmed the resource group was absent and Graph confirmed both temporary users were inactive. Identity and budget Terraform states were empty. The two-hour East US Developer APIM profile was estimated at $4.54. Resume with a fresh disposable lease and the combined APIM, Catalog and Records test for the allowed read, record ACL refusal, unapproved-tool refusal before forwarding and correlated evidence. [Identity preflight evidence](docs/local-proof.md#live-protected-read-identity-preflight) · [Protected-read runbook](infra/lab/protected/RUN.md)
+
+- **Paused during M01.06 gateway provisioning.** Run `eg-86266a82e59e` in Post Proof Development, East US, verified the two delegated sign-ins and the $25, $50 and $100 notifications. The estimate was $4.54. Terraform was interrupted while the single Developer APIM unit was activating. No Catalog MCP route, Container Apps workload or probe was started. Azure initially refused gateway deletion with `ServiceLocked`. Teardown is in progress and the run cannot be reused.
+- **Resume at M01.06, then M01.07.** Start with a fresh disposable lease, cost estimate and notifications. Recreate and verify the two lab accounts and their per-user grants, review the gateway and runtime plans, publish the isolated Catalog and Records services, run the authorization cases and collect correlated Azure evidence before teardown. [Protected-read runbook](infra/lab/protected/RUN.md)
+
+### What the lab has proven
+
+| Scope | Observed result |
+|---|---|
+| Live private networking | Standard v2 APIM resolved both private endpoints and returned HTTPS 200 from private Blob Storage. An outside client received Azure's public-access-disabled 403. [Network evidence](docs/local-proof.md#live-standard-v2-end-to-end-private-network-proof) |
+| Live delegated identity | Two disposable users received signed Catalog tokens after MFA. Graph verified both user-role assignments and principal-specific consent at each hop. [Identity evidence](docs/local-proof.md#live-protected-read-identity-preflight) |
+| Live gateway and budget foundations | A previous Developer gateway completed deployment with default deny and workspace-linked diagnostics. The current budget readback verified actual-spend notification configuration at $25, $50 and $100. [Gateway evidence](docs/local-proof.md#live-developer-apim-foundation) |
+| Live API Center lifecycle | API Center Free recorded ownership metadata and two synthetic deployment versions. The verifier rejected incorrect version references and confirmed both withdrawals. [Catalog evidence](docs/local-proof.md#live-api-center-deployment-references-and-withdrawal) |
+| Live Sentinel fixture | A benign synthetic signal produced one Sentinel incident and one linked alert. The real APIM-to-Sentinel-to-Defender evidence path remains open. [Sentinel evidence](docs/local-proof.md#live-synthetic-sentinel-incident) |
+| Local protected MCP | The simulation produced 12 allows and 6 refusals across 18 cases. The Catalog and Records harness proves separate tool and record decisions and locally correlates the trace. [Local evidence](docs/local-proof.md) |
+
+The joined protected-route proof, actual client session evidence, Agent 365 governance, Purview and Defender correlation, live federation, and corporate acceptance remain open.
 
 ### What the platform offers teams
 
