@@ -183,6 +183,15 @@ class FederationStageTest(unittest.TestCase):
                 self.assertEqual(gateway_plan["federation"]["origin"], "https://fixture.azurecontainerapps.io")
                 with self.assertRaisesRegex(ValueError, "accepts exactly"):
                     protected_stage.stage_inputs(directory, manifest, "federation-publish-runtime", {"digest": "other"})
+                (directory / "federation-runtime.inputs.json").unlink()
+                protected_stage.write_once(directory / "federation-runtime.inputs.json",
+                                           runtime | {"security_operator_id": "operator"})
+                with self.assertRaisesRegex(ValueError, "initialize federation suspension state"):
+                    protected_stage.stage_inputs(directory, manifest, "federation-publish-runtime", {})
+                protected_stage.write_once(directory / "suspension-initialized.json",
+                                           {"run": manifest["run"], "runtime_stage": "federation-runtime"})
+                self.assertEqual(protected_stage.stage_inputs(directory, manifest, "federation-publish-runtime", {})
+                                 ["security_operator_id"], "operator")
                 (directory / "federation-image.json").unlink()
                 protected_stage.write_once(directory / "federation-image.json", receipt | {"registry": "other.azurecr.io"})
                 with self.assertRaisesRegex(ValueError, "image receipt is outside"):

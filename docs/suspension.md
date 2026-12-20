@@ -17,6 +17,18 @@ python3 scripts/suspend.py status --run "$RUN"
 python3 scripts/suspend.py release --run "$RUN" --kind tool --target read_record --etag "$LATEST_REVIEWED_ETAG"
 ```
 
+For a federation run, supply `security_operator_id` at `federation-runtime` and use `--runtime-stage federation-runtime` with `suspend.py`. Initialize before `federation-publish-runtime`. The federation workload identity receives table read access. The Entra application client ID is taken from the validated delegated token's `azp` claim. In the single-client Catalog handler, the same check uses the application ID pinned by its token verifier. Records independently checks subject, Catalog server and `read_record` holds. Its OBO token identifies Catalog as the immediate client, so original-client enforcement takes place before the exchange in Catalog. Preserve backend network isolation and review this boundary when certifying additional callers.
+
+```sh
+python3 scripts/suspend.py block --run "$RUN" --runtime-stage federation-runtime \
+  --kind client --target "$APPROVED_CLIENT_APP_ID" --etag "$REVIEWED_ETAG" \
+  --out "$NEW_PRIVATE_BLOCK_RECEIPT"
+```
+
+Use the receipt's `decision_utc` as the start of the measured interval. Keep the previous and resulting ETags with the exact APIM request IDs. Replay the affected client's existing session, exercise a known-good second client for the same actor and tool, and check that the denied request did not complete in the backend ledger. Repeat after the independent release and retain the restored request. A backend hold can stop a request even when the caller still has a previously issued token. The Entra owner separately removes the exact approved grant or assignment when required by the incident and verifies a fresh token request. Broad session revocation and restoring grants require their own owner workflow. [Entra application permission removal](https://learn.microsoft.com/en-us/entra/identity/enterprise-apps/manage-application-permissions)
+
+The updated readers accept state created with the original three fields. Upgrade all deployed readers before using the four-field client hold format. Keep that state and use a compatible workload revision during rollback. A failed state read denies the operation with a service-unavailable response and requires an incident review before any further release.
+
 ## Protect a gateway-owned block during publication
 
 Use the last reviewed team policy XML as the baseline and a separately reviewed candidate as the proposed policy. The guard reads the exact lab API through ARM. It preserves a leading, unconditional server-wide 403 of the documented shape and stops on unrecognized drift. The default team profile requires a leading `<base />` in all four sections. For the lab fixture that uses a platform-owned inline validator, use `--profile standalone-lab` at plan time. That profile requires and preserves the baseline's leading token validator. The plan binds the profile and exact observed policy. [Team inheritance review](publishing-standard.md#review-inherited-policies) · [Agent 365 server block behavior](https://learn.microsoft.com/en-us/azure/api-management/agent-365)
@@ -30,4 +42,4 @@ python3 scripts/guard_policy.py apply --run "$RUN" --api-id "$API_ID" \
 
 Review the saved policy plan. The write carries the observed ETag to APIM, and a readback checks the effective policy. A concurrent block requires a fresh review. Apply the same process for rollback. Put mutable policy writes behind this publisher so Terraform or a direct editor cannot separately replace the policy. If the live format differs from the documented leading block, quarantine/escalate with the security owner before resuming. Compare the actual Agent 365 policy and validate the API's direct and federated paths on an authorized v2 run. [APIM policy version readback](https://learn.microsoft.com/en-us/rest/api/apimanagement/api-policy/get?view=rest-apimanagement-2024-05-01)
 
-Local tests cover stale ETags, block preservation on a retried release, unknown drift refusal, and same-session enforcement across the Catalog and Records handlers. The latest live Agent 365 integration, actual APIM ETags, storage role propagation, client-scoped suspension and timed two-gateway enforcement remain open.
+Local tests cover stale ETags, block preservation on a retried release, unknown drift refusal, same-session enforcement, and client and server scoping across Catalog and the federation fixture. Live Agent 365 integration, actual APIM ETags, storage role propagation, identity grant removal and timed two-gateway enforcement remain open.

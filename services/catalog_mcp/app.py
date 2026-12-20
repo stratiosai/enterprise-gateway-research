@@ -65,7 +65,8 @@ def parse(environ):
     return payload
 
 
-def create_app(verify, read_record, *, verify_gateway, allowed_origin=None, resource_metadata=None, suspended=None):
+def create_app(verify, read_record, *, verify_gateway, allowed_origin=None, resource_metadata=None, suspended=None,
+               caller_client=None):
     challenge = "Bearer"
     if resource_metadata:
         if not re.fullmatch(r"https://[^\s\x22\\]+", resource_metadata):
@@ -118,7 +119,7 @@ def create_app(verify, read_record, *, verify_gateway, allowed_origin=None, reso
         if suspended is not None:
             tool = TOOL["name"] if name == "tools/call" and isinstance(params, dict) and params.get("name") == TOOL["name"] else None
             try:
-                if suspended(subject, tool):
+                if suspended(subject, tool, oauth_client=caller_client):
                     LOG.info(json.dumps({"gateway_request": gateway_request, "outcome": "deny_suspended"}))
                     return send(start, "403 Forbidden", {"error": "suspended"})
             except (AzureError, KeyError, TypeError, ValueError, AttributeError):
@@ -236,4 +237,5 @@ def from_environment():
         suspended = managed_check(endpoint, os.environ["LAB_RUN"], app_id(os.environ["SUSPENSION_CLIENT_ID"]))
     return create_app(tokens.verify, backend.read, verify_gateway=gateway.verify,
                       allowed_origin=os.getenv("CATALOG_ALLOWED_ORIGIN"),
-                      resource_metadata=os.getenv("CATALOG_RESOURCE_METADATA"), suspended=suspended)
+                      resource_metadata=os.getenv("CATALOG_RESOURCE_METADATA"), suspended=suspended,
+                      caller_client=public)

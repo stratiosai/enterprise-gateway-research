@@ -12,20 +12,21 @@ from azure.core.exceptions import AzureError
 from azure.data.tables import UpdateMode
 from azure.identity import AzureCliCredential
 
-from scenario import RUNS, az, lab_cost, provider_override, read, run_lock, utc, verify_account, write_once
+from scenario import RUNS, az, checkpoint_once, lab_cost, provider_override, read, run_lock, utc, verify_account
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from services.shared.suspension import ROW, state, table, target, validate
+from services.shared.suspension import KEYS, ROW, state, table, target, validate
 
 
-def entity(run, rules):
+def entity(run, rules, *, changed=None):
     return {"PartitionKey": run, "RowKey": ROW,
-            "Rules": json.dumps(validate(rules), sort_keys=True, separators=(",", ":")), "ChangedUtc": utc()}
+            "Rules": json.dumps(validate(rules), sort_keys=True, separators=(",", ":")),
+            "ChangedUtc": changed if changed is not None else utc()}
 
 
 def change(client, run, action, *, kind=None, value=None, expected=None):
     if action == "initialize":
-        client.create_entity(entity(run, {"server": [], "tool": [], "subject": []}))
+        client.create_entity(entity(run, {kind: [] for kind in KEYS}))
     elif action in {"block", "release"}:
         key = target(kind, value)
         rules, live_tag = state(client, run)
@@ -33,18 +34,23 @@ def change(client, run, action, *, kind=None, value=None, expected=None):
             raise ValueError("suspension changed or no exact reviewed ETag was supplied")
         selected = set(rules[kind])
         if action == "block":
+            if key in selected:
+                raise ValueError("this target already has an active block")
             selected.add(key)
         else:
             if key not in selected:
                 raise ValueError("this target has no active block to release")
             selected.remove(key)
         rules[kind] = sorted(selected)
-        client.update_entity(entity(run, rules), mode=UpdateMode.REPLACE,
+        decided = utc()
+        client.update_entity(entity(run, rules, changed=decided), mode=UpdateMode.REPLACE,
                              etag=live_tag, match_condition=MatchConditions.IfNotModified)
         current, current_tag = state(client, run)
-        if current != rules:
+        if current != rules or current_tag == live_tag:
             raise ValueError("suspension state changed again after update; inspect the current state")
-        return {"run": run, "etag": current_tag, "rules": current}
+        return {"run": run, "action": action, "kind": kind, "target": key,
+                "previous_etag": live_tag, "etag": current_tag, "rules": current,
+                "decision_utc": decided.isoformat(), "readback_utc": utc().isoformat()}
     current, current_tag = state(client, run)
     return {"run": run, "etag": current_tag, "rules": current}
 
@@ -54,9 +60,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("initialize", "status", "block", "release"))
     parser.add_argument("--run", required=True)
-    parser.add_argument("--kind", choices=("server", "subject", "tool"))
+    parser.add_argument("--kind", choices=sorted(KEYS))
+    parser.add_argument("--runtime-stage", choices=("runtime", "federation-runtime"), default="runtime")
     parser.add_argument("--target")
     parser.add_argument("--etag")
+    parser.add_argument("--out", type=Path, help="New private control receipt path")
     args = parser.parse_args()
     if not re.fullmatch(r"eg-[a-f0-9]{12}", args.run) or provider_override():
         parser.error("use a disposable run alias and the scoped Azure CLI context")
@@ -65,10 +73,12 @@ def main():
     directory = RUNS / args.run
     try:
         with run_lock(directory):
+            if args.out and (args.out.exists() or args.out.is_symlink() or not args.out.parent.is_dir()):
+                raise ValueError("use a new receipt path in an existing private directory")
             binding = read(directory / "binding.json")
-            runtime = read(directory / "runtime.inputs.json")
+            runtime = read(directory / f"{args.runtime_stage}.inputs.json")
             if (binding["run"] != args.run or (directory / "cleanup.json").exists()
-                    or not (directory / "runtime.applied.json").is_file()
+                    or not (directory / f"{args.runtime_stage}.applied.json").is_file()
                     or not runtime.get("security_operator_id")
                     or lab_cost.timestamp(binding["expires_at"]) <= utc()):
                 raise ValueError("requires an active lab with a separately assigned security operator")
@@ -80,7 +90,10 @@ def main():
                 result = change(client, args.run, args.action,
                                 kind=args.kind, value=args.target, expected=args.etag)
             if args.action == "initialize":
-                write_once(directory / "suspension-initialized.json", {"run": args.run, "utc": utc().isoformat()})
+                checkpoint_once(directory / "suspension-initialized.json",
+                                {"run": args.run, "runtime_stage": args.runtime_stage, "utc": utc().isoformat()})
+            if args.out:
+                checkpoint_once(args.out, result | {"runtime_stage": args.runtime_stage})
         print(json.dumps(result))
     except AzureError as error:
         parser.exit(2, f"Suspension request failed ({type(error).__name__}). Check approved scope and current state.\n")

@@ -119,6 +119,7 @@ run "federation_uses_an_independent_table_and_managed_identity" {
   command = plan
 
   variables {
+    security_operator_id = "ffffffff-ffff-ffff-ffff-ffffffffffff"
     federation = {
       digest               = "sha256:0000000000000000000000000000000000000000000000000000000000000001"
       audience             = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
@@ -134,7 +135,9 @@ run "federation_uses_an_independent_table_and_managed_identity" {
       azapi_resource.federation_calls[0].name == "federationcalls" &&
       azurerm_role_assignment.federation_write[0].role_definition_name == "Storage Table Data Contributor" &&
       azurerm_role_assignment.federation_read[0].role_definition_name == "Storage Table Data Reader" &&
-      azurerm_role_assignment.federation_read[0].principal_id == var.audit_reviewer_id
+      azurerm_role_assignment.federation_read[0].principal_id == var.audit_reviewer_id &&
+      azurerm_role_assignment.federation_suspension_read[0].role_definition_name == "Storage Table Data Reader" &&
+      azurerm_role_assignment.suspension_operator[0].principal_id == var.security_operator_id
     )
     error_message = "Deploy the approved fixture and table with separate managed writer and reviewer read access."
   }

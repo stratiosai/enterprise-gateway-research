@@ -1,6 +1,7 @@
 """Synthetic MCP catalog with an independent ledger for federation proof."""
 from datetime import datetime, timezone
 import json
+import logging
 import os
 from uuid import uuid4
 
@@ -9,6 +10,8 @@ from azure.core.exceptions import AzureError
 from services.catalog_mcp.app import VERSION, parse, rpc, send
 from services.records.table_audit import managed_table
 from services.shared.entra import AccessTokens, Forbidden, GatewayTokens, SigningKeysUnavailable, Unauthorized, app_id
+
+LOG = logging.getLogger("federation_mcp")
 
 LOOKUP = {"repos": ["openai-community/gpt2"], "kind": "model",
           "fields": ["license", "downloads", "pipelineTag"]}
@@ -60,7 +63,7 @@ def fixture(tool):
     return hit if tool == "hf_repo_info" else {"models": [hit]}
 
 
-def create_app(verify_gateway, validate_user, permitted_clients, ledger):
+def create_app(verify_gateway, validate_user, permitted_clients, ledger, *, suspended=None):
     def application(environ, start):
         path, method = environ["PATH_INFO"], environ["REQUEST_METHOD"]
         if (path, method) == ("/healthz", "GET"):
@@ -103,7 +106,7 @@ def create_app(verify_gateway, validate_user, permitted_clients, ledger):
                 return send(start, "503 Service Unavailable")
 
         try:
-            _, claims, _ = validate_user(environ.get("HTTP_AUTHORIZATION", ""))
+            subject, claims, _ = validate_user(environ.get("HTTP_AUTHORIZATION", ""))
             role = authorize(claims, permitted_clients)
         except Unauthorized:
             return send(start, "401 Unauthorized", challenge="Bearer")
@@ -111,6 +114,15 @@ def create_app(verify_gateway, validate_user, permitted_clients, ledger):
             return send(start, "403 Forbidden")
         except SigningKeysUnavailable:
             return send(start, "503 Service Unavailable")
+
+        if suspended is not None:
+            try:
+                if suspended(subject, known_tool if rpc_method == "tools/call" else None, oauth_client=claims["azp"]):
+                    LOG.info(json.dumps({"gateway_request": request_id if rpc_method == "tools/call" else None,
+                                         "outcome": "deny_suspended"}))
+                    return send(start, "403 Forbidden", {"error": "suspended"})
+            except (AzureError, KeyError, TypeError, ValueError, AttributeError):
+                return send(start, "503 Service Unavailable", {"error": "suspension_state_unavailable"})
 
         if request is None:
             if rpc_method == "notifications/initialized" and isinstance(params, dict):
@@ -159,4 +171,8 @@ def from_environment():
     gateway = GatewayTokens(tenant, audience, gateway_client, gateway_principal)
     user = AccessTokens(tenant, audience)
     table = managed_table(os.environ["FEDERATION_TABLE_ENDPOINT"], "federationcalls", writer)
-    return create_app(gateway.verify, user.validated_claims, clients, Ledger(table))
+    suspended = None
+    if endpoint := os.getenv("SUSPENSION_TABLE_ENDPOINT"):
+        from services.shared.suspension import managed_check
+        suspended = managed_check(endpoint, os.environ["LAB_RUN"], writer, server="federation")
+    return create_app(gateway.verify, user.validated_claims, clients, Ledger(table), suspended=suspended)

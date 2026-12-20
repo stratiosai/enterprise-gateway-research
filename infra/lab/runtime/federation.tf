@@ -64,6 +64,15 @@ resource "azurerm_role_assignment" "federation_read" {
   principal_id         = var.audit_reviewer_id
 }
 
+resource "azurerm_role_assignment" "federation_suspension_read" {
+  count                            = var.federation == null || var.security_operator_id == null ? 0 : 1
+  scope                            = azapi_resource.suspensions[0].id
+  role_definition_name             = "Storage Table Data Reader"
+  principal_id                     = azurerm_user_assigned_identity.federation[0].principal_id
+  principal_type                   = "ServicePrincipal"
+  skip_service_principal_aad_check = true
+}
+
 module "federation" {
   count            = var.federation == null ? 0 : 1
   source           = "./service"
@@ -76,16 +85,25 @@ module "federation" {
   external_ingress = true
   factory          = "services.catalog_mcp.federation:from_environment()"
   tags             = local.tags
-  environment = {
-    LAB_TENANT_ID             = var.tenant_id
-    FEDERATION_AUDIENCE       = var.federation.audience
-    FEDERATION_CLIENT_IDS     = join(",", sort(tolist(var.federation.clients)))
-    GATEWAY_CLIENT_ID         = var.federation.gateway_client_id
-    GATEWAY_PRINCIPAL_ID      = var.federation.gateway_principal_id
-    LEDGER_CLIENT_ID          = azurerm_user_assigned_identity.federation[0].client_id
-    FEDERATION_TABLE_ENDPOINT = azurerm_storage_account.audit.primary_table_endpoint
-  }
-  depends_on = [azurerm_role_assignment.federation_pull, azurerm_role_assignment.federation_write]
+  environment = merge(
+    {
+      LAB_TENANT_ID             = var.tenant_id
+      FEDERATION_AUDIENCE       = var.federation.audience
+      FEDERATION_CLIENT_IDS     = join(",", sort(tolist(var.federation.clients)))
+      GATEWAY_CLIENT_ID         = var.federation.gateway_client_id
+      GATEWAY_PRINCIPAL_ID      = var.federation.gateway_principal_id
+      LEDGER_CLIENT_ID          = azurerm_user_assigned_identity.federation[0].client_id
+      FEDERATION_TABLE_ENDPOINT = azurerm_storage_account.audit.primary_table_endpoint
+      }, var.security_operator_id == null ? {} : {
+      LAB_RUN                   = var.run
+      SUSPENSION_TABLE_ENDPOINT = azurerm_storage_account.audit.primary_table_endpoint
+    }
+  )
+  depends_on = [
+    azurerm_role_assignment.federation_pull,
+    azurerm_role_assignment.federation_write,
+    azurerm_role_assignment.federation_suspension_read,
+  ]
 }
 
 output "federation_backend" {

@@ -565,7 +565,8 @@ def edge_feature_preflight(manifest):
 
 def stage_inputs(directory, manifest, stage, supplied):
     fields = ROOT_FIELDS[stage]
-    optional = {"runtime": {"security_operator_id"}, "network-client": {"vm_size"}}.get(stage, set())
+    optional = ({"security_operator_id"} if stage in {"runtime", "federation-runtime"}
+                else {"vm_size"} if stage == "network-client" else set())
     if not fields <= set(supplied) <= fields | optional:
         raise ValueError(f"{stage} accepts exactly {sorted(ROOT_FIELDS[stage])}")
     common = {"run": manifest["run"], "tenant_id": manifest["tenant_id"]}
@@ -655,6 +656,13 @@ def stage_inputs(directory, manifest, stage, supplied):
                 params["agent365_server_control"] = False
             return params
         runtime = read(directory / "federation-runtime.inputs.json")
+        if runtime.get("security_operator_id"):
+            checkpoint = directory / "suspension-initialized.json"
+            initialized = read(checkpoint) if checkpoint.is_file() else {}
+            if (initialized.get("run"), initialized.get("runtime_stage")) != (
+                manifest["run"], "federation-runtime"
+            ):
+                raise ValueError("the security operator must initialize federation suspension state before publishing")
         artifact = read(directory / "federation-image.json")
         if (artifact["run"] != manifest["run"] or artifact["subscription_id"] != manifest["subscription_id"]
                 or artifact["registry"] != outputs(directory, "federation-runtime")["bootstrap"]["registry"]

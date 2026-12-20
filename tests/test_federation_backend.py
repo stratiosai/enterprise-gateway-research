@@ -100,6 +100,17 @@ class FixtureTest(TestCase):
         self.assertEqual(response, "403 Forbidden")
         self.assertEqual(self.counts("hf_models_search"), (1, 0))
 
+    def test_suspension_uses_validated_client_and_rechecks_existing_session(self):
+        suspended = Mock(side_effect=[False, True, ValueError("missing security state")])
+        self.app = validator(fixture.create_app(self.gateway, self.user, {"approved"}, fixture.Ledger(self.table),
+                                                suspended=suspended))
+        params = {"name": "hf_repo_info", "arguments": fixture.LOOKUP}
+        self.assertEqual(self.call("tools/call", params)[0], "200 OK")
+        self.assertEqual(self.call("tools/call", params)[0], "403 Forbidden")
+        self.assertEqual(self.call("tools/call", params)[0], "503 Service Unavailable")
+        self.assertEqual(self.counts("hf_repo_info"), (3, 1))
+        self.assertEqual(suspended.call_args.kwargs, {"oauth_client": "approved"})
+
     def test_conflicting_subject_type_never_completes_a_tool(self):
         self.user.return_value[1]["idtyp"] = "device"
         response, _ = self.call("tools/call", {"name": "hf_repo_info", "arguments": fixture.LOOKUP})

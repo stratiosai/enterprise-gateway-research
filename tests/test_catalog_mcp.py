@@ -71,12 +71,15 @@ class CatalogTest(unittest.TestCase):
 
     def test_suspension_is_rechecked_for_the_same_authenticated_session(self):
         suspended = Mock(side_effect=[False, True, ValueError("state unavailable")])
-        self.app = validator(create_app(self.verify, self.read_record, verify_gateway=self.gateway, suspended=suspended))
+        client = str(uuid4())
+        self.app = validator(create_app(self.verify, self.read_record, verify_gateway=self.gateway, suspended=suspended,
+                                        caller_client=client))
         request = {"id": 1, "method": "tools/call", "params": {"name": "read_record", "arguments": {"record_id": "R"}}}
         self.assertEqual(self.request(request)[0]["status"], "200 OK")
         self.assertEqual(self.request(request)[0]["status"], "403 Forbidden")
         self.assertEqual(self.request(request)[0]["status"], "503 Service Unavailable")
         self.read_record.assert_called_once()
+        self.assertEqual(suspended.call_args.kwargs, {"oauth_client": client})
 
     def test_data_refusal_has_no_record(self):
         self.read_record.return_value = (None, str(uuid4()))
