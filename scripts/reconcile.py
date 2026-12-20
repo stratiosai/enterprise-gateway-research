@@ -1,5 +1,6 @@
 """Match the two lab probe requests to specific APIM decisions, HTTP spans and resource logs."""
 import argparse
+from hashlib import sha256
 import json
 import os
 from uuid import uuid4
@@ -84,8 +85,12 @@ def main():
     inputs = []
     for prefix in ("azure-", "apim-"):
         source = prefix + alias
-        require(index["sources"][source]["status"] == "candidate", "incomplete collection")
-        inputs.append(read(batch / (source + ".json")))
+        state = index["sources"][source]
+        require(state["status"] == "candidate", "incomplete collection")
+        raw = (batch / (source + ".json")).read_bytes()
+        require(not state.get("sha256") or state["sha256"] == sha256(raw).hexdigest(),
+                "collection rows do not match their evidence digest")
+        inputs.append(json.loads(raw))
     links = match(c, run, [read(probe / f"{n}.json") for n in (2, 3)], *inputs)
     out = root / ("matched-" + uuid4().hex + ".json")
     out.write_text(json.dumps(dict(scope="lab", run=run, probe=args.probe, collection=args.collection,

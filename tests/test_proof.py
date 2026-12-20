@@ -159,8 +159,8 @@ class LocalTest(unittest.TestCase):
             collect.audit(dict(self.c, user="test@example.org"), self.path)
 
     def test_collection_continues_past_blocked_sources(self):
-        c = dict(self.c, workspaces={"gateway": uid()}, agent="safe-agent", device="invalid")
-        with patch.object(collect, "logs", return_value=[]), \
+        c = dict(self.c, workspaces={"gateway": uid()}, requests=[uid()], agent="safe-agent", device="invalid")
+        with patch.object(collect, "logs", side_effect=[[], [], collect.ReadFailure("permission_denied")]), \
                 patch.object(collect, "hunt", side_effect=collect.ServiceError("Graph HTTP 403")), \
                 patch.object(collect, "audit", return_value=[{"TraceId": uid()}]), \
                 contextlib.redirect_stdout(io.StringIO()):
@@ -168,6 +168,7 @@ class LocalTest(unittest.TestCase):
         self.assertEqual(data, json.loads((self.path / "index.json").read_text()))
         states = {k: v["status"] for k, v in data["sources"].items()}
         self.assertEqual(states, {"azure-gateway": "no-match", "apim-gateway": "no-match",
+                                  "lifecycle-gateway": "incomplete", "native-gateway": "incomplete",
                                   "sentinel": "incomplete", "agent": "incomplete", "network": "incomplete",
                                   "process": "incomplete", "purview": "candidate"})
 

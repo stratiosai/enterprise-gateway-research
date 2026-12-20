@@ -64,6 +64,12 @@ def error_state(stderr):
         return "permission_denied"
     if "status code: 401" in error or "error: unauthorized" in error or "aadsts" in error:
         return "authentication_required"
+    if "toomanyrequests" in codes or "status code: 429" in error:
+        return "throttled"
+    if any(code in codes for code in ("serviceunavailable", "gatewaytimeout")) or re.search(
+        r"status code: (502|503|504)\b", error
+    ):
+        return "transient_service"
     if any(code in codes for code in ("resourcenotfound", "resourcegroupnotfound",
                                      "request_resourcenotfound")):
         return "target_unavailable"

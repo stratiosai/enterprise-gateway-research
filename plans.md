@@ -248,6 +248,7 @@ Run `python3 scripts/catalog_fixture.py --run "$RUN"` against the applied Free f
   - The [protected-read regional queries](queries/protected-read/) now join the APIM policy trace to the HTTP span by operation and parent and select only run-scoped metadata. The collector checks the signed caller against the approved lab identity, correlates Catalog and Records, and rejects duplicate span evidence. Azure ingestion, cross-workspace controls and agent correlation remain live gates.
   - [Regional investigation queries and reader proof](docs/regional-diagnostics.md#investigate-regional-signals-and-prove-reader-access) cover denial, token, exception, policy-write and missed-probe evidence. The count-only access matrix requires an independent positive witness for the regional event and explicit authorization failures for denied roles. Workspace readback and live role receipts remain open.
 - [ ] M05.04 Extend `scripts/collect.py` with source-specific Azure schema adapters, bounded retries, delayed polling, resume, separate primary and retry records, approved regional evidence pointers and protected export. Include policy/identity snapshots, AppRequests, AppTraces, GatewayLogs, MCP diagnostics, network evidence and backend event counts.
+  - The [lab collection runner](#c-collect-evidence-in-one-protected-place) now binds Azure rows to request IDs, adds lifecycle and native MCP projections, and preserves per-source polls and digests. A resumed collection retains completed candidates and continues the original Purview job. A new retry retains its own collection with a parent reference. Regional policy/identity pointers and broad live adapter evidence remain open.
 - [ ] M05.05 Extend the two-call `scripts/reconcile.py` to handle backend and agent IDs, ambiguous and unmatched events, retry deduplication and known negatives. Reject duplicate traces that collapse different calls, contradictions and missing decisions. Test an identical concurrent query, HTTP 200 tool error, timeout after commit and denial before forwarding.
 - [ ] M05.06 Validate retention by table with privacy owners, evidence access logs, deletion at expiry, storage region, key rotation and alerting on ingestion delay, redaction failures, budget exhaustion or dropped events. Keep mandatory commits and audit writes transactionally coupled or use a durable outbox with recovery tests.
 - [ ] M05.07 Add plan → deploy → health → authorized client calls → collect → reconcile → durable export → cleanup. Checkpoint each stage, resume without repeating writes, support a user sign-in pause, cancel safely and run finally cleanup. Give the recovery worker a scoped expired-resource inventory. Keep tenant services, durable security workspaces and source logs outside disposable state.
@@ -540,18 +541,29 @@ Use the APIM v2 tier and networking references in [the profile matrix](#disposab
 
 ### C. Collect evidence in one protected place
 
-Copy `examples/collection.json` to `.local/collection.json` once. Use the same run and account boundary. Supply an explicit UTC window of at most two hours, LA workspace customer GUIDs for each approved subscription, security workspace GUID, exact denial request IDs from the probe, scoped agent ID, one pilot user's UPN, device ID and approved host. Use separate attempts for each user, agent or later incident window. Only request sources you are approved to query.
+Copy `examples/collection.json` to a private `.local/collection.json` once. Use the same run and account boundary. Supply an explicit UTC window of at most two hours, approved LA workspace customer GUIDs, security workspace GUID, exact APIM request IDs from the probe, scoped agent ID, one pilot user's UPN, device ID and approved host. Bind all exact requests needed for the collection, including the allowed and denied controls. Use separate attempts for each user, agent or later incident window. Only request sources you are approved to query.
 
 ```sh
 cp -n examples/collection.json .local/collection.json
+chmod 600 .local/collection.json
 python3 scripts/collect.py --sources azure
 python3 scripts/collect.py --sources sentinel agent device purview
 ```
 
 - The first command queries scoped decision traces, HTTP spans and dedicated APIM gateway logs. The second queries Sentinel alerts and incidents, Defender CloudAppEvents and device events, and creates a scoped Purview search for Agent 365 workload operations. It uses the active Azure CLI profile for Azure and Graph. A tenant role by itself does not guarantee the CLI client has the necessary Graph permissions. If unavailable use the approved owner export in H3–H6. Do not broaden permissions simply to satisfy the harness.
 - Each attempt writes only projected candidate metadata under `evidence/<run>/collection-<id>/` with `index.json`. Use restrictive filesystem permissions. This is a private lab location. Corporate raw exports must stay in approved storage. The integration target is one central index of signed summaries and permitted pointers into regional stores, with links to source evidence. Never sync the whole evidence tree to Git.
-- Expect a separate result per source. Exit 2 means missing matches or collection errors. Inspect scope, permissions, provider, time range and ingestion delay. Rerun the specific source under a new attempt, preserving earlier attempts. The initial Purview poll waits up to about five minutes and retains its job ID. A [truncated job](https://learn.microsoft.com/en-us/graph/api/resources/security-auditlogquery) is incomplete even on success. Owner follow-up may be needed. No automatic claim based on a row count.
+- Expect a separate result per source. Exit 2 means missing matches or collection errors. Use `--poll-attempts` and `--poll-seconds` for bounded waits when Azure telemetry or other read-only sources arrive late. The collector records each poll and skips completed sources on resume after checking their hashes. The Purview poll waits up to about five minutes per invocation and resumes the saved job ID. If a submission ended before its job ID was received, recover that original job with the owner before issuing another search. A [truncated job](https://learn.microsoft.com/en-us/graph/api/resources/security-auditlogquery) remains incomplete.
 - The collector covers the projected pilot schemas only. Identity grants, current Agent 365 registry controls, endpoint inventory, application record evidence, managed profile health and deployment state still require their own readbacks or reviewed owner exports. A direct protocol probe normally creates no hosted-agent audit event. Run an actual hosted agent before expecting one.
+
+To collect lifecycle events, set `insights` to the approved Application Insights component ARM IDs using the same aliases as `workspaces`, and set `policy_revision` to the reviewed route revision. Set `api_id` when the approved route differs from the legacy `hf-lab` API. For a native MCP route, add the `native` source to join native AppRequests dimensions by exact HTTP span.
+
+```sh
+python3 scripts/collect.py --sources lifecycle --poll-attempts 3 --poll-seconds 15
+python3 scripts/collect.py --sources lifecycle --resume "$COLLECTION"
+python3 scripts/collect.py --sources lifecycle --retry-of "$COLLECTION"
+```
+
+Resume uses the original source selection and byte-identical private configuration. A new retry records the earlier collection name and leaves its evidence in place. Poll success establishes candidate availability. Use the respective verifier and source review to establish the request-level result.
 
 **Match the lab requests.** Take the directory names printed by the probe and the Azure collection, for example `probe-<32 hex>` and `collection-<32 hex>`. Set `PROBE` and `COLLECTION` to those names. Use the workspace alias from the collection configuration. Repeat with the second user's probe.
 

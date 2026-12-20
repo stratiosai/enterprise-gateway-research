@@ -37,13 +37,20 @@ def build(root, run):
                 continue
             manifest = load(item / "index.json")
             require(manifest["run"] == run and manifest["scope"] == "lab", "foreign collection")
+            if "config_sha256" in manifest and not manifest.get("finished_utc"):
+                result["unresolved"].append(item.name)
             for name, state in manifest["sources"].items():
-                kind = check(r"(?:azure|apim)(?:-[a-z][a-z0-9-]{0,32})?|agent|purview|sentinel|network|process",
+                kind = check(r"(?:azure|apim|lifecycle|native)(?:-[a-z][a-z0-9-]{0,32})?|agent|purview|sentinel|network|process",
                              name).split("-")[0]
                 entry = dict(collection=item.name, source=name, status=state["status"],
                              start=manifest["start"], end=manifest["end"])
+                if manifest.get("retry_of"):
+                    entry["retry_of"] = check("collection-[a-f0-9]{32}", manifest["retry_of"])
                 if state["status"] in ("candidate", "no-match"):
                     rows = load(item / (name + ".json"))
+                    reference = str((item / (name + ".json")).relative_to(root))
+                    if "sha256" in state:
+                        require(result["files"][reference] == state["sha256"], "source receipt digest mismatch")
                     require(isinstance(rows, list) and len(rows) == state["rows"]
                             and bool(rows) == (state["status"] == "candidate"), "count mismatch")
                     entry["rows"] = len(rows)
