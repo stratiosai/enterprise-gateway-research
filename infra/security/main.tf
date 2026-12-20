@@ -27,6 +27,16 @@ variable "enabled" {
   type        = bool
   default     = false
 }
+variable "workspace_review_file" {
+  description = "Private Sentinel workspace readback for an enabled operational rule."
+  type        = string
+  default     = null
+}
+variable "workspace_review_sha256" {
+  description = "Reviewed SHA-256 of the referenced workspace readback."
+  type        = string
+  default     = null
+}
 variable "proof" {
   type = object({
     run          = string
@@ -84,8 +94,27 @@ data "azapi_resource" "onboarding" {
   name      = "default"
 }
 
+data "azapi_resource" "source_component" {
+  for_each               = var.enabled && var.proof == null ? var.source_components : toset([])
+  type                   = "Microsoft.Insights/components@2020-02-02"
+  resource_id            = each.value
+  response_export_values = ["location", "properties.WorkspaceResourceId"]
+  lifecycle {
+    postcondition {
+      condition = try(
+        lower(self.output.properties.WorkspaceResourceId) == lower(var.workspace_id) &&
+        lower(self.output.location) == lower(var.workspace_region),
+        false
+      )
+      error_message = "The observed Application Insights component must still route to the approved regional workspace."
+    }
+  }
+}
+
 locals {
-  suffix = var.proof == null ? "operational" : var.proof.request_id
+  suffix                 = var.proof == null ? "operational" : var.proof.request_id
+  workspace_review_bytes = var.workspace_review_file == null ? "" : try(file(var.workspace_review_file), "")
+  workspace_review       = try(jsondecode(local.workspace_review_bytes), null)
   query = templatefile("${path.module}/gateway-denials.kql.tftpl", {
     source_resources = jsonencode(sort([for id in var.source_components : lower(id)]))
     tenant_id        = lower(var.tenant_id)
@@ -129,8 +158,23 @@ resource "azapi_resource" "gateway_denials" {
       }]
     }
   }
-  depends_on = [data.azapi_resource.onboarding]
+  depends_on = [data.azapi_resource.onboarding, data.azapi_resource.source_component]
   lifecycle {
+    precondition {
+      condition = !var.enabled || var.proof != null ? true : try(
+        sha256(local.workspace_review_bytes) == var.workspace_review_sha256 &&
+        local.workspace_review.workspace_configuration_review_matched == true &&
+        lower(local.workspace_review.tenant) == lower(var.tenant_id) &&
+        lower(local.workspace_review.target) == lower(var.workspace_id) &&
+        lower(local.workspace_review.workspaces[lower(var.workspace_id)].workspace.region) == lower(var.workspace_region) &&
+        toset([for source in local.workspace_review.target_sources : lower(source.id)]) ==
+        toset([for source in var.source_components : lower(source)]) &&
+        timecmp(local.workspace_review.observed_utc, plantimestamp()) <= 0 &&
+        timecmp(local.workspace_review.observed_utc, timeadd(plantimestamp(), "-24h")) >= 0,
+        false
+      )
+      error_message = "An enabled operational rule requires a reviewed workspace inventory for the exact tenant, target, region and source components from the past 24 hours."
+    }
     precondition {
       condition = var.proof == null ? true : length(var.source_components) == 1 && alltrue([
         for id in var.source_components :

@@ -2,9 +2,27 @@
 
 Use a dedicated, already-onboarded Sentinel workspace approved for the gateway's regional log data. The Terraform root reads the workspace, verifies its region, and reads Sentinel onboarding. Its managed resource is one scheduled analytics rule. It defaults to disabled and uses a separate Terraform state. Configure the SOC's approved private state backend for a long-lived rule. Use separate private state for an isolated lab. [Sentinel onboarding readback](https://learn.microsoft.com/en-us/rest/api/securityinsights/sentinel-onboarding-states?view=rest-securityinsights-2025-09-01) · [Scheduled rule schema](https://learn.microsoft.com/en-us/azure/templates/microsoft.securityinsights/2025-09-01/alertrules)
 
+## Inventory the current workspace and Defender role
+
+Use the read-only command with explicitly approved subscription and workspace IDs. Omit `--workspace` for bounded workspace discovery in those subscriptions. Add source components and a target to check their actual regional routing. The inventory reports ARM onboarding, connector kinds and analytics rule counts. It preserves denied reads and empty Azure results. Azure onboarding alone leaves the Defender portal primary and secondary roles unresolved. [Defender workspace roles](https://learn.microsoft.com/en-us/azure/sentinel/microsoft-sentinel-onboard#change-the-primary-workspace)
+
+```sh
+umask 077
+python3 scripts/sentinel_inventory.py --tenant "$APPROVED_TENANT" \
+  --subscription "$SECURITY_SUBSCRIPTION" --subscription "$GATEWAY_SUBSCRIPTION" \
+  --workspace "$APPROVED_WORKSPACE" --workspace "$CURRENT_DEFENDER_PRIMARY" \
+  --target "$APPROVED_WORKSPACE" --source-component "$SOURCE_APP_INSIGHTS" \
+  --defender-roles "$PRIVATE_DEFENDER_WORKSPACE_ROLES" \
+  --defender-roles-sha256 "$APPROVED_DEFENDER_ROLES_SHA256" --out "$PRIVATE_WORKSPACE_REVIEW"
+```
+
+The SOC owner records `tenant_id`, UTC `observed_at`, and `workspaces` with exact ARM `id`, `role` (`primary`, `secondary` or `disconnected`) and a private `source_reference` from Defender workspace settings. Include each subscription and workspace only once if the target and primary are the same. The readback verifies the App Insights workspace link and region for every listed source. It cannot prove ingestion or incident routing until those are measured. [Application Insights workspace linkage](https://learn.microsoft.com/azure/azure-monitor/app/separate-resources)
+
+For an **enabled operational rule**, set `workspace_review_file` and `workspace_review_sha256` in the private Terraform inputs. The plan checks the receipt's reviewed hash, tenant, exact target workspace, region, source set and age. It also reads the current source destinations so post-review routing drift stops the plan. Disabled plans and the exact disposable proof retain their separate validation paths. The review command and this root leave the tenant's primary workspace and connector configuration under existing SOC ownership.
+
 ## Prepare and validate
 
-1. Use the [tenant preflight](../../docs/tenant-preflight.md) with the exact workspace ARM ID. Confirm Sentinel onboarding, the authorized region and retention, the effective operator roles, and who will review the test incident. Confirm applicable ingestion and Sentinel charges before a live run, with the $25 and $50 spend alerts active for the disposable workload.
+1. Use the [tenant preflight](../../docs/tenant-preflight.md) and workspace inventory with the exact workspace ARM ID. Confirm Sentinel onboarding, the authorized region and retention, the effective operator roles, and who will review the test incident. Confirm applicable ingestion and Sentinel charges before a live run, with the $25 and $50 spend alerts active for the disposable workload.
 2. In private Terraform inputs set `tenant_id`, `subscription_id`, `workspace_id`, `workspace_region`, and `source_components` to the approved full App Insights resource IDs. Review that their gateway traces and native APIM logs land in the selected workspace. Check the rule query against the effective tables and permissions in that workspace.
 3. Run init, validate and the mocked tests. Save and review the real plan before apply. Confirm it contains the single analytics rule on the approved target.
 

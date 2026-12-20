@@ -10,6 +10,18 @@ override_data {
   }
 }
 
+override_data {
+  target = data.azapi_resource.source_component
+  values = {
+    output = {
+      location = "eastus"
+      properties = {
+        WorkspaceResourceId = "/subscriptions/11111111-1111-1111-1111-111111111111/resourceGroups/rg-test/providers/Microsoft.OperationalInsights/workspaces/test-logs"
+      }
+    }
+  }
+}
+
 variables {
   tenant_id         = "22222222-2222-2222-2222-222222222222"
   subscription_id   = "11111111-1111-1111-1111-111111111111"
@@ -85,4 +97,13 @@ run "reject_outside_proof_window" {
   }
 
   expect_failures = [var.proof]
+}
+run "enabled_operational_rule_requires_the_bound_workspace_review" {
+  command = plan
+
+  variables {
+    enabled = true
+  }
+
+  expect_failures = [azapi_resource.gateway_denials]
 }
