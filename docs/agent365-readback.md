@@ -102,7 +102,19 @@ The capture reads the published route endpoints and the one-unit Basic v2 gatewa
 
 ### Reconcile the independent sources
 
-Use `capture-binding.json` as the starting binding. Add the reviewed operator app ID and drill window. Copy the phase snapshots and client projections into the verifier input. Obtain policy writes from Activity Log, gateway rows from APIM, and Catalog execution receipts using the [scoped attempt query](../queries/protected-read/agent365-catalog-attempts.kql). The client’s attempt ID is logged after tool authorization and joined to the gateway and backend decision IDs for successful calls. Independently establish ingestion completeness before recording zero executions. An empty log query alone leaves the negative case open.
+Run the collector while the disposable workspace is still available. Choose a UTC cutoff after the last response and no more than two hours after the baseline snapshot. Use the approved Agent 365 policy-operator application ID. The collector reads successful policy changes from Activity Log and queries the exact workspace and request IDs in the [APIM projection](../queries/protected-read/agent365-gateway-attempts.kql) and [Catalog projection](../queries/protected-read/agent365-catalog-attempts.kql). The Catalog tool logs the synthetic attempt ID after authorization so the collector can join successful calls to their gateway and backend decision references. [Azure Activity Log field selection](https://learn.microsoft.com/en-us/cli/azure/monitor/activity-log#az-monitor-activity-log-list)
+
+```sh
+umask 077
+python3 scripts/collect_agent365_block.py --run "$RUN" \
+  --operator-app-id "$APPROVED_OPERATOR_APP_ID" --cutoff "$COLLECTION_END_UTC" \
+  --watermark "$PRIVATE_SOURCE_COMPLETENESS" --watermark-sha256 "$APPROVED_COMPLETENESS_SHA256" \
+  --out "$NEW_PRIVATE_COLLECTION_DIRECTORY"
+```
+
+The workspace owner records `run`, exact Catalog ARM `resource`, workspace ARM `workspace_id`, UTC `window_start`, UTC `complete_through` and a `source_reference` for independent, reviewed ingestion completeness. The watermark must span the verified execution window. Omitting both watermark arguments collects diagnostic evidence and leaves backend counts unresolved. An empty Catalog query alone cannot prove zero executions. Recollect delayed sources into a new private directory without replaying any client requests. Each collection keeps its sanitized sources, input hashes, generated binding, projection and verification result.
+
+To review the resulting packet again, pass its generated `binding.json` and `projection.json` to the standalone verifier. For an independent manual projection, populate the arrays below from approved sources and use `capture-binding.json` as the starting binding.
 
 ```sh
 umask 077

@@ -1,0 +1,6 @@
+ApiManagementGatewayLogs
+| where $window and _ResourceId =~ '$gateway'
+| where ApiId in ("catalog", "agent365-control") and tolower(CorrelationId) in (dynamic($ids))
+| project request_id=tolower(CorrelationId), api_id=ApiId, gateway=_ResourceId, http_status=ResponseCode,
+          sent_backend=isnotempty(BackendMethod) or isnotempty(BackendUrl), utc=TimeGenerated
+| take 65
