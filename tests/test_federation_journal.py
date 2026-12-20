@@ -45,6 +45,8 @@ class FederationJournalTest(unittest.TestCase):
             intent, row = self.call(slot, index, outcome=outcome, unmatched=True)
             if outcome == "not_invoked":
                 row["tool_arguments"] = None
+            else:
+                row["case_ref"] = test_federation.ident(998)
             intents[intent["attempt_id"]] = intent
             receipts[intent["attempt_id"]] = journal.normalize(intent, row, "source", self.pair,
                                                                self.now + timedelta(seconds=1))
@@ -53,6 +55,13 @@ class FederationJournalTest(unittest.TestCase):
         self.assertEqual(len(bundle["attempts"]), 19)
         self.assertEqual(len(bundle["setup_interruptions"]), 1)
         self.assertNotIn("tool_arguments", bundle["attempts"][0])
+        retry = next(row for row in bundle["attempts"] if not row["primary"])
+        recovered_id = test_federation.ident(999)
+        link = {"attempt_id": retry["attempt_id"], "case_ref": retry["case_ref"], "request_id": recovered_id,
+                "observation_sha256": "source"}
+        repaired = journal.export(self.plan, intents, receipts, selection, {retry["attempt_id"]: link})
+        self.assertEqual(next(row for row in repaired["attempts"] if not row["primary"])["request_id"], recovered_id)
+        self.assertIsNone(receipts[retry["attempt_id"]]["attempt"]["request_id"])
         intents[next(iter(intents))] |= {"slot": "wrong"}
         with self.assertRaisesRegex(ValueError, "reviewed identity"):
             journal.export(self.plan, intents, receipts, selection)

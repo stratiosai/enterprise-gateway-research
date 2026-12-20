@@ -210,6 +210,14 @@ python3 scripts/scenario.py federation journal --pair-dir "$HANDOFF_DIR" \
 
 Use the client-side fields in the attempts table below for the private observation, with `tool_arguments` from the actual recorded invocation in place of `arguments_sha256`. The journal calculates the digest and stores a hash of the source projection. Supply `started_utc` and `finished_utc` within the leased run. The journal assigns `slot` from the intent and `primary` from the reviewed JSON map of all 18 slot names to selected attempt UUIDs. A request with no returned correlation reference can be recorded as an unmatched retry. A setup interruption with no invocation uses `protocol_result` set to `not_invoked`, carries a source reference, and keeps request ID, case reference, status and tool arguments empty. Setup interruptions remain in a separate audit list. Unknown outcomes after an intent stay unresolved until the operator recovers and records the source evidence. Export stops when an intent has no result, a primary is missing, or selected calls and observed arguments differ from the reviewed plan.
 
+If a client retained the case reference but missed the gateway request ID, run the bounded recovery before exporting the journal. This reads only the approved local Application Insights workspace. It requires one matching APIM tool decision for the original case reference, route, actor, OAuth client, tool, canonical arguments, role, policy revision and observed call window. A missing or ambiguous result leaves the original gap open. A recovery writes a separate receipt and preserves the original observation. Re-export the attempts and re-run the gateway and backend collectors using that export. The recovered ID still needs the independent decision, transport, backend and native source checks, and cannot turn a failed client observation into a successful primary.
+
+```sh
+python3 scripts/scenario.py federation journal --pair-dir "$HANDOFF_DIR" \
+  --native-settings-receipt "$SETTINGS_RECEIPT" --journal "$PRIVATE_JOURNAL" \
+  recover --attempt-id "$UNMATCHED_ATTEMPT_ID" --collection "$COLLECTION_DIR/azure.json"
+```
+
 ### Bundle fields and provenance
 
 The bundle is a JSON object with `environment` from the binding and the three arrays below. Use lowercase APIM resource IDs and canonical UUID strings for binding-derived IDs. Each `source_ref` points to the raw record, private query result, or scoped evidence object underpinning that specific observation. The verifier requires separate references from the client, gateway and independent backend.

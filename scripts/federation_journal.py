@@ -8,7 +8,9 @@ from uuid import uuid4
 
 from agent_audit import load_private
 from federation import CASES, CLIENTS, GATEWAYS, arguments_digest, guid, make_plan, require, timestamp
+from federation_azure import recover_request
 from scenario import checkpoint_once, run_lock, utc
+from tenant_preflight import ReadFailure
 
 ATTEMPT_FIELDS = ("surface", "actor_id", "client_id", "connection_ref", "tool", "arguments_sha256")
 
@@ -67,17 +69,19 @@ def normalize(intent, observed, observed_sha, pair, now):
             "started_utc": start.isoformat(), "finished_utc": end.isoformat()}
 
 
-def export(plan, intents, records, selected):
+def export(plan, intents, records, selected, recoveries=None):
     require(set(selected) == set(plan["cases"]) and set(intents) == set(records),
             "record every started attempt and choose one primary per planned case")
     choices = {slot: guid(attempt) for slot, attempt in selected.items()}
+    recoveries = recoveries or {}
     require(len(set(choices.values())) == len(choices) and set(choices.values()) <= set(records),
             "primary choices must point to distinct recorded attempts")
+    require(set(recoveries) <= set(records), "recovery references an unknown attempt")
     attempts, interruptions, requests, cases = [], [], set(), set()
     for attempt_id, receipt in sorted(records.items(), key=lambda item: (timestamp(item[1]["started_utc"]), item[0])):
         if "interruption" in receipt:
             stopped = receipt["interruption"]
-            require(attempt_id not in choices.values() and stopped["attempt_id"] == attempt_id
+            require(attempt_id not in recoveries and attempt_id not in choices.values() and stopped["attempt_id"] == attempt_id
                     and stopped["slot"] == intents[attempt_id]["slot"], "setup interruption cannot be a primary call")
             interruptions.append(stopped | {"observation_sha256": receipt["observation_sha256"]})
             continue
@@ -87,6 +91,13 @@ def export(plan, intents, records, selected):
         require(attempt["attempt_id"] == attempt_id and slot == intents[attempt_id]["slot"]
                 and all(attempt[key] == case[key] for key in ATTEMPT_FIELDS),
                 "recorded attempt differs from the reviewed identity, connection or actual tool contract")
+        if attempt_id in recoveries:
+            link = recoveries[attempt_id]
+            require(attempt["request_id"] is None and link["attempt_id"] == attempt_id
+                    and guid(link["case_ref"]) == guid(attempt["case_ref"])
+                    and link["observation_sha256"] == receipt["observation_sha256"],
+                    "recovery differs from the original unmatched observation")
+            attempt = attempt | {"request_id": guid(link["request_id"])}
         request, case_ref = attempt["request_id"], attempt["case_ref"]
         if request is not None:
             require(request not in requests and case_ref not in cases, "request or case reference was reused across attempts")
@@ -123,6 +134,9 @@ def main(argv=None):
     start.add_argument("--session", required=True)
     record = actions.add_parser("record")
     record.add_argument("--observation", type=Path, required=True)
+    recover = actions.add_parser("recover")
+    recover.add_argument("--attempt-id", required=True)
+    recover.add_argument("--collection", type=Path, required=True)
     seal = actions.add_parser("export")
     seal.add_argument("--primary", type=Path, required=True)
     seal.add_argument("--out", type=Path, required=True)
@@ -135,6 +149,7 @@ def main(argv=None):
             journal.mkdir(mode=0o700)
             (journal / "intents").mkdir(mode=0o700)
             (journal / "results").mkdir(mode=0o700)
+            (journal / "recoveries").mkdir(mode=0o700)
             checkpoint_once(journal / "binding.json", hashes)
             return 0
         with run_lock(journal):
@@ -151,10 +166,28 @@ def main(argv=None):
                 require(not destination.exists(), "this attempt already has an immutable observation")
                 receipt = normalize(intent, observed, digest, pair, utc())
                 checkpoint_once(destination, receipt)
+            elif args.action == "recover":
+                attempt_id = guid(args.attempt_id)
+                receipt = load_private(journal / "results" / f"{attempt_id}.json")[0]
+                collection, collection_hash = load_private(args.collection)
+                for side, source in collection["routes"].items():
+                    require(all(source[key].lower() == pair["routes"][side][key].lower()
+                                for key in ("workspace_id", "insights_id")),
+                            "collection points to a different destination than the verified handoff")
+                directory = journal / "recoveries"
+                directory.mkdir(mode=0o700, exist_ok=True)
+                destination = directory / f"{attempt_id}.json"
+                require(not directory.is_symlink() and not destination.exists(),
+                        "use the original recovery directory and retain any previous recovery receipt")
+                link = recover_request(plan, collection, receipt)
+                checkpoint_once(destination, link | {"collection_sha256": collection_hash})
             else:
                 selected, selected_sha = load_private(args.primary)
-                result = export(plan, entries(journal / "intents"), entries(journal / "results"), selected)
+                result = export(plan, entries(journal / "intents"), entries(journal / "results"), selected,
+                                entries(journal / "recoveries"))
                 checkpoint_once(args.out, result | {"journal_inputs": hashes, "primary_selection_sha256": selected_sha})
+    except ReadFailure as error:
+        parser.exit(2, f"Federation journal Azure read stopped: {error.state}\n")
     except (OSError, KeyError, ValueError, TypeError, AttributeError) as error:
         parser.exit(2, f"Federation journal stopped: {error}\n")
     return 0

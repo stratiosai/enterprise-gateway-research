@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 import test_federation
 from federation import reconcile
-from federation_azure import collect, normalize, scopes
+from federation_azure import collect, normalize, recover_request, scopes
 from scenario import utc
 
 
@@ -69,6 +69,40 @@ class FederationAzureTest(unittest.TestCase):
         receipts, gaps = normalize("platform", {rid: expected}, rows)
         self.assertEqual(receipts, [])
         self.assertIn("native MCP tool dimension", gaps[rid])
+
+    def test_recovers_only_one_request_for_the_original_role_and_case(self):
+        _, expected_id, rows = self.rows(0)
+        attempt = self.bundle["attempts"][0] | {"request_id": None}
+        started, finished = utc() - timedelta(minutes=18), utc() - timedelta(minutes=12)
+        row = rows["decision"][0] | {"TimeGenerated": (started + timedelta(minutes=1)).isoformat()}
+        matches = [row]
+        receipt = {"attempt": attempt, "started_utc": started.isoformat(), "finished_utc": finished.isoformat(),
+                   "observation_sha256": "a" * 64}
+        env = {"LAB_TENANT": test_federation.ident(1), "LAB_PLATFORM_SUBSCRIPTION": test_federation.ident(4),
+               "LAB_DOMAIN_SUBSCRIPTION": test_federation.ident(5)}
+
+        def azure(*args):
+            self.assertEqual(args[-1] if args[0] != "monitor" else args[args.index("--subscription") + 1], env["LAB_PLATFORM_SUBSCRIPTION"])
+            if args[:2] == ("account", "show"):
+                return {"id": env["LAB_PLATFORM_SUBSCRIPTION"], "tenantId": env["LAB_TENANT"],
+                        "state": "Enabled", "environmentName": "AzureCloud"}
+            if args[:2] == ("resource", "show"):
+                return {"id": args[3], "properties": {"customerId": test_federation.ident(600),
+                                                       "WorkspaceResourceId": self.config["routes"]["platform"]["workspace_id"]}}
+            kql = args[args.index("--analytics-query") + 1]
+            self.assertIn(attempt["case_ref"], kql)
+            self.assertNotIn(expected_id, kql)
+            return matches
+
+        with patch.dict("os.environ", env):
+            result = recover_request(self.plan, self.config, receipt, query=azure)
+            self.assertEqual(result["request_id"], expected_id)
+            matches.append(row)
+            with self.assertRaisesRegex(ValueError, "exactly one"):
+                recover_request(self.plan, self.config, receipt, query=azure)
+            matches[:] = [row | {"roles": '["Mcp.Analyst"]'}]
+            with self.assertRaisesRegex(ValueError, "wrong role"):
+                recover_request(self.plan, self.config, receipt, query=azure)
 
     def test_collection_reads_only_two_bound_workspaces_and_exact_requests(self):
         selected = [self.bundle["attempts"][0], self.bundle["attempts"][9]]

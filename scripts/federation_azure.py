@@ -1,5 +1,6 @@
 """Collect exact APIM federation decisions from the two approved lab gateways."""
 import json
+import os
 import re
 from datetime import timedelta
 
@@ -42,18 +43,20 @@ def scopes(plan, config):
     return start, end, routes
 
 
-def queries(scope, start, end, request_ids):
+def queries(scope, start, end, request_ids, *, case_ref=None):
     ids = json.dumps(sorted(request_ids))
     time_filter = f"TimeGenerated between (datetime({start.isoformat()}) .. datetime({end.isoformat()}))"
     gateway = scope["gateway_id"]
     insights = scope["insights_id"]
+    decision_filter = (f'where tostring(a.clientCaseRef) =~ "{guid(case_ref)}"' if case_ref is not None
+                       else f"where rid in (dynamic({ids}))")
     return {
         "decision": f"""AppTraces
 | where {time_filter} and _ResourceId =~ '{insights}' and Message == 'mcp.decision'
 | extend a=parse_json(tostring(Properties.audit))
 | where tostring(a.gatewayResourceId) =~ '{gateway}'
 | extend rid=tolower(tostring(a.requestId))
-| where rid in (dynamic({ids}))
+| {decision_filter}
 | project TimeGenerated, rid, OperationId, ParentId,
   gateway_id=tolower(tostring(a.gatewayResourceId)), subscription_id=tostring(a.gatewaySub),
   tenant_id=tostring(a.tid), actor_id=tostring(a.userOid), client_id=tostring(a.clientId),
@@ -96,6 +99,50 @@ def queries(scope, start, end, request_ids):
   forwarded=isnotempty(BackendMethod) or isnotempty(BackendUrl)
 | take {MAX_ROWS + 1}""",
     }
+
+
+def recover_request(plan, collection, receipt, *, query=call):
+    """Resolve an already observed case reference with an unambiguous APIM policy trace."""
+    attempt = receipt["attempt"]
+    start, end, targets = scopes(plan, collection)
+    case = plan["cases"][attempt["slot"]]
+    require(attempt["request_id"] is None and attempt.get("case_ref") is not None,
+            "recovery requires the original case reference and a missing gateway request ID")
+    require(guid(os.environ["LAB_TENANT"]) == case["tenant_id"] and all(
+        row["subscription_id"] == guid(os.environ[f"LAB_{side.upper()}_SUBSCRIPTION"])
+        for side, row in targets.items()), "recovery is outside the approved lab subscriptions")
+    fields = ("surface", "actor_id", "client_id", "connection_ref", "tool", "arguments_sha256")
+    match_fields(case, attempt, fields, "attempt")
+    scope = targets[case["route"]]
+    require(scope["workspace_subscription"] == scope["subscription_id"],
+            "request recovery requires the local route workspace")
+    subscription = scope["subscription_id"]
+    verify_account({"subscription_id": subscription, "tenant_id": scope["tenant_id"]},
+                   query("account", "show", "--subscription", subscription))
+    start = max(start, timestamp(receipt["started_utc"]))
+    end = min(end, timestamp(receipt["finished_utc"]))
+    require(start < end, "the attempt and closed collection window do not overlap")
+    workspace = query("resource", "show", "--ids", scope["workspace_id"], "--subscription", subscription)
+    component = query("resource", "show", "--ids", scope["insights_id"], "--subscription", subscription)
+    require(workspace["id"].lower() == scope["workspace_id"] and component["id"].lower() == scope["insights_id"]
+            and component["properties"]["WorkspaceResourceId"].lower() == scope["workspace_id"],
+            "the approved Insights component no longer routes to the local workspace")
+    ref = guid(attempt["case_ref"])
+    kql = queries(scope, start, end, (), case_ref=ref)["decision"]
+    rows = query("monitor", "log-analytics", "query", "--subscription", subscription,
+                 "-w", guid(workspace["properties"]["customerId"]), "--analytics-query", kql, "--timespan", "P30D")
+    require(isinstance(rows, list) and len(rows) == 1, "case reference lacks exactly one scoped APIM policy decision")
+    decision = rows[0]
+    fields = ("gateway_id", "subscription_id", "tenant_id", "actor_id", "client_id", "audience", "tool",
+              "policy_revision", "arguments_sha256")
+    match_fields(case, decision, fields, "recovered policy trace")
+    require(guid(decision["case_ref"]) == ref and decision["operation"] == "tools/call"
+            and start <= timestamp(decision["TimeGenerated"]) <= end
+            and json.loads(decision["roles"]) == ["Mcp." + case["role"].title()],
+            "recovered policy trace has the wrong role, case reference or time")
+    return {"attempt_id": guid(attempt["attempt_id"]), "request_id": guid(decision["rid"]), "case_ref": ref,
+            "observation_sha256": receipt["observation_sha256"], "policy_source": decision,
+            "workspace_id": scope["workspace_id"]}
 
 
 def normalize(route, expected, data):
