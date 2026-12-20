@@ -1,0 +1,10 @@
+// Use the approved component and an elapsed UTC window with known probe traffic.
+AppTraces
+| where TimeGenerated >= datetime(<start-utc>) and TimeGenerated < datetime(<end-utc>)
+| where _ResourceId =~ "<app-insights-arm-id>" and Message == "mcp.lifecycle"
+| extend a = parse_json(tostring(Properties.audit))
+| where tostring(a.runId) == "<run-id>" and tostring(a.policyVersion) == "<policy-revision>"
+| extend ingest_seconds = datetime_diff("second", ingestion_time(), TimeGenerated)
+| summarize events=count(), measured=countif(isnotnull(ingest_seconds)),
+            p95_seconds=percentile(ingest_seconds, 95), max_seconds=max(ingest_seconds)
+    by bin(TimeGenerated, 5m), route=tostring(a.route), stage=tostring(a.stage)

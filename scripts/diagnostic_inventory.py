@@ -10,7 +10,7 @@ from tenant_preflight import ARM, ReadFailure, WORKSPACE, call, read_list
 
 API_VERSION = "2021-05-01-preview"
 RESOURCE = re.compile(r"/subscriptions/([a-f0-9-]{36})/resourcegroups/[a-z0-9_.()-]{1,90}"
-                      r"/providers/([a-z.]+/[a-z0-9]+/[a-z0-9_.()-]{1,90})(/tableservices/default)?")
+                      r"/providers/([a-z.]+/[a-z0-9]+/[a-z0-9_.()-]{1,90})(/(?:table|blob)services/default)?")
 PROFILES = {
     "microsoft.apimanagement/service": ("Dedicated", {"GatewayLogs"}),
     "microsoft.network/applicationgateways": ("Dedicated", {"ApplicationGatewayAccessLog", "ApplicationGatewayFirewallLog"}),
@@ -19,6 +19,7 @@ PROFILES = {
     "microsoft.keyvault/vaults": ("AzureDiagnostics", {"AuditEvent"}),
     "microsoft.cognitiveservices/accounts": ("AzureDiagnostics", {"Audit", "AzureOpenAIRequestUsage"}),
     "microsoft.storage/storageaccounts/tableservices/default": ("AzureDiagnostics", {"StorageWrite", "StorageDelete"}),
+    "microsoft.storage/storageaccounts/blobservices/default": ("Dedicated", {"StorageRead", "StorageWrite", "StorageDelete"}),
 }
 
 

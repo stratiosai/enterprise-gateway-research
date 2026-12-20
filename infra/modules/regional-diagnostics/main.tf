@@ -40,7 +40,7 @@ locals {
     "ApplicationGatewayAccessLog", "ApplicationGatewayFirewallLog",
     "AZFWApplicationRule", "AZFWNetworkRule", "AZFWDnsQuery",
     "ContainerAppConsoleLogs", "ContainerAppSystemLogs",
-    "AuditEvent", "Audit", "AzureOpenAIRequestUsage", "StorageWrite", "StorageDelete",
+    "AuditEvent", "Audit", "AzureOpenAIRequestUsage", "StorageRead", "StorageWrite", "StorageDelete",
   ])
 }
 
