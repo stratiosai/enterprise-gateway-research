@@ -137,6 +137,16 @@ Terraform verified empty state and absence of `rg-eg-a8ae34966af0` at 15:18:51 U
 
 At 15:21 UTC, the Azure Cost Management query across the nine campaign reservation groups returned $1.03 in posted charges before tax. The latest charges could still arrive. The optional D2ls v6 is now wired into Terraform with NVMe, exact size and image verification, and an estimate that binds compute time and OS disk to that size. The mocked Terraform plan and live read-only quota and image checks passed. The refreshed two-hour estimate was $8.53. A dry run of the campaign guard rejected adding that amount to the existing $49.95. No resources were deployed for this preflight.
 
+## Live Standard v2 end-to-end private network proof
+
+On December 20, run `eg-7dda85678b3f` used one Standard v2 APIM unit and one disposable `Standard_D2ls_v6` inside VM in Post Proof Development, East US. Before any workload apply, Azure confirmed USD email notifications at $25, $50, and $100. The reviewed two-hour estimate was **$8.53**. The earlier campaign estimate stop had been removed from the deployment path.
+
+The exact Terraform output snapshot bound two approved private endpoints, APIM outbound VNet integration, a private Blob origin and the disabled public gateway path. The VM used Azure Private DNS to resolve both intended IPv4 addresses, validated TLS, and received **HTTP 200** for the empty synthetic Blob container through APIM's managed identity. From outside the VNet, the same route returned **HTTP 403** with Azure's explicit public-network-disabled reason. All three source receipts reconcile to one output digest.
+
+Azure CLI wrapped the serial log in an escaped byte representation. The updated parser recovered the original nonce-bound VM record. The corrected verifier then captured the inside and outside receipts against the original live run and indexed five files by SHA-256 before teardown. The redundant original polling process was interrupted to start scoped cleanup promptly.
+
+Terraform finished teardown at 19:21:23 UTC. Independent Azure readback confirmed the group and soft-deleted gateway were absent. Both Terraform states were empty. No tagged disposable groups or resources remained in either approved subscription. At 19:21 UTC, the campaign reported **$1.03 posted before tax** and **$0 in active deployment estimates**. The new trial had no posted cost row yet.
+
 ## Live Sentinel configuration fixture
 
 Run `eg-0f3d8b062d7a` used Post Proof Development in East US. The budget readback verified both $25 and $50 actual-spend alerts. The paid-rate contingency reserved $1.65 for two daily quota periods with a 25% allowance. No ingestion was planned. Terraform applied one workspace, its Sentinel onboarding state, and a disabled scheduled rule with incident creation off. ARM readback independently verified `PerGB2018`, 30 days of retention, a 0.1 GB daily quota, disabled public ingestion and shared-key authentication, enabled Sentinel workspace onboarding, and zero data connectors. The fixture verifies control-plane configuration. A fresh protected APIM denial, real Sentinel incident and Defender portal readback remain separate acceptance checks.
