@@ -47,11 +47,11 @@
         if (parameters == null || (string)parameters["name"] != "read_record") { return "unapproved_tool"; }
         var args = parameters["arguments"] as JObject;
         if (args == null || args.Count != 1 || (string)args["record_id"] != "R") { return "invalid_arguments"; }
-        return "allow";
+        return "allow_read_record";
       } catch { return "invalid_request"; }
     }' />
     <choose>
-      <when condition='@((string)context.Variables["catalog-decision"] != "allow")'>
+      <when condition='@((string)context.Variables["catalog-decision"] != "allow" &amp;&amp; (string)context.Variables["catalog-decision"] != "allow_read_record")'>
         <trace source="protected-mcp" severity="information">
           <message>Pre-forward rejection</message>
           <metadata name="request_id" value="@(context.RequestId.ToString())" />
@@ -88,6 +88,8 @@
       <metadata name="client_id" value='@(((Jwt)context.Variables["caller"]).Claims.GetValueOrDefault("azp", ""))' />
       <metadata name="gateway" value="${gateway_name}" />
       <metadata name="policy_revision" value="${policy_revision}" />
+      <metadata name="event" value="mcp_pre_forward_allow" />
+      <metadata name="tool_class" value='@((string)context.Variables["catalog-decision"] == "allow_read_record" ? "read_record" : "protocol_setup")' />
     </trace>
   </inbound>
   <backend>

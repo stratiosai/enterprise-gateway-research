@@ -48,3 +48,25 @@ python3 scripts/verify_sentinel.py --run "$RUN" --tenant "$TENANT" --subscriptio
 ```
 
 Export evidence, close only the designated test incident using the SOC procedure, then review and destroy the dedicated proof rule state. Verify the rule is absent before cleaning up the disposable gateway resources. Keep the live gate open if an approved workspace, linked alert, exact account, or timing evidence is unavailable.
+
+## Review additional detections without opening incidents
+
+Render the [versioned investigation query](operational-detections.kql) for one workspace and a completed UTC window of at most two hours. Add `--execute` to run the read-only query against that workspace after the SOC verifies access. The reviewer checks query semantics and false positives against retained or synthetic events before promoting a scheduled rule. The command never creates analytics rules, incidents or action groups. [Sentinel query and scheduling guidance](https://learn.microsoft.com/en-us/azure/sentinel/scheduled-rules-overview)
+
+```sh
+umask 077
+python3 scripts/sentinel_detections.py --binding "$PRIVATE_DETECTION_BINDING" \
+  --approved-binding-sha256 "$APPROVED_DETECTION_SHA256" --out "$NEW_PRIVATE_REVIEW_DIRECTORY"
+```
+
+The binding includes `tenant_id`, approved `subscriptions`, target `workspace`, UTC `start` and `end`, `denial_min` and `client_min`. Populate `routes` with exact App Insights `component`, APIM `gateway` and its approved `revision`. Supply exact `policy_ids` and `reviewed_changes` containing both `policy_id` and `correlation_id`. The compiler requires an explicit `approved_access` list of gateway, user object ID, OAuth client ID and tool combinations for that window. Supply the actual `expected_probes` with gateway, request ID, revision and UTC `sent_at` values. It rejects probes within five minutes of the cutoff.
+
+| Finding | Positive and negative controls |
+| --- | --- |
+| Unreviewed policy change | Compare a successful scoped policy update with an approved change and an unrelated resource update. Only the exact approved resource and correlation pair clears the change. |
+| Abnormal denials and unapproved tools | Compare unique denied requests with a repeated copy of one trace and an approved request. A duplicate trace contributes one decision. |
+| Cross-client activity | Compare one verified actor using distinct clients on the same route with the same request duplicated in ingest. Treat the result as review activity and tune the thresholds for legitimate multi-client use. |
+| Unexpected forwarded access or revision | Compare an exact approved combination against a forwarded request outside the access matrix or on a different revision. The query checks the gateway response and backend method. An HTTP 2xx still needs separate tool and business evidence. |
+| Expected telemetry missing | Compare an independently recorded, mature probe with a matching lifecycle response and a probe with no matching response in the query. Confirm source completeness before concluding that telemetry was lost. |
+
+Use Azure Activity Log, gateway logs and App Insights coverage checks before interpreting an empty result. The tool caps the review at 500 rows and asks for a narrower scope on overflow. Synthetic requests belong in a disposable workspace. An empty view, missing table, or generic authentication refusal does not establish that the tenant is free of unwanted access.
