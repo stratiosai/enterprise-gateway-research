@@ -44,6 +44,10 @@ The next implementation added the region-scoped cost estimator and resource-grou
 
 The Python suite passed 15 tests including ceiling, stale quote, region, lease and footprint checks. Two mocked Terraform tests passed for the $25/$50 alert configuration and refusal of a shared resource group. APIM is registered in the selected development subscription, and initial provider discovery listed East US. The secondary development subscription does not yet have APIM registered. A live budget and a protected MCP route remain unverified.
 
+## Federation provider readiness
+
+The later lab inventory verified APIM registered in Post Proof Development and unregistered in Local Missions Development. On December 19, 2026 Eastern time, the operator registered `Microsoft.ApiManagement` in Local Missions Development and read back `Registered`. Both subscriptions list East US for APIM and reported no active disposable gateway resource groups. This prepares the subscription control plane. The federation gateways still need a reviewed deployment.
+
 ## Live budget foundation
 
 On December 19, 2026 Eastern time, budget-only run `eg-001842c3d978` used Post Proof Development in East US. The reviewed Terraform plan created exactly one disposable resource group and its $50 monthly Azure Cost Management budget. The ARM readback showed USD and both enabled actual-spend notifications at 50% and 100%. The recipient matched the signed-in lab operator. This verifies configuration. No spend threshold was crossed to test email delivery.

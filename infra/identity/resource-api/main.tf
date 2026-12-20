@@ -14,6 +14,11 @@ variable "name" { type = string }
 variable "owner" { type = string }
 variable "scope" { type = string }
 variable "subjects" { type = map(string) }
+variable "subject_roles" {
+  type    = map(string)
+  default = {}
+}
+
 variable "downstream" {
   type    = object({ client_id = string, scope_id = string })
   default = null
@@ -30,6 +35,20 @@ resource "random_uuid" "gateway" {
 
 resource "random_uuid" "scope" {}
 resource "random_uuid" "role" {}
+
+locals {
+  subject_roles = length(var.subject_roles) == 0 ? {
+    for name in keys(var.subjects) : name => "Lab.Caller"
+  } : var.subject_roles
+  assigned_roles = length(var.subject_roles) == 0 ? ["Lab.Caller"] : sort(distinct(values(var.subject_roles)))
+  role_ids = merge({ (local.assigned_roles[0]) = random_uuid.role.result }, {
+    for name, role in random_uuid.additional_role : name => role.result
+  })
+}
+
+resource "random_uuid" "additional_role" {
+  for_each = toset(slice(local.assigned_roles, 1, length(local.assigned_roles)))
+}
 
 resource "azuread_application" "resource" {
   display_name     = var.name
@@ -48,12 +67,22 @@ resource "azuread_application" "resource" {
     }
   }
 
-  app_role {
-    allowed_member_types = ["User"]
-    description          = "Permit a delegated user to sign in to this lab API. The Records ACL makes a separate decision."
-    display_name         = "Lab caller"
-    id                   = random_uuid.role.result
-    value                = "Lab.Caller"
+  lifecycle {
+    precondition {
+      condition     = toset(keys(local.subject_roles)) == toset(keys(var.subjects))
+      error_message = "Supply one app role per approved subject."
+    }
+  }
+
+  dynamic "app_role" {
+    for_each = local.role_ids
+    content {
+      allowed_member_types = ["User"]
+      description          = app_role.key == "Lab.Caller" ? "Permit a delegated user to sign in to this lab API. The Records ACL makes a separate decision." : "Permit the assigned delegated caller to act as ${app_role.key} in the disposable MCP lab."
+      display_name         = app_role.key == "Lab.Caller" ? "Lab caller" : app_role.key
+      id                   = app_role.value
+      value                = app_role.key
+    }
   }
 
   dynamic "app_role" {
@@ -93,7 +122,7 @@ resource "azuread_service_principal" "resource" {
 resource "azuread_app_role_assignment" "caller" {
   for_each = var.subjects
 
-  app_role_id         = random_uuid.role.result
+  app_role_id         = local.role_ids[local.subject_roles[each.key]]
   principal_object_id = each.value
   resource_object_id  = azuread_service_principal.resource.object_id
 }
@@ -107,3 +136,5 @@ output "principal_id" { value = azuread_service_principal.resource.object_id }
 output "scope_id" { value = random_uuid.scope.result }
 
 output "gateway_role_id" { value = one(random_uuid.gateway[*].result) }
+
+output "user_role_ids" { value = local.role_ids }
