@@ -155,6 +155,14 @@ Both synthetic users changed their initial passwords and completed supported Ent
 
 Terraform removed the temporary app registrations and grants, then deleted the budget and resource group. At 19:57 UTC both Terraform roots were empty. An independent Azure read returned that the group was absent. Microsoft Graph verified zero active lab users, and cleanup removed both private credential files.
 
+## Protected-read deployment pause and teardown
+
+On December 20, run `eg-86266a82e59e` repeated the two signed Catalog token checks in Post Proof Development. Azure verified USD actual-spend notifications at $25, $50 and $100. The estimated two-hour Developer profile was $4.54. The operator interrupted M01.06 during provisioning of one Developer APIM unit. The Catalog MCP route, Container Apps runtime, authorization calls and evidence collection had yet to start.
+
+The interrupted Terraform create left the live APIM service outside Terraform state. Azure rejected immediate deletion with `ServiceLocked` while the service was activating. Cleanup removed the managed gateway dependencies and the generated Smart Detection action group. Graph independently confirmed zero active disposable subjects and cleanup removed their local credentials. After the APIM service reached `Succeeded`, Azure accepted a scoped deletion of the exact run-tagged instance at 20:41 UTC. Azure reported the instance deleted at 20:43 UTC and retains its standard recovery record. [APIM soft-delete behavior](https://learn.microsoft.com/en-us/azure/api-management/soft-delete)
+
+At 20:45 UTC the scoped Terraform cleanup confirmed the budget and resource group were gone and state was empty. A separate Azure CLI read confirmed the resource group was absent and both lab subscriptions had zero disposable gateway resource groups or tagged lab resources. Cost Management at 20:46 UTC reported $1.03 posted across the campaign before tax, with no posted charge yet for this run and no active estimate. Resume at M01.06 with a fresh lease, then run the combined M01.07 protected-read proof.
+
 ## Live Sentinel configuration fixture
 
 Run `eg-0f3d8b062d7a` used Post Proof Development in East US. The budget readback verified both $25 and $50 actual-spend alerts. The paid-rate contingency reserved $1.65 for two daily quota periods with a 25% allowance. No ingestion was planned. Terraform applied one workspace, its Sentinel onboarding state, and a disabled scheduled rule with incident creation off. ARM readback independently verified `PerGB2018`, 30 days of retention, a 0.1 GB daily quota, disabled public ingestion and shared-key authentication, enabled Sentinel workspace onboarding, and zero data connectors. The fixture verifies control-plane configuration. A fresh protected APIM denial, real Sentinel incident and Defender portal readback remain separate acceptance checks.
