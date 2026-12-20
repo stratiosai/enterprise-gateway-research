@@ -90,3 +90,86 @@ class ProtectedStageTest(unittest.TestCase):
         row["change"]["after"]["body"]["sku"]["name"] = "Standard"
         with self.assertRaisesRegex(ValueError, "Free API Center"):
             protected_stage.review(plan, "catalog-free", manifest, self.parameters)
+
+
+class FederationStageTest(unittest.TestCase):
+    def test_plan_chains_verified_identity_gateway_and_registry_receipt(self):
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+
+        manifest = {"run": "eg-123456789abc", "tenant_id": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+                    "subscription_id": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", "expires_at": "2026-12-20T03:00:00Z",
+                    "contact_email": "lab@example.invalid"}
+        clients = {name: {"client_id": f"{i:08x}-0000-0000-0000-000000000000"}
+                   for i, name in enumerate(protected_stage.CLIENTS, 1)}
+        identity = {
+            "tenant_id": manifest["tenant_id"], "catalog_app_id": "catalog", "catalog_principal_id": "catalog principal",
+            "catalog_gateway_role_id": "forward role", "clients": clients,
+        }
+        stages = {
+            "federation-identity": {"federation_identity": identity},
+            "federation-gateway": {"catalog": {"gateway_client_id": "managed application",
+                                              "gateway_principal_id": "managed principal"}},
+            "federation-runtime": {"bootstrap": {"registry": "fixture.azurecr.io"}},
+            "federation-publish-runtime": {"federation_backend": {"origin": "https://fixture.azurecontainerapps.io"}},
+        }
+        with TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            runtime = {"workload": None, "federation": None, "run": manifest["run"]}
+            protected_stage.write_once(directory / "federation-runtime.inputs.json", runtime)
+            receipt = {"run": manifest["run"], "subscription_id": manifest["subscription_id"],
+                       "registry": "fixture.azurecr.io", "digest": "sha256:" + "a" * 64}
+            protected_stage.write_once(directory / "federation-image.json", receipt)
+            with patch.object(protected_stage, "outputs", side_effect=lambda _, stage: stages[stage]):
+                origin_plan = protected_stage.stage_inputs(directory, manifest, "federation-publish-runtime", {})
+                gateway_plan = protected_stage.stage_inputs(directory, manifest, "federation-publish-gateway", {})
+                self.assertEqual(origin_plan["federation"]["digest"], receipt["digest"])
+                self.assertEqual(origin_plan["federation"]["gateway_client_id"], "managed application")
+                self.assertEqual(origin_plan["federation"]["clients"], gateway_plan["federation"]["client_ids"])
+                self.assertIsNone(gateway_plan["catalog_origin"])
+                self.assertEqual(gateway_plan["federation"]["origin"], "https://fixture.azurecontainerapps.io")
+                with self.assertRaisesRegex(ValueError, "accepts exactly"):
+                    protected_stage.stage_inputs(directory, manifest, "federation-publish-runtime", {"digest": "other"})
+                (directory / "federation-image.json").unlink()
+                protected_stage.write_once(directory / "federation-image.json", receipt | {"registry": "other.azurecr.io"})
+                with self.assertRaisesRegex(ValueError, "image receipt is outside"):
+                    protected_stage.stage_inputs(directory, manifest, "federation-publish-runtime", {})
+
+    def test_lab_boundary_and_run_mode_are_enforced(self):
+        import os
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from uuid import UUID
+
+        tenant, a, b, other = [str(UUID(int=i)) for i in range(1, 5)]
+        env = {"LAB_TENANT": tenant, "LAB_PLATFORM_SUBSCRIPTION": a, "LAB_DOMAIN_SUBSCRIPTION": b}
+        with patch.dict(os.environ, env), TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            manifest = {"tenant_id": tenant, "subscription_id": b}
+            protected_stage.scoped_federation_stage(directory, manifest, "federation-identity")
+            with self.assertRaisesRegex(ValueError, "outside"):
+                protected_stage.scoped_federation_stage(directory, manifest | {"subscription_id": other}, "federation-identity")
+            (directory / "identity.inputs.json").touch()
+            with self.assertRaisesRegex(ValueError, "separate run"):
+                protected_stage.scoped_federation_stage(directory, manifest, "federation-identity")
+
+    def test_route_review_and_cleanup_refuse_other_resources(self):
+        stage = "federation-publish-gateway"
+        manifest = {"run": "eg-123456789abc", "subscription_id": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+                    "region": "eastus"}
+        plan = {"variables": {}, "resource_changes": []}
+        for address in protected_stage.FEDERATION_CREATES[stage]:
+            kind = address.split(".", 1)[0]
+            row = ProtectedStageTest.change(kind, {})
+            row["address"] = address
+            plan["resource_changes"].append(row)
+        self.assertEqual(len(protected_stage.review(plan, stage, manifest, {})), 3)
+        plan["resource_changes"][0]["address"] = "azapi_resource.other"
+        with self.assertRaisesRegex(ValueError, "approved isolated resources"):
+            protected_stage.review(plan, stage, manifest, {})
+        row = plan["resource_changes"][0]
+        row.update(type="azapi_resource", change={
+            "actions": ["delete"], "before": {"id": protected_stage.rg_scope(manifest) + "/providers/test/x"},
+        })
+        with self.assertRaisesRegex(ValueError, "outside the federation route"):
+            protected_stage.review_removal({"resource_changes": [row]}, manifest, "detach", {}, federation=True)

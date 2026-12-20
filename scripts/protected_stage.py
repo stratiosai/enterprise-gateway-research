@@ -1,4 +1,4 @@
-"""Review and apply one cost-gated Terraform stage of a disposable protected-read run."""
+"""Review and apply a cost-gated stage of a disposable gateway run."""
 import argparse
 import json
 import os
@@ -9,6 +9,7 @@ import subprocess
 from datetime import timedelta
 
 import lab_cost
+from federation import CLIENTS
 import sentinel_fixture
 from scenario import (
     ROOT, RUNS, az, budget_scope, command, digest, guid, read, rg_scope,
@@ -62,13 +63,73 @@ CLOUD_PREREQUISITE = {
 }
 
 
+FEDERATION_STAGES = {
+    "federation-identity": ("infra/identity/federation", None, "identity", {"actors", "clients"}),
+    "federation-gateway": ("infra/lab/protected", "federation-identity", "gateway", set()),
+    "federation-runtime": ("infra/lab/runtime", "federation-gateway", "runtime", ROOT_FIELDS["runtime"]),
+    "federation-publish-runtime": ("infra/lab/runtime", "federation-runtime", "publish-runtime", set()),
+    "federation-publish-gateway": ("infra/lab/protected", "federation-publish-runtime", "publish-gateway", set()),
+}
+FEDERATION_RUNTIME_TYPES = TYPES["publish-runtime"] | {"azurerm_user_assigned_identity", "azapi_resource"}
+FEDERATION_ROUTE_TYPES = TYPES["publish-gateway"] - {"azurerm_api_management_backend"}
+FEDERATION_CREATES = {
+    "federation-publish-runtime": {
+        "azurerm_user_assigned_identity.federation[0]", "azapi_resource.federation_calls[0]",
+        "azurerm_role_assignment.federation_pull[0]", "azurerm_role_assignment.federation_read[0]",
+        "azurerm_role_assignment.federation_write[0]", "module.federation[0].azurerm_container_app.service",
+    },
+    "federation-identity": {
+        "module.federation.azuread_application.resource", "module.federation.azuread_application_identifier_uri.resource",
+        "module.federation.azuread_service_principal.resource", "module.federation.random_uuid.gateway[0]",
+        "module.federation.random_uuid.scope", "module.federation.random_uuid.role",
+        'module.federation.random_uuid.additional_role["Mcp.Reader"]',
+        *(f'module.federation.azuread_app_role_assignment.caller["{actor}"]' for actor in ("reader", "analyst")),
+        *(f'{kind}.client["{client}"]' for client in CLIENTS
+          for kind in ("azuread_application", "azuread_service_principal")),
+        *(f'{kind}["{client}/{actor}"]' for client in CLIENTS for actor in ("reader", "analyst")
+          for kind in ("azuread_app_role_assignment.sign_in", "azuread_service_principal_delegated_permission_grant.invoke")),
+    },
+    "federation-publish-gateway": {
+        "azapi_resource.federation[0]", "azurerm_api_management_api_diagnostic.federation[0]",
+        "azurerm_api_management_api_policy.federation[0]",
+    },
+}
+for name, (source, prior, predecessor, fields) in FEDERATION_STAGES.items():
+    STAGES[name] = source
+    CLOUD_PREREQUISITE[name] = prior
+    ROOT_FIELDS[name] = fields
+    TYPES[name] = TYPES[predecessor]
+    REQUIRED_TYPES[name] = REQUIRED_TYPES[predecessor]
+TYPES["federation-publish-runtime"] = REQUIRED_TYPES["federation-publish-runtime"] = FEDERATION_RUNTIME_TYPES
+TYPES["federation-publish-gateway"] = REQUIRED_TYPES["federation-publish-gateway"] = FEDERATION_ROUTE_TYPES
+
+
+def federation_boundary(manifest):
+    lab_tenant = guid(os.environ["LAB_TENANT"])
+    subscriptions = {guid(os.environ[key]) for key in ("LAB_PLATFORM_SUBSCRIPTION", "LAB_DOMAIN_SUBSCRIPTION")}
+    if manifest["tenant_id"] != lab_tenant or len(subscriptions) != 2 or manifest["subscription_id"] not in subscriptions:
+        raise ValueError("run is outside the two approved federation lab subscriptions")
+
+
+def scoped_federation_stage(directory, manifest, stage):
+    if stage in FEDERATION_STAGES:
+        federation_boundary(manifest)
+        incompatible = "identity"
+    elif stage in {"identity", "gateway", "runtime", "publish-runtime", "publish-gateway"}:
+        incompatible = "federation-identity"
+    else:
+        return
+    if (directory / f"{incompatible}.inputs.json").exists():
+        raise ValueError("protected-read and federation must use separate run state")
+
+
 def validate_campaign_reservation(directory, requested):
     total = requested
     for path in directory.parent.glob("eg-*/cost-binding.json"):
         if path.parent != directory:
             total += lab_cost.number(read(path)["reserved_usd"])
     if total > 50:
-        raise ValueError("combined protected-read run estimates exceed the USD 50 campaign ceiling")
+        raise ValueError("combined gateway lab estimates exceed the USD 50 campaign ceiling")
 
 
 def cost_check(directory, manifest):
@@ -142,7 +203,9 @@ def review(plan, stage, manifest, parameters):
         regionless_types = {
             "sentinel-fixture": {"Microsoft.SecurityInsights/onboardingStates", "Microsoft.SecurityInsights/alertRules"},
             "runtime": {"Microsoft.Storage/storageAccounts/tableServices/tables"},
+            "federation-publish-runtime": {"Microsoft.Storage/storageAccounts/tableServices/tables"},
             "publish-gateway": {"Microsoft.ApiManagement/service/apis"},
+            "federation-publish-gateway": {"Microsoft.ApiManagement/service/apis"},
         }
         regionless_extension = (item["type"] == "azapi_resource" and attrs.get("location") is None
                                 and attrs.get("type", "").partition("@")[0] in regionless_types.get(stage, set()))
@@ -160,12 +223,23 @@ def review(plan, stage, manifest, parameters):
         if stage == "sentinel-fixture":
             sentinel_fixture.validate_create(manifest, item)
         if item["type"] == "azuread_service_principal_delegated_permission_grant":
-            if attrs["user_object_id"] not in parameters["subjects"].values():
+            subjects = parameters["actors"] if stage == "federation-identity" else parameters["subjects"]
+            if attrs["user_object_id"] not in subjects.values():
                 raise ValueError("delegated grant does not target a named lab user")
+            if stage == "federation-identity" and attrs["claim_values"] != ["Mcp.Invoke"]:
+                raise ValueError("federation consent may only grant Mcp.Invoke")
+        if stage == "federation-identity" and item["type"] == "azuread_application":
+            if attrs["display_name"] not in application_names(manifest, federation=True):
+                raise ValueError("federation app registration name is outside the run")
+        if stage == "federation-identity" and item["type"] == "azuread_app_role_assignment":
+            if attrs["principal_object_id"] not in parameters["actors"].values():
+                raise ValueError("federation app assignment targets a different user")
         types.add(item["type"])
         added.append(item["address"])
     if not REQUIRED_TYPES[stage] <= types:
         raise ValueError("stage did not plan all required resources")
+    if stage in FEDERATION_CREATES and set(added) != FEDERATION_CREATES[stage]:
+        raise ValueError("federation stage differs from the approved isolated resources")
     if stage == "sentinel-fixture" and set(added) != set(sentinel_fixture.ADDRESS_TYPES):
         raise ValueError("Sentinel fixture must contain precisely the approved workspace and children")
     return sorted(added)
@@ -187,6 +261,12 @@ def stage_inputs(directory, manifest, stage, supplied):
     if set(supplied) != fields and not (stage == "runtime" and set(supplied) == fields | {"security_operator_id"}):
         raise ValueError(f"{stage} accepts exactly {sorted(ROOT_FIELDS[stage])}")
     common = {"run": manifest["run"], "tenant_id": manifest["tenant_id"]}
+    if stage == "federation-identity":
+        actors = {key: guid(value) for key, value in supplied["actors"].items()}
+        clients = supplied["clients"]
+        if set(actors) != {"reader", "analyst"} or len(set(actors.values())) != 2 or set(clients) != set(CLIENTS):
+            raise ValueError("supply two approved actors and the three named client configurations")
+        return common | {"actors": actors, "clients": clients}
     if stage == "identity":
         subjects = supplied["subjects"]
         if set(subjects) != {"A", "B"} or len({guid(value) for value in subjects.values()}) != 2:
@@ -195,19 +275,52 @@ def stage_inputs(directory, manifest, stage, supplied):
     common |= {"subscription_id": manifest["subscription_id"], "expires_at": manifest["expires_at"]}
     if stage in {"catalog-free", "sentinel-fixture"}:
         return common
-    if stage == "runtime":
+    if stage in ("runtime", "federation-runtime"):
         normalized = {key: guid(value) for key, value in supplied.items()}
         operator = normalized.get("security_operator_id")
         if operator is not None and operator in (normalized["image_publisher_id"], normalized["audit_reviewer_id"]):
             raise ValueError("security operator must be distinct from the publisher and evidence reviewer")
-        return common | normalized | {"security_operator_id": operator, "workload": None}
+        result = common | normalized | {"security_operator_id": operator, "workload": None}
+        if (directory / STAGES[stage] / "federation.tf").is_file():
+            result["federation"] = None
+        return result
+    if stage in FEDERATION_STAGES:
+        identity = outputs(directory, "federation-identity")["federation_identity"]
+        client_ids = sorted(guid(row["client_id"]) for row in identity["clients"].values())
+        if identity["tenant_id"] != manifest["tenant_id"] or len(set(client_ids)) != 3:
+            raise ValueError("federation identity state does not match the run tenant and approved clients")
+        if stage in ("federation-gateway", "federation-publish-gateway"):
+            federation = None
+            if stage == "federation-publish-gateway":
+                backend = outputs(directory, "federation-publish-runtime")["federation_backend"]
+                federation = {"origin": backend["origin"], "client_ids": client_ids}
+            return common | {key: identity[key] for key in (
+                "catalog_app_id", "catalog_principal_id", "catalog_gateway_role_id",
+            )} | {
+                "publisher_email": manifest["contact_email"], "catalog_origin": None, "federation": federation,
+                "public_client_id": identity["clients"]["codex-desktop"]["client_id"],
+            }
+        runtime = read(directory / "federation-runtime.inputs.json")
+        artifact = read(directory / "federation-image.json")
+        if (artifact["run"] != manifest["run"] or artifact["subscription_id"] != manifest["subscription_id"]
+                or artifact["registry"] != outputs(directory, "federation-runtime")["bootstrap"]["registry"]
+                or not re.fullmatch(r"sha256:[0-9a-f]{64}", artifact["digest"])):
+            raise ValueError("federation image receipt is outside the approved registry or run")
+        gateway = outputs(directory, "federation-gateway")["catalog"]
+        return runtime | {"federation": {
+            "digest": artifact["digest"], "audience": identity["catalog_app_id"], "clients": client_ids,
+            **{key: gateway[key] for key in ("gateway_client_id", "gateway_principal_id")},
+        }}
     identity = outputs(directory, "identity")["protected_route"]
     if stage in ("gateway", "publish-gateway"):
         origin = outputs(directory, "publish-runtime")["catalog_origin"] if stage == "publish-gateway" else None
-        return common | {"publisher_email": manifest["contact_email"], "catalog_origin": origin} | {
+        params = common | {"publisher_email": manifest["contact_email"], "catalog_origin": origin} | {
             key: identity[key] for key in ("catalog_app_id", "catalog_principal_id",
                                           "catalog_gateway_role_id", "public_client_id")
         }
+        if (directory / STAGES[stage] / "federation.tf").is_file():
+            params["federation"] = None
+        return params
     runtime = read(directory / "runtime.inputs.json")
     if runtime.get("security_operator_id") and not (directory / "suspension-initialized.json").is_file():
         raise ValueError("the security operator must initialize suspension state before publishing")
@@ -221,6 +334,7 @@ def stage_inputs(directory, manifest, stage, supplied):
 
 
 def plan_stage(directory, manifest, stage, supplied):
+    scoped_federation_stage(directory, manifest, stage)
     previous = CLOUD_PREREQUISITE[stage]
     if previous and not (directory / f"{previous}.applied.json").exists():
         raise ValueError(f"finish {previous} before planning {stage}")
@@ -228,7 +342,8 @@ def plan_stage(directory, manifest, stage, supplied):
         raise ValueError("stage already attempted; inspect state before any recovery")
     work = directory / STAGES[stage]
     if not work.exists():
-        shutil.copytree(ROOT / STAGES[stage], work, ignore=shutil.ignore_patterns(
+        source = STAGES["identity"] if stage == "federation-identity" else STAGES[stage]
+        shutil.copytree(ROOT / source, directory / source, ignore=shutil.ignore_patterns(
             ".terraform", "*.tfstate*", "*.tfplan", "*.tfvars*", "*override.tf*",
         ))
     params_file = directory / f"{stage}.inputs.json"
@@ -246,6 +361,7 @@ def plan_stage(directory, manifest, stage, supplied):
 
 
 def apply_stage(directory, manifest, stage, reviewed_digest):
+    scoped_federation_stage(directory, manifest, stage)
     previous = CLOUD_PREREQUISITE[stage]
     if previous and not (directory / f"{previous}.applied.json").exists():
         raise ValueError(f"finish {previous} before applying {stage}")
@@ -291,17 +407,26 @@ def terraform_state(work):
     return {resource["address"]: resource for resource in flatten(state) if resource["mode"] == "managed"}
 
 
-def review_removal(plan, manifest, stage, identity_ids):
+def application_names(manifest, *, federation):
+    suffixes = ("federation-api", *CLIENTS) if federation else ("catalog", "records", "public")
+    return {manifest["run"] + "-" + suffix for suffix in suffixes}
+
+
+def review_removal(plan, manifest, stage, identity_ids, *, federation=False):
     rows = managed_rows(plan, "delete")
-    allowed = {"runtime": TYPES["runtime"] | TYPES["publish-runtime"], "identity": TYPES["identity"],
-               "gateway": TYPES["gateway"], "detach": TYPES["publish-gateway"],
+    publish_runtime = "federation-publish-runtime" if federation else "publish-runtime"
+    publish_gateway = "federation-publish-gateway" if federation else "publish-gateway"
+    allowed = {"runtime": TYPES["runtime"] | TYPES[publish_runtime], "identity": TYPES["identity"],
+               "gateway": TYPES["gateway"], "detach": TYPES[publish_gateway],
                "catalog-free": TYPES["catalog-free"], "sentinel-fixture": TYPES["sentinel-fixture"]}[stage]
     applications = {
         resource["change"]["before"]["display_name"]
         for resource in rows if resource["type"] == "azuread_application"
     }
-    if stage == "identity" and not applications <= {manifest["run"] + "-" + name for name in ("catalog", "records", "public")}:
+    if stage == "identity" and not applications <= application_names(manifest, federation=federation):
         raise ValueError("identity cleanup would remove a non-lab application")
+    if federation and stage == "detach" and not {row["address"] for row in rows} <= FEDERATION_CREATES[publish_gateway]:
+        raise ValueError("detach refuses a resource outside the federation route")
     for row in rows:
         kind = row["type"]
         before = row["change"]["before"]
@@ -318,10 +443,14 @@ def review_removal(plan, manifest, stage, identity_ids):
                 continue
             if kind == "azuread_service_principal_delegated_permission_grant" and {
                 before["service_principal_object_id"], before["resource_service_principal_object_id"]
-            } <= identity_ids["principals"] and before["user_object_id"]:
+            } <= identity_ids["principals"] and before["user_object_id"] and (
+                not federation or before["user_object_id"] in identity_ids["actors"]
+            ):
                 continue
             if kind == "azuread_app_role_assignment" and before["resource_object_id"] in identity_ids["principals"]:
-                if stage == "identity" or (stage == "gateway" and before["principal_object_id"] in identity_ids["gateway"]):
+                actor_owned = stage == "identity" and (not federation or before["principal_object_id"] in identity_ids["actors"])
+                gateway_owned = stage == "gateway" and before["principal_object_id"] in identity_ids["gateway"]
+                if actor_owned or gateway_owned:
                     continue
             raise ValueError("cleanup refuses an unowned Entra resource")
         scope = rg_scope(manifest).lower()
@@ -337,13 +466,18 @@ def review_removal(plan, manifest, stage, identity_ids):
 
 def cleanup_stages(directory, manifest):
     verify_account(manifest, az(manifest, "account", "show"))
-    identity = terraform_state(directory / STAGES["identity"])
-    gateway = terraform_state(directory / STAGES["gateway"])
-    identity_ids = {"apps": set(), "objects": set(), "principals": set(), "gateway": set()}
+    federation = (directory / "federation-identity.inputs.json").is_file()
+    prefix = "federation-" if federation else ""
+    identity_stage, gateway_stage, runtime_stage = [prefix + stage for stage in ("identity", "gateway", "runtime")]
+    identity = terraform_state(directory / STAGES[identity_stage])
+    gateway = terraform_state(directory / STAGES[gateway_stage])
+    identity_ids = {"apps": set(), "objects": set(), "principals": set(), "gateway": set(), "actors": set()}
+    if federation:
+        identity_ids["actors"] = set(read(directory / "federation-identity.inputs.json")["actors"].values())
     for item in identity.values():
         if item["type"] == "azuread_application":
             values = item["values"]
-            if values["display_name"] not in {manifest["run"] + "-" + name for name in ("catalog", "records", "public")}:
+            if values["display_name"] not in application_names(manifest, federation=federation):
                 raise ValueError("identity state contains an application outside this run")
             identity_ids["apps"].add(values["client_id"])
             identity_ids["objects"].add(values["id"])
@@ -357,7 +491,8 @@ def cleanup_stages(directory, manifest):
             identity_ids["gateway"].add(item["values"]["principal_id"])
 
     stages = [("catalog-free", "catalog-free"), ("sentinel-fixture", "sentinel-fixture"),
-              ("gateway", "detach"), ("runtime", "runtime"), ("gateway", "gateway"), ("identity", "identity")]
+              (gateway_stage, "detach"), (runtime_stage, "runtime"), (gateway_stage, "gateway"),
+              (identity_stage, "identity")]
     completed = []
     for root, stage in stages:
         work = directory / STAGES[root]
@@ -367,13 +502,14 @@ def cleanup_stages(directory, manifest):
         if stage == "detach" and not any(item["type"] == "azapi_resource" for item in active.values()):
             continue
         variables = directory / f"{root}.inputs.json"
-        if stage == "runtime" and (directory / "publish-runtime.inputs.json").exists():
-            variables = directory / "publish-runtime.inputs.json"
+        if stage == "runtime" and (directory / f"{prefix}publish-runtime.inputs.json").exists():
+            variables = directory / f"{prefix}publish-runtime.inputs.json"
         flags = () if stage == "detach" else ("-destroy",)
         filename = f"cleanup-{stage}.tfplan"
         command("terraform", "plan", "-input=false", f"-var-file={variables}",
                 f"-out={filename}", *flags, cwd=work)
-        rows = review_removal(terraform_json(work, "show", "-json", filename), manifest, stage, identity_ids)
+        rows = review_removal(terraform_json(work, "show", "-json", filename), manifest, stage, identity_ids,
+                              federation=federation)
         if rows:
             command("terraform", "apply", "-input=false", filename, cwd=work, timeout=1800)
         if stage != "detach" and terraform_state(work):

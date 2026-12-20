@@ -14,7 +14,7 @@ import requests
 from azure.core.exceptions import AzureError
 from azure.identity import AzureCliCredential
 
-from protected_stage import cloud_preflight, cost_check, outputs
+from protected_stage import cloud_preflight, cost_check, outputs, scoped_federation_stage
 from scenario import ROOT, RUNS, az, command, guid, lab_cost, provider_override, read, rg_scope, run_lock, utc, write_once
 
 GRAPH = "https://graph.microsoft.com/v1.0"
@@ -29,21 +29,29 @@ def build(image):
         raise ValueError("runtime image architecture must be Linux AMD64")
 
 
-def verify_targets(binding, bootstrap, identity):
+def verify_registry(binding, bootstrap):
     run = binding["run"]
-    suffix = run[3:]
     scope = rg_scope(binding).lower()
-    registry_name = f"eg{suffix}acr"
+    registry_name = f"eg{run[3:]}acr"
     server = f"{registry_name}.azurecr.io"
-    vault_name = f"eg-{suffix}-kv"
-    if bootstrap["registry"] != server or bootstrap["vault"] != vault_name:
-        raise ValueError("Terraform outputs do not match the bound registry and vault")
+    if bootstrap["registry"] != server:
+        raise ValueError("Terraform output does not match the bound registry")
     registry = az(binding, "acr", "show", "--name", registry_name, "--resource-group", f"rg-{run}")
-    vault = az(binding, "keyvault", "show", "--name", vault_name, "--resource-group", f"rg-{run}")
     if (registry["id"].lower() != f"{scope}/providers/microsoft.containerregistry/registries/{registry_name}"
             or registry["loginServer"] != server or registry["adminUserEnabled"] is not False
             or registry["sku"]["name"] != "Basic"):
         raise ValueError("live registry does not match the run's Basic scoped registry")
+    return registry_name, server
+
+
+def verify_targets(binding, bootstrap, identity):
+    run = binding["run"]
+    scope = rg_scope(binding).lower()
+    registry_name, server = verify_registry(binding, bootstrap)
+    vault_name = f"eg-{run[3:]}-kv"
+    if bootstrap["vault"] != vault_name:
+        raise ValueError("Terraform output does not match the bound vault")
+    vault = az(binding, "keyvault", "show", "--name", vault_name, "--resource-group", f"rg-{run}")
     vault_uri = f"https://{vault_name}.vault.azure.net"
     if (vault["id"].lower() != f"{scope}/providers/microsoft.keyvault/vaults/{vault_name}"
             or vault["properties"]["tenantId"] != binding["tenant_id"]
@@ -156,11 +164,35 @@ def prepare(directory, binding):
     return output
 
 
+def prepare_federation(directory, binding):
+    scoped_federation_stage(directory, binding, "federation-publish-runtime")
+    expiry = lab_cost.timestamp(binding["expires_at"])
+    before_expiry(expiry, 1800)
+    cost_check(directory, binding)
+    cloud_preflight(binding)
+    registry, server = verify_registry(binding, outputs(directory, "federation-runtime")["bootstrap"])
+    output = directory / "federation-image.json"
+    started = directory / "federation-image-started.json"
+    if started.exists() or output.exists() or (directory / "federation-publish-runtime.started.json").exists():
+        raise ValueError("federation image already attempted. Inspect the run-owned registry before recovery")
+    image = f"{server}/{REPOSITORY}:lab"
+    build(image)
+    before_expiry(expiry, 900)
+    cost_check(directory, binding)
+    cloud_preflight(binding)
+    write_once(started, {"run": binding["run"], "started_utc": utc().isoformat()})
+    digest = publish_image(binding, registry, server, image)
+    write_once(output, {"run": binding["run"], "subscription_id": binding["subscription_id"],
+                        "registry": server, "digest": digest})
+    return output
+
+
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run", required=True)
     parser.add_argument("--json", action="store_true")
+    parser.add_argument("--federation", action="store_true")
     args = parser.parse_args()
     if not re.fullmatch(r"eg-[0-9a-f]{12}", args.run):
         parser.error("invalid run alias")
@@ -172,7 +204,7 @@ def main():
             binding = read(directory / "binding.json")
             if binding["run"] != args.run or (directory / "cleanup.json").exists():
                 raise ValueError("run is not active")
-            output = prepare(directory, binding)
+            output = prepare_federation(directory, binding) if args.federation else prepare(directory, binding)
         relative = str(output.relative_to(ROOT))
         print(json.dumps({"inputs": relative}) if args.json else relative)
     except (OSError, ValueError, TypeError, AttributeError, KeyError, subprocess.SubprocessError,

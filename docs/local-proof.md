@@ -54,6 +54,10 @@ On December 19, 2026 Eastern time, budget-only run `eg-001842c3d978` used Post P
 
 Terraform cleanup completed at 00:09:21 UTC on December 20. The run receipt confirmed empty state and Azure independently returned ResourceGroupNotFound. No protected API, gateway, or app registration was part of this run. M00.06 remains open for workload cost binding, evidence and cleanup across the protected deployment.
 
+## Live budget foundation in the federation domain subscription
+
+On December 19, 2026 Eastern time, run `eg-46400b1989ea` rehearsed the budget foundation in Local Missions Development in East US. The saved plan contained only one disposable resource group and one USD 50 budget. ARM readback confirmed both enabled actual-spend thresholds, at $25 and $50, and the approved recipient. The cleanup receipt confirmed the group was absent and the Terraform state was empty. This verified budget configuration and cleanup on the second subscription. No APIM workload was created and neither spend threshold was crossed.
+
 ## East US quote and live API Center foundation
 
 The Azure Retail Prices API returned an eight-hour USD estimate of **$6.09** for the disposable Developer protected-read footprint. It includes $0.5264 for APIM, $1.55 for the two Consumption apps, $0.55 for the Basic registry, $3.00 for diagnostics, $0.24 for table and vault transactions, and $0.22 for egress. The quote uses paid rates, assumes both replicas stay active, includes an environment management meter as a contingency, and adds a 25% allowance to the ancillary line items. The estimate is time and usage bounded. It does not establish actual billed cost or a hard Azure cap. Refresh it before apply.
