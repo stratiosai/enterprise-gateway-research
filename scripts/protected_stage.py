@@ -7,6 +7,7 @@ import re
 import shutil
 import subprocess
 from datetime import timedelta
+from decimal import Decimal
 
 import lab_cost
 from federation import CLIENTS
@@ -118,6 +119,7 @@ TYPES["federation-publish-gateway"] = REQUIRED_TYPES["federation-publish-gateway
 
 
 NETWORK_PROFILE = "apim-standard-v2-network"
+CAMPAIGN_CEILING_USD = Decimal("50")
 DEFAULT_NETWORK_VM = "Standard_B2ats_v2"
 ALTERNATE_NETWORK_VM = "Standard_D2ls_v6"
 NETWORK_VM_QUOTA_FAMILIES = {
@@ -181,20 +183,29 @@ def scoped_federation_stage(directory, manifest, stage):
         raise ValueError("protected-read, foundation, federation and private-network proofs must use separate run state")
 
 
+def campaign_reservations(root, *, exclude=None):
+    reservations = {}
+    for path in sorted(root.glob("eg-*/cost-binding.json")):
+        if path.parent == exclude:
+            continue
+        binding = read(path)
+        amount = lab_cost.number(binding["reserved_usd"])
+        release = path.parent / "unused-cost-release.json"
+        released = release.exists()
+        if released:
+            receipt = read(release)
+            if (receipt["run"] != path.parent.name or receipt["cost_binding_sha256"] != digest(path)
+                    or receipt["cleanup_sha256"] != digest(path.parent / "cleanup.json")
+                    or receipt["released_usd"] != binding["reserved_usd"]):
+                raise ValueError("unused reservation release does not match the closed run")
+        reservations[path.parent.name] = (amount, Decimal("0") if released else amount)
+    return reservations
+
+
 def validate_campaign_reservation(directory, requested):
-    total = requested
-    for path in directory.parent.glob("eg-*/cost-binding.json"):
-        if path.parent != directory:
-            release = path.parent / "unused-cost-release.json"
-            if release.exists():
-                receipt = read(release)
-                if (receipt["run"] != path.parent.name or receipt["cost_binding_sha256"] != digest(path)
-                        or receipt["cleanup_sha256"] != digest(path.parent / "cleanup.json")
-                        or receipt["released_usd"] != read(path)["reserved_usd"]):
-                    raise ValueError("unused reservation release does not match the closed run")
-                continue
-            total += lab_cost.number(read(path)["reserved_usd"])
-    if total > 50:
+    reservations = campaign_reservations(directory.parent, exclude=directory)
+    total = requested + sum(amount for _, amount in reservations.values())
+    if total > CAMPAIGN_CEILING_USD:
         raise ValueError("combined gateway lab estimates exceed the USD 50 campaign ceiling")
 
 

@@ -1,0 +1,75 @@
+from datetime import datetime, timezone
+from decimal import Decimal
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+from campaign_cost import campaign_report, posted_amounts
+from scenario import write_once
+
+
+class CampaignCostTest(TestCase):
+    def setUp(self):
+        self.now = datetime(2026, 12, 20, 16, tzinfo=timezone.utc)
+        self.alias = "eg-123456789abc"
+        self.group = f"rg-{self.alias}"
+        self.columns = [{"name": field} for field in ("Currency", "ResourceGroup", "PreTaxCost")]
+
+    def rows(self, *values, next_link=None):
+        return {"properties": {"columns": self.columns, "rows": list(values), "nextLink": next_link}}
+
+    def test_cost_rows_are_column_named_and_scope_checked(self):
+        self.assertEqual(posted_amounts(self.rows(["USD", self.group.upper(), "-0.05"]), {self.group}),
+                         {self.group: Decimal("-0.05")})
+        for response in (
+            self.rows(["EUR", self.group, "1"]),
+            self.rows(["USD", "rg-another", "1"]),
+            self.rows(["USD", self.group, "1"], ["USD", self.group, "2"]),
+            self.rows(["USD", self.group, "NaN"]),
+            self.rows(["USD", self.group, "1"], next_link="more"),
+        ):
+            with self.subTest(response=response), self.assertRaises(ValueError):
+                posted_amounts(response, {self.group})
+
+    def make_run(self, root, alias, usd):
+        directory = root / alias
+        directory.mkdir(mode=0o700)
+        write_once(directory / "binding.json", {"run": alias, "subscription_id": "approved-sub"})
+        write_once(directory / "apply-started.json", {"utc": self.now.isoformat()})
+        write_once(directory / "cost-binding.json", {"reserved_usd": usd})
+        return directory
+
+    def test_posted_cost_does_not_release_reserved_amount(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            run = self.make_run(root, self.alias, "41.58")
+            other = self.make_run(root, "eg-fedcba987654", "8.37")
+            write_once(run / "cleanup.json", {"group_absent": True, "state_empty": True, "utc": self.now.isoformat()})
+
+            def query(binding, groups, start, end):
+                self.assertEqual(binding["subscription_id"], "approved-sub")
+                self.assertEqual(groups, {self.group, "rg-" + other.name})
+                self.assertEqual(start, self.now.replace(hour=0))
+                self.assertEqual(end, self.now)
+                return {self.group: Decimal("1.02713358721625")}
+
+            with patch("campaign_cost.federation_boundary"):
+                report = campaign_report(root, self.now, next_estimate=Decimal("8.53"), query=query)
+            self.assertEqual(report["posted_pre_tax_usd"], "1.03")
+            self.assertEqual(report["available_to_reserve_usd"], "0.05")
+            self.assertEqual(report["reserved_usd"], "49.95")
+            self.assertFalse(report["next_estimate"]["fits_ceiling"])
+            self.assertIsNone(report["runs"][other.name]["posted_usd"])
+            self.assertIsNone(report["runs"][other.name]["verified_teardown_utc"])
+
+    def test_empty_billing_rows_are_pending(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            self.make_run(root, self.alias, "8.37")
+            with patch("campaign_cost.federation_boundary"):
+                report = campaign_report(root, self.now, query=lambda *_: {})
+            self.assertIsNone(report["posted_pre_tax_usd"])
+            self.assertEqual(report["groups_with_posted_cost"], 0)
