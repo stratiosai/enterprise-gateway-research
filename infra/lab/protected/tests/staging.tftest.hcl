@@ -84,6 +84,8 @@ run "attach_catalog" {
       length(azapi_resource.catalog) == 1 &&
       length(azurerm_api_management_api_policy.catalog) == 1 &&
       strcontains(azurerm_api_management_api_policy.catalog[0].xml_content, "subject == Guid.Empty") &&
+      strcontains(azurerm_api_management_api_policy.catalog[0].xml_content, "mcp.lifecycle") &&
+      strcontains(azurerm_api_management_api_policy.catalog[0].xml_content, "policy == \"mcp-verify-caller\"") &&
       one(azurerm_api_management_api_diagnostic.catalog[0].frontend_request).body_bytes == 0 &&
       one(azurerm_api_management_api_diagnostic.catalog[0].backend_request).body_bytes == 0
     )
@@ -128,6 +130,8 @@ run "attach_federation_route" {
       azapi_resource.federation[0].body.properties.mcpProperties.transportType == "streamable" &&
       azapi_resource.federation[0].body.properties.mcpProperties.endpoints[0].name == "message" &&
       strcontains(azurerm_api_management_api_policy.federation[0].xml_content, "subject == Guid.Empty") &&
+      strcontains(azurerm_api_management_api_policy.federation[0].xml_content, "mcp.lifecycle") &&
+      strcontains(azurerm_api_management_api_policy.federation[0].xml_content, "reason == \"RateLimitExceeded\"") &&
       one(azurerm_api_management_api_diagnostic.federation[0].frontend_request).body_bytes == 0 &&
       one(azurerm_api_management_api_diagnostic.federation[0].backend_response).body_bytes == 0 &&
       length(local.federation_revision) == 64

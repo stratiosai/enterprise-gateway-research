@@ -1,0 +1,39 @@
+<trace source="mcp-lifecycle" severity="information">
+  <message>mcp.lifecycle</message>
+  <metadata name="audit" value='@{
+    var audit = new JObject();
+    audit["runId"] = "${run_id}";
+    audit["gatewayResourceId"] = "${gateway_id}";
+    audit["requestId"] = context.RequestId.ToString();
+    audit["policyVersion"] = "${policy_revision}";
+    audit["route"] = "${route}";
+    audit["stage"] = "${stage}";
+%{ if stage == "error" ~}
+    var attempted = context.Variables.GetValueOrDefault&lt;bool&gt;("mcp-forward-attempted", false);
+    var status = context.Response == null ? 0 : context.Response.StatusCode;
+    var reason = context.LastError == null ? "" : context.LastError.Reason;
+    var policy = context.LastError == null ? "" : context.LastError.PolicyId;
+    audit["forwarding"] = attempted ? "attempted" : "not_attempted";
+    audit["transportStatus"] = status;
+    if (policy == "mcp-verify-caller") {
+      audit["outcome"] = "authentication_error";
+    } else if (!attempted &amp;&amp; (status == 429 || reason == "RateLimitExceeded" || reason == "QuotaExceeded")) {
+      audit["outcome"] = "throttle";
+    } else if (attempted &amp;&amp; reason == "BackendConnectionFailure") {
+      audit["outcome"] = "backend_connection_error";
+    } else {
+      audit["outcome"] = "gateway_error";
+    }
+%{ else ~}
+    audit["forwarding"] = "${forwarding}";
+    audit["outcome"] = "${outcome}";
+%{ if stage == "response" ~}
+    audit["transportStatus"] = context.Response.StatusCode;
+%{ endif ~}
+%{ if status != null ~}
+    audit["transportStatus"] = ${status};
+%{ endif ~}
+%{ endif ~}
+    return audit.ToString(Newtonsoft.Json.Formatting.None);
+  }' />
+</trace>

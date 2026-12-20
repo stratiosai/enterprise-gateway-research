@@ -1,6 +1,6 @@
 <policies>
   <inbound>
-    <validate-azure-ad-token tenant-id="${tenant_id}" header-name="Authorization"
+    <validate-azure-ad-token id="mcp-verify-caller" tenant-id="${tenant_id}" header-name="Authorization"
         failed-validation-httpcode="401" failed-validation-error-message="Unauthorized"
         output-token-variable-name="caller">
       <client-application-ids><application-id>${public_client_id}</application-id></client-application-ids>
@@ -19,12 +19,14 @@
         return (identityType != "" &amp;&amp; identityType != "user") ||
           !Guid.TryParseExact(caller.Claims.GetValueOrDefault("oid", ""), "D", out subject) || subject == Guid.Empty;
       }'>
+        ${lifecycle.caller_denied}
         <return-response>
           <set-status code="403" reason="Forbidden" />
           <set-header name="x-mcp-request-id" exists-action="override"><value>@(context.RequestId.ToString())</value></set-header>
         </return-response>
       </when>
       <when condition='@(context.Request.Method != "POST")'>
+        ${lifecycle.method_denied}
         <return-response>
           <set-status code="405" reason="Method Not Allowed" />
           <set-header name="Allow" exists-action="override"><value>POST</value></set-header>
@@ -62,6 +64,7 @@
           <metadata name="event" value="mcp_pre_forward_denial" />
           <metadata name="tool_class" value='@((string)context.Variables["catalog-decision"] == "unapproved_tool" ? "unapproved" : "not_classified")' />
         </trace>
+        ${lifecycle.policy_denied}
         <return-response>
           <set-status code="403" reason="Forbidden" />
           <set-header name="x-mcp-request-id" exists-action="override"><value>@(context.RequestId.ToString())</value></set-header>
@@ -88,12 +91,16 @@
     </trace>
   </inbound>
   <backend>
+    <set-variable name="mcp-forward-attempted" value="@(true)" />
+    ${lifecycle.forward}
     <forward-request timeout="45" buffer-response="false" />
   </backend>
   <outbound>
     <set-header name="x-mcp-request-id" exists-action="override"><value>@(context.RequestId.ToString())</value></set-header>
+    ${lifecycle.response}
   </outbound>
   <on-error>
     <set-header name="x-mcp-request-id" exists-action="override"><value>@(context.RequestId.ToString())</value></set-header>
+    ${lifecycle.error}
   </on-error>
 </policies>

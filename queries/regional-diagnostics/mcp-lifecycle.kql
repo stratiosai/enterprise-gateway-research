@@ -1,0 +1,21 @@
+// Bind the approved App Insights component, run, gateway, revision, exact request IDs and UTC window.
+let lifecycle = AppTraces
+| where TimeGenerated >= datetime(<start-utc>) and TimeGenerated < datetime(<end-utc>)
+| where _ResourceId =~ "<app-insights-arm-id>" and Message == "mcp.lifecycle"
+| extend a = parse_json(tostring(Properties.audit))
+| where tostring(a.runId) == "<run-id>" and tostring(a.gatewayResourceId) =~ "<gateway-arm-id>"
+| where tostring(a.policyVersion) == "<policy-revision>"
+| where tostring(a.requestId) in ("<exact-request-id>")
+| project event_utc=TimeGenerated, run=tostring(a.runId), gateway=tostring(a.gatewayResourceId),
+          revision=tostring(a.policyVersion), route=tostring(a.route), request_id=tostring(a.requestId),
+          stage=tostring(a.stage), outcome=tostring(a.outcome), forwarding=tostring(a.forwarding),
+          reported_status=toint(a.transportStatus), trace_id=OperationId, http_span=ParentId;
+let requests = AppRequests
+| where TimeGenerated >= datetime(<start-utc>) and TimeGenerated < datetime(<end-utc>)
+| where _ResourceId =~ "<app-insights-arm-id>"
+| where OperationId in (lifecycle | distinct trace_id)
+| project trace_id=OperationId, http_span=Id, http_status=toint(ResultCode);
+lifecycle
+| join kind=leftouter requests on trace_id, http_span
+| project-away trace_id1, http_span1
+| take 201

@@ -24,6 +24,7 @@ locals {
   federation_search = { query = "gpt2", limit = 2 }
   federation_revision = var.federation == null ? null : sha256(jsonencode({
     template   = filesha256(local.federation_template)
+    lifecycle  = [filesha256(local.mcp_lifecycle_template), local.mcp_lifecycle_events]
     lookup     = local.federation_lookup
     search     = local.federation_search
     audience   = var.catalog_app_id
@@ -110,6 +111,7 @@ resource "azurerm_api_management_api_policy" "federation" {
     gateway_client_id = azurerm_user_assigned_identity.gateway.client_id
     gateway_id        = lower(azurerm_api_management.lab.id)
     policy_revision   = local.federation_revision
+    lifecycle         = local.mcp_lifecycle.federation
     lookup_json_cs    = replace(jsonencode(local.federation_lookup), "\"", "\\\"")
     search_json_cs    = replace(jsonencode(local.federation_search), "\"", "\\\"")
   })

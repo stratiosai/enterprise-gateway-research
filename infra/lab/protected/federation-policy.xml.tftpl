@@ -1,6 +1,6 @@
 <policies>
   <inbound>
-    <validate-azure-ad-token tenant-id="${tenant_id}" header-name="Authorization"
+    <validate-azure-ad-token id="mcp-verify-caller" tenant-id="${tenant_id}" header-name="Authorization"
         failed-validation-httpcode="401" failed-validation-error-message="Unauthorized"
         output-token-variable-name="federation-caller">
       <client-application-ids>
@@ -23,13 +23,19 @@
     }' />
     <choose>
       <when condition='@(context.Request.Method != "POST")'>
+        ${lifecycle.method_denied}
         <return-response>
           <set-status code="405" reason="Method Not Allowed" />
           <set-header name="Allow" exists-action="override"><value>POST</value></set-header>
+          <set-header name="x-mcp-request-id" exists-action="override"><value>@(context.RequestId.ToString())</value></set-header>
         </return-response>
       </when>
       <when condition='@(!context.Request.Headers.GetValueOrDefault("Content-Type", "").Split((char)59)[0].Trim().Equals("application/json", StringComparison.OrdinalIgnoreCase))'>
-        <return-response><set-status code="415" reason="Unsupported Media Type" /></return-response>
+        ${lifecycle.media_denied}
+        <return-response>
+          <set-status code="415" reason="Unsupported Media Type" />
+          <set-header name="x-mcp-request-id" exists-action="override"><value>@(context.RequestId.ToString())</value></set-header>
+        </return-response>
       </when>
     </choose>
     <validate-content unspecified-content-type-action="ignore" max-size="16384" size-exceeded-action="prevent" />
@@ -125,6 +131,7 @@
     </choose>
     <choose>
       <when condition='@((string)JObject.Parse((string)context.Variables["federation-decision"])["decision"] != "allow")'>
+        ${lifecycle.policy_denied}
         <return-response>
           <set-status code="403" reason="Forbidden" />
           <set-header name="x-mcp-request-id" exists-action="override"><value>@(context.RequestId.ToString())</value></set-header>
@@ -152,10 +159,15 @@
     <set-header name="x-mcp-request-id" exists-action="override"><value>@(context.RequestId.ToString())</value></set-header>
     <set-header name="x-mcp-case-ref" exists-action="override"><value>@((string)context.Variables["federation-case-ref"])</value></set-header>
   </inbound>
-  <backend><forward-request timeout="45" buffer-response="false" /></backend>
+  <backend>
+    <set-variable name="mcp-forward-attempted" value="@(true)" />
+    ${lifecycle.forward}
+    <forward-request timeout="45" buffer-response="false" />
+  </backend>
   <outbound>
     <set-header name="x-mcp-request-id" exists-action="override"><value>@(context.RequestId.ToString())</value></set-header>
     <set-header name="x-mcp-case-ref" exists-action="override"><value>@((string)context.Variables["federation-case-ref"])</value></set-header>
+    ${lifecycle.response}
     <choose>
       <when condition='@(context.Variables.ContainsKey("federation-decision") &amp;&amp; (string)JObject.Parse((string)context.Variables["federation-decision"])["method"] == "tools/call")'>
         <trace source="federation-mcp" severity="information">
@@ -172,6 +184,7 @@
   </outbound>
   <on-error>
     <set-header name="x-mcp-request-id" exists-action="override"><value>@(context.RequestId.ToString())</value></set-header>
+    ${lifecycle.error}
     <trace source="federation-mcp" severity="error">
       <message>mcp.error</message>
       <metadata name="audit" value='@{
