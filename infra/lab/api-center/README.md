@@ -70,3 +70,18 @@ python3 scripts/protected_stage.py cleanup --run "$RUN"
 ```
 
 Run cleanup even if rehearsal fails. The deployment receipt records the catalog surface only. The actual APIM source, portal reader and runtime request must be proven separately.
+
+## Run the disposable rehearsal as one scenario
+
+Create the foundation plan with the approved subscription, tenant, expiry and budget recipient. Review the plan before supplying its digest. The walkthrough below uses East US, the region used by the live rehearsal.
+
+```sh
+python3 scripts/scenario.py budget-plan --run "$RUN" \
+  --subscription "$LAB_SUBSCRIPTION" --tenant "$LAB_TENANT" --region eastus \
+  --expires-at "$EXPIRES_AT" --contact-email "$BUDGET_CONTACT"
+python3 scripts/scenario.py catalog-deployment --run "$RUN" --budget-plan-sha256 "$REVIEWED_BUDGET_SHA"
+```
+
+The scenario applies the reviewed foundation, checks the USD $25 and $50 alert thresholds, then pauses in the terminal for the digest of the generated single-resource Free catalog plan. It verifies both synthetic versions and both withdrawals, hashes all six checkpoints, and tears down the run even if review is declined or the rehearsal fails. An already-applied budget can be reused by omitting `--budget-plan-sha256`. Use only the budget from the same reserved run.
+
+The private `.local/scenarios/<run>/catalog-deployment/` journal contains the budget confirmation, catalog plan and apply receipts, source checkpoint hashes and verified teardown. If the process is killed or teardown cannot be verified, run `python3 scripts/protected_stage.py cleanup --run "$RUN"` after inspecting the run state. A resumed attempt uses a fresh alias so earlier evidence remains intact.

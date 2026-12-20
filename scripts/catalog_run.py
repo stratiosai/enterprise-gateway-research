@@ -1,0 +1,122 @@
+"""Run the disposable API Center deployment proof with reviewed plans and cleanup."""
+
+import argparse
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+
+from protected_run import child, evidence_file, execute, interrupt, lease_limit, review_digest
+from scenario import ROOT, RUNS, digest, read, run_lock, write_once
+
+STAGE = "catalog-free"
+BUDGET_THRESHOLDS = [50, 100]
+CHECKPOINTS = {
+    "asset.json": {"schemas": ["owner", "supportQueue", "toolContractSha256"]},
+    "verify-fixture-v1.json": {"version": "fixture-v1", "wrong_version_refused": True,
+                               "runtime_endpoint_is_synthetic": True},
+    "verify-fixture-v2.json": {"version": "fixture-v2", "wrong_version_refused": True,
+                               "runtime_endpoint_is_synthetic": True},
+    "withdraw-fixture-v1.json": {"deployment_absent": True, "unrelated_assets_preserved": True},
+    "withdraw-fixture-v2.json": {"deployment_absent": True, "unrelated_assets_preserved": True},
+    "complete.json": {"versions_verified": 2, "withdrawals_verified": 2,
+                      "actual_apim_route": False, "portal_reader_verified": False},
+}
+
+
+def version_receipts(binding, *, invoke=child, resolve=evidence_file):
+    run = binding["run"]
+    result = invoke("catalog_deployment_fixture.py", "--run", run, timeout=lease_limit(binding, 480))
+    root = ROOT / "evidence" / run
+    folder = ROOT / result["evidence"]
+    if (result["run"] != run or result["versions_verified"] != 2 or folder.parent != root
+            or not re.fullmatch(r"catalog-deployment-[a-f0-9]{32}", folder.name)):
+        raise ValueError("fixture returned an unexpected evidence directory")
+    evidence = {}
+    for name, required in CHECKPOINTS.items():
+        path = resolve(root, folder / name)
+        data = read(path)
+        if data.get("run") != run or any(data.get(key) != value for key, value in required.items()):
+            raise ValueError(f"incomplete catalog checkpoint {name}")
+        evidence[str(path.relative_to(root))] = digest(path)
+    return evidence
+
+
+def budget_is_verified(budget):
+    return (budget.get("budget_amount") == 50 and budget.get("thresholds_percent") == BUDGET_THRESHOLDS
+            and budget.get("recipient_verified") is True and budget.get("currency") == "USD")
+
+
+def provision(binding, journal, budget_digest, *, invoke=child, approve=review_digest):
+    run_scope = ("--run", binding["run"])
+    if budget_digest is not None:
+        budget = invoke("scenario.py", "budget-apply", *run_scope, "--plan-sha256", budget_digest,
+                        timeout=lease_limit(binding, 600))
+    else:
+        budget = read(RUNS / binding["run"] / "budget.json")
+    if not budget_is_verified(budget):
+        raise ValueError("expected verified USD 50 budget with enabled actual-spend alerts at USD 25 and USD 50")
+    write_once(journal / "budget.json", budget)
+
+    scope = (*run_scope, "--stage", STAGE)
+    plan = invoke("protected_stage.py", "plan", *scope, timeout=lease_limit(binding, 600))
+    checksum = plan.get("plan_sha256", "")
+    if (plan.get("stage") != STAGE or plan.get("creates") != ["azapi_resource.catalog"]
+            or plan.get("estimated_usd") != "0" or not re.fullmatch(r"[a-f0-9]{64}", checksum)):
+        raise ValueError("catalog plan must contain one reviewed Free-tier resource")
+    write_once(journal / "catalog-plan.json", plan)
+    if approve(plan, lease_limit(binding, 600)) != checksum:
+        raise ValueError("catalog plan declined or reviewed digest did not match")
+    receipt = invoke("protected_stage.py", "apply", *scope, "--plan-sha256", checksum,
+                     timeout=lease_limit(binding, 600))
+    if (receipt.get("stage") != STAGE or receipt.get("sha256") != checksum
+            or receipt.get("creates") != plan["creates"] or receipt.get("estimated_usd") != "0"):
+        raise ValueError("catalog apply receipt does not match the approved plan")
+    write_once(journal / "catalog-applied.json", receipt)
+
+
+def main(argv):
+    os.umask(0o077)
+    parser = argparse.ArgumentParser(prog="scenario.py catalog-deployment", description=__doc__)
+    parser.add_argument("--run", required=True)
+    parser.add_argument("--budget-plan-sha256", help="Reviewed budget plan digest if the budget has yet to be applied")
+    args = parser.parse_args(argv)
+    if not re.fullmatch(r"eg-[0-9a-f]{12}", args.run):
+        parser.error("invalid run alias")
+    if args.budget_plan_sha256 is not None and not re.fullmatch(r"[a-f0-9]{64}", args.budget_plan_sha256):
+        parser.error("invalid budget plan digest")
+    if not sys.stdin.isatty():
+        parser.error("use a terminal to review the catalog plan")
+    directory = RUNS / args.run
+    journal = directory / "catalog-deployment"
+    old_handler = signal.signal(signal.SIGTERM, interrupt)
+    try:
+        binding = read(directory / "binding.json")
+        if binding["run"] != args.run:
+            raise ValueError("run binding mismatch")
+        lease_limit(binding, 1)
+        with run_lock(journal):
+            if any((directory / marker).exists() for marker in (
+                "cleanup.json", STAGE + ".started.json", "identity.inputs.json", "federation-identity.inputs.json",
+                "gateway-foundation.inputs.json", "network-foundation.inputs.json", "sentinel-fixture.inputs.json",
+            )) or (journal / "started.json").exists():
+                raise ValueError("use a fresh, isolated catalog run")
+            budget_exists = (directory / "budget.json").is_file()
+            if budget_exists == (args.budget_plan_sha256 is not None):
+                raise ValueError("supply a reviewed digest only when the budget has yet to be applied")
+            if not budget_exists and read(directory / "plan.json")["sha256"] != args.budget_plan_sha256:
+                raise ValueError("budget digest differs from the saved plan")
+            result = execute(binding, journal,
+                             provision=lambda: provision(binding, journal, args.budget_plan_sha256),
+                             replay=lambda bound, _attempt: version_receipts(bound))
+        print(json.dumps({"run": result["run"], "catalog_evidence_files": result["linked_evidence"],
+                          "teardown_verified": result["teardown_verified"]}))
+        return 0
+    except KeyboardInterrupt:
+        return 130
+    except (OSError, ValueError, TypeError, KeyError, IndexError, EOFError, subprocess.SubprocessError) as error:
+        parser.exit(2, f"Catalog scenario stopped: {error}. Inspect the private run directory.\n")
+    finally:
+        signal.signal(signal.SIGTERM, old_handler)

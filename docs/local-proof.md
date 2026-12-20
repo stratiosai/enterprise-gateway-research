@@ -88,6 +88,10 @@ The fixture wrote and read back the three custom metadata values for owner, supp
 
 The preceding run `eg-428cd9e08421` exposed a response-shape issue. Azure omitted `state` in both individual and list readbacks but returned `isDefault`. The verifier now checks every such deployment as potentially advertised, including nondefault ones. The corrected live rerun passed both version and withdrawal checks. Both Terraform states were empty after teardown at 03:25:14 and 03:27:15 UTC, respectively. Independent Azure reads confirmed both resource groups were absent.
 
+## Live catalog scenario orchestration
+
+Run `eg-8317f6976242` exercised the new `scenario.py catalog-deployment` entry point in Post Proof Development, East US. The runner applied the reviewed budget foundation, checked USD $25 and $50 actual-spend alerts, paused at the catalog plan review, and applied the reviewed Free tier only. It stored private SHA-256 hashes of all six evidence checkpoints. An independent file read verified every hash and file mode. Automated teardown recorded empty Terraform state and an absent resource group at 03:32:24 UTC. A separate Azure CLI read confirmed the group was absent. This run exercises the synthetic catalog lifecycle. The actual APIM source, portal discovery with a scoped reader and protected invocation remain separate gates.
+
 ## Live Sentinel configuration fixture
 
 Run `eg-0f3d8b062d7a` used Post Proof Development in East US. The budget readback verified both $25 and $50 actual-spend alerts. The paid-rate contingency reserved $1.65 for two daily quota periods with a 25% allowance. No ingestion was planned. Terraform applied one workspace, its Sentinel onboarding state, and a disabled scheduled rule with incident creation off. ARM readback independently verified `PerGB2018`, 30 days of retention, a 0.1 GB daily quota, disabled public ingestion and shared-key authentication, enabled Sentinel workspace onboarding, and zero data connectors. The fixture verifies control-plane configuration. A fresh protected APIM denial, real Sentinel incident and Defender portal readback remain separate acceptance checks.

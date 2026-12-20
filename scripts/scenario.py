@@ -1,4 +1,4 @@
-"""Plan, verify and recover the disposable gateway budget foundation."""
+"""Run disposable gateway proofs and manage their reviewed budget foundation."""
 import argparse
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
@@ -281,6 +281,9 @@ def main():
     if sys.argv[1:2] == ["protected-read"]:
         from protected_run import main as protected_read
         return protected_read(sys.argv[2:])
+    if sys.argv[1:2] == ["catalog-deployment"]:
+        from catalog_run import main as catalog_deployment
+        return catalog_deployment(sys.argv[2:])
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=["budget-plan", "budget-apply", "cleanup"])
     parser.add_argument("--run", required=True)
