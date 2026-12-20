@@ -12,4 +12,4 @@ COPY records/ /app/services/records/
 COPY catalog_mcp/ /app/services/catalog_mcp/
 USER 10001:10001
 EXPOSE 8080
-ENTRYPOINT ["gunicorn", "--bind", "0.0.0.0:8080", "--workers", "1", "--threads", "4", "--timeout", "55"]
+ENTRYPOINT ["gunicorn", "--no-control-socket", "--bind", "0.0.0.0:8080", "--workers", "1", "--threads", "4", "--timeout", "55"]
