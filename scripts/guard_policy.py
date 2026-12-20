@@ -15,12 +15,18 @@ from azure.identity import AzureCliCredential
 import requests
 
 from protected_stage import cloud_preflight, cost_check, protected_profile
-from scenario import RUNS, provider_override, read, rg_scope, run_lock, utc, write_once
+from scenario import RUNS, checkpoint_once, provider_override, read, rg_scope, run_lock, utc
 
 MAX_XML = 256 * 1024
 SECTIONS = ("inbound", "backend", "outbound", "on-error")
 PROFILES = ("inherited", "standalone-lab")
 API = "2024-05-01"
+
+
+class PolicyConflict(ValueError):
+    def __init__(self, message, *, stage, observed=None):
+        super().__init__(message)
+        self.stage, self.observed = stage, observed
 
 
 def sha256(text):
@@ -108,6 +114,9 @@ def draft(resource, baseline, current, proposed, *, profile="inherited"):
 
 def apply_reviewed(client, plan):
     current = client.snapshot()
+    if (current["etag"], sha256(current["xml"])) != (plan["expected_etag"], plan["expected_live_sha256"]):
+        raise PolicyConflict("live revision changed since plan review; re-review current security state",
+                             stage="preflight", observed=current)
     reviewed = draft(client.resource, plan["baseline_xml"], current, plan["proposed_xml"], profile=plan["profile"])
     if reviewed != plan:
         raise ValueError("live revision changed since plan review; re-review current security state")
@@ -116,6 +125,15 @@ def apply_reviewed(client, plan):
     if tree(policy(applied["xml"])) != tree(policy(plan["publish_xml"])):
         raise ValueError("published policy differs from reviewed configuration; contact the policy owner")
     return applied
+
+
+def publication_receipt(client, plan, plan_hash, observed, outcome, *, observed_stage=None):
+    if observed is not None:
+        observed = {"etag": etag(observed["etag"]), "policy_sha256": sha256(observed["xml"])}
+    return {"resource": client.resource, "utc": utc().isoformat(), "outcome": outcome,
+            "plan_sha256": plan_hash, "expected_etag": plan["expected_etag"],
+            "expected_live_sha256": plan["expected_live_sha256"], "observed": observed,
+            "refusal_stage": observed_stage, "preserved_server_blocks": plan["preserved_server_blocks"]}
 
 
 def resource_id(binding, api_id):
@@ -144,8 +162,8 @@ class ArmPolicy:
             session.trust_env = False
             response = session.request(method, url, params=urlencode(params), json=body,
                                        headers=headers, timeout=(5, 20), allow_redirects=False)
-        if response.status_code == 412:
-            raise ValueError("APIM rejected the stale policy ETag; re-review current security state")
+        if method == "PUT" and response.status_code == 412:
+            raise PolicyConflict("APIM rejected the stale policy ETag; re-review current security state", stage="arm_412")
         if response.status_code != 200:
             raise ValueError(f"APIM policy {method} failed with HTTP {response.status_code}")
         return response
@@ -173,9 +191,12 @@ def main():
     plan_action.add_argument("--profile", choices=PROFILES, default="inherited")
     apply_action = actions.add_parser("apply")
     apply_action.add_argument("--plan-sha256", required=True)
-    for action in (plan_action, apply_action):
+    snapshot_action = actions.add_parser("snapshot")
+    snapshot_action.add_argument("--out", type=Path, required=True)
+    for action in (plan_action, apply_action, snapshot_action):
         action.add_argument("--run", required=True)
         action.add_argument("--api-id", required=True)
+    for action in (plan_action, apply_action):
         action.add_argument("--plan", type=Path, required=True)
     args = parser.parse_args()
     try:
@@ -190,27 +211,45 @@ def main():
         with run_lock(directory):
             binding = read(directory / "binding.json")
             if (binding["run"] != args.run or (directory / "cleanup.json").exists()
-                    or not (directory / "publish-gateway.applied.json").is_file()):
+                    or not any((directory / name).is_file() for name in
+                               ("publish-gateway.applied.json", "federation-publish-gateway.applied.json"))):
                 raise ValueError("policy review requires the published gateway for this disposable run")
             cost_check(directory, binding, protected_profile(directory))
             cloud_preflight(binding)
             client = ArmPolicy(binding, args.api_id)
-            if args.action == "plan":
+            if args.action == "snapshot":
+                result = client.snapshot()
+                policy(result["xml"])
+                checkpoint_once(args.out, result | {"resource": client.resource, "utc": utc().isoformat()})
+                print(args.out)
+            elif args.action == "plan":
                 result = draft(client.resource, args.baseline.read_text(), client.snapshot(),
                                args.proposed.read_text(), profile=args.profile)
-                write_once(args.plan, result)
+                checkpoint_once(args.plan, result)
                 print(json.dumps({"plan_sha256": sha256(args.plan.read_text()),
                                   "preserved_server_blocks": result["preserved_server_blocks"]}))
             else:
                 receipt = args.plan.with_suffix(".applied.json")
-                if receipt.exists():
-                    raise ValueError("the reviewed publication already has an apply receipt")
+                refusal = args.plan.with_suffix(".refused.json")
+                started = args.plan.with_suffix(".started.json")
+                if receipt.exists() or refusal.exists():
+                    raise ValueError("the reviewed publication already has an outcome receipt")
+                if started.exists():
+                    raise ValueError("an earlier publication has an uncertain outcome; capture the live policy and re-review")
                 source = args.plan.read_text()
                 if sha256(source) != args.plan_sha256:
                     raise ValueError("plan checksum differs from the reviewed digest")
-                result = apply_reviewed(client, json.loads(source))
-                write_once(receipt, {"resource": client.resource, "etag": result["etag"], "utc": utc().isoformat(),
-                                     "policy_sha256": sha256(result["xml"])})
+                plan = json.loads(source)
+                checkpoint_once(started, {"resource": client.resource, "plan_sha256": args.plan_sha256,
+                                          "utc": utc().isoformat()})
+                try:
+                    result = apply_reviewed(client, plan)
+                except PolicyConflict as error:
+                    checkpoint_once(refusal, publication_receipt(client, plan, args.plan_sha256, error.observed,
+                                                                 "refused", observed_stage=error.stage))
+                    raise
+                record = publication_receipt(client, plan, args.plan_sha256, result, "applied")
+                checkpoint_once(receipt, record | record["observed"])
                 print(receipt)
     except (OSError, ValueError, TypeError, KeyError, ET.ParseError, AzureError, requests.RequestException) as error:
         parser.exit(2, f"Policy publication refused: {error}\n")

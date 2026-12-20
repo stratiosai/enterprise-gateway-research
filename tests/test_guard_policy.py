@@ -1,9 +1,13 @@
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import sys
 import unittest
+from unittest.mock import Mock
+from uuid import uuid4
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import guard_policy as guard
+import verify_policy_race as race
 
 BASELINE = (
     "<policies><inbound><base /></inbound><backend><base /></backend>"
@@ -92,3 +96,50 @@ class PolicyGuardTest(unittest.TestCase):
         for value in ("*", '"one","two"', ""):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 guard.etag(value)
+
+    def test_refused_plan_does_not_reach_the_write(self):
+        client = Mock(resource="/fake-policy")
+        reviewed = guard.draft(client.resource, BASELINE, {"xml": BASELINE, "etag": '"baseline"'}, PROPOSED)
+        client.snapshot.return_value = {"xml": BLOCKED, "etag": '"blocked"'}
+        with self.assertRaises(guard.PolicyConflict) as error:
+            guard.apply_reviewed(client, reviewed)
+        client.publish.assert_not_called()
+        self.assertEqual(error.exception.stage, "preflight")
+        receipt = guard.publication_receipt(client, reviewed, "a" * 64, error.exception.observed, "refused",
+                                            observed_stage=error.exception.stage)
+        self.assertEqual(receipt["observed"], {"etag": '"blocked"', "policy_sha256": guard.sha256(BLOCKED)})
+
+    def test_race_verifier_requires_same_change_and_preserved_block(self):
+        run, sub, api = "eg-123456789abc", str(uuid4()), "hf-lab"
+        path = guard.resource_id({"run": run, "subscription_id": sub}, api)
+        started = datetime.now(timezone.utc) - timedelta(minutes=1)
+
+        def snapshot(name, xml, seconds):
+            return {"resource": path, "etag": f'"{name}"', "xml": xml,
+                    "utc": (started + timedelta(seconds=seconds)).isoformat()}
+
+        baseline = snapshot("baseline", BASELINE, 1)
+        blocked = snapshot("blocked", BLOCKED, 2)
+        stale = guard.draft(path, BASELINE, baseline, PROPOSED), "a" * 64
+        retry = guard.draft(path, BASELINE, blocked, PROPOSED), "b" * 64
+        snapshots = {"baseline": baseline, "blocked": blocked,
+                     "retried": snapshot("retried", retry[0]["publish_xml"], 5),
+                     "released": snapshot("released", PROPOSED, 6)}
+        client = Mock(resource=path)
+        refused = guard.publication_receipt(client, *stale, blocked, "refused", observed_stage="preflight")
+        applied = guard.publication_receipt(client, *retry, snapshots["retried"], "applied")
+        refused["utc"] = (started + timedelta(seconds=3)).isoformat()
+        applied["utc"] = (started + timedelta(seconds=4)).isoformat()
+
+        result = race.verify(run, sub, api, snapshots, stale, refused, retry, applied)
+        self.assertEqual(result["conflict_source"], "preflight")
+        self.assertTrue(result["runtime_calls_and_independent_owner_still_require_verification"])
+        arm_conflict = refused | {"refusal_stage": "arm_412", "observed": None}
+        self.assertEqual(race.verify(run, sub, api, snapshots, stale, arm_conflict, retry, applied)
+                         ["conflict_source"], "arm_412")
+        for name, row in (("released", snapshots["released"] | {"xml": BASELINE}),
+                          ("retried", snapshots["retried"] | {"xml": PROPOSED}),
+                          ("refusal", refused | {"observed": race.observation(baseline)})):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                race.verify(run, sub, api, snapshots if name == "refusal" else snapshots | {name: row},
+                            stale, row if name == "refusal" else refused, retry, applied)

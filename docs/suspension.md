@@ -42,4 +42,23 @@ python3 scripts/guard_policy.py apply --run "$RUN" --api-id "$API_ID" \
 
 Review the saved policy plan. The write carries the observed ETag to APIM, and a readback checks the effective policy. A concurrent block requires a fresh review. Apply the same process for rollback. Put mutable policy writes behind this publisher so Terraform or a direct editor cannot separately replace the policy. If the live format differs from the documented leading block, quarantine/escalate with the security owner before resuming. Compare the actual Agent 365 policy and validate the API's direct and federated paths on an authorized v2 run. [APIM policy version readback](https://learn.microsoft.com/en-us/rest/api/apimanagement/api-policy/get?view=rest-apimanagement-2024-05-01)
 
+## Verify the publication race
+
+1. With the security owner and a separate publisher, save an exact API policy snapshot and review an innocuous, identifiable team change. Save the reviewed plan before the security owner blocks the API in Agent 365.
+2. Save the blocked policy snapshot and have the publisher submit the original approved plan. The guard writes a `.refused.json` receipt when its preflight sees the change or when APIM returns HTTP `412` to its conditional write. The receipt distinctly labels both cases. Keep the original plan, whose review digest binds the refusal.
+3. Review a new plan for the same team change against the blocked policy. Apply it and save the `.applied.json` receipt and the post-retry policy snapshot. Replay the blocked and unrelated calls and check API logs and backend counts while the hold is still active.
+4. Have the independent security owner release only that block in Agent 365. Save the released snapshot and check that the same authorized call succeeds and the team change still appears. Retain Azure Activity evidence for the exact policy, operator identities and actions. Run the policy verifier on the private artifacts.
+
+```sh
+python3 scripts/guard_policy.py snapshot --run "$RUN" --api-id "$API_ID" --out "$NEXT_PRIVATE_SNAPSHOT"
+python3 scripts/verify_policy_race.py --run "$RUN" --subscription "$SUBSCRIPTION" --api-id "$API_ID" \
+  --baseline "$BASELINE_SNAPSHOT" --blocked "$BLOCKED_SNAPSHOT" --retried "$RETRIED_SNAPSHOT" \
+  --released "$RELEASED_SNAPSHOT" --stale-plan "$STALE_PLAN" --refusal "$REFUSAL_RECEIPT" \
+  --retry-plan "$RETRY_PLAN" --applied "$APPLIED_RECEIPT" --out "$NEW_PRIVATE_RACE_REVIEW"
+```
+
+The verifier requires one policy resource, matching plan digests, a genuine policy change, and a block that remains identical across the retry. A preflight receipt must match the observed blocked version. An ARM conflict receipt records HTTP `412`, with the surrounding policy snapshots establishing the observed block. The verifier checks policy transitions. The exact runtime probes, Azure write authorship, independent release and federated rollback remain separate acceptance evidence. [Conditional policy update](https://learn.microsoft.com/en-us/rest/api/apimanagement/api-policy/create-or-update?view=rest-apimanagement-2024-05-01)
+
+If `.started.json` exists without an outcome, capture the live policy and reconcile it with the owner before creating another plan. A timeout after the write leaves the requested change's outcome uncertain.
+
 Local tests cover stale ETags, block preservation on a retried release, unknown drift refusal, same-session enforcement, and client and server scoping across Catalog and the federation fixture. Live Agent 365 integration, actual APIM ETags, storage role propagation, identity grant removal and timed two-gateway enforcement remain open.
