@@ -170,7 +170,7 @@ class LocalTest(unittest.TestCase):
         self.assertEqual(states, {"azure-gateway": "no-match", "apim-gateway": "no-match",
                                   "lifecycle-gateway": "incomplete", "native-gateway": "incomplete",
                                   "sentinel": "incomplete", "agent": "incomplete", "network": "incomplete",
-                                  "process": "incomplete", "purview": "candidate"})
+                                  "process": "incomplete", "endpoint": "incomplete", "purview": "candidate"})
 
     def test_probe_rejects_redirects_streams_and_wrong_rpc_id(self):
         for code, kind in [(302, "application/json"), (200, "text/event-stream"), (200, "application/json")]:

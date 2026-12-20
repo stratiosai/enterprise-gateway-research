@@ -20,7 +20,7 @@ from scenario import run_lock
 from tenant_preflight import ReadFailure, call
 
 GRAPH = "graph.microsoft.com"
-SOURCES = ("azure", "lifecycle", "native", "sentinel", "agent", "device", "purview")
+SOURCES = ("azure", "lifecycle", "native", "sentinel", "agent", "device", "endpoint", "purview")
 OPERATIONS = sorted(AGENT_OPERATIONS)
 
 
@@ -28,6 +28,42 @@ def check(pattern, value):
     if not re.fullmatch(pattern, value):
         raise ValueError("invalid filter")
     return value
+
+
+def endpoint_queries(config):
+    period = window(config)
+    target = config["endpoint"]
+    device = check(r"[a-fA-F0-9]{32,64}", config["device"])
+    entra_device = guid(target["entra_device"])
+    agent = check(r"[A-Za-z0-9_.:-]{1,160}", target["local_agent"])
+    bridge = check(r"[A-Za-z0-9_.-]{1,100}", target["bridge_image"])
+    gateway = check(r"[A-Za-z0-9.-]{1,253}", config["gateway_host"])
+    if "." not in gateway or gateway.lower().endswith(".invalid"):
+        raise ValueError("provide the exact pilot gateway hostname")
+    return {
+        "endpoint-health": f"""DeviceInfo | where Timestamp {period}
+| where DeviceId == "{device}" and AadDeviceId =~ "{entra_device}"
+| project Timestamp, DeviceId, AadDeviceId, OnboardingStatus, SensorHealthState, OSPlatform
+| take 5001""",
+        "endpoint-discovery": f"""AgentsInfo | where Timestamp {period}
+| where Platform == "LocalAgents" and AgentId == "{agent}"
+| extend meta=parse_json(tostring(RawAgentInfo)).localAgentMetadata
+| where tostring(meta.aadDeviceId) =~ "{entra_device}"
+| project Timestamp, AgentId, AadDeviceId=tostring(meta.aadDeviceId), LifecycleStatus, Version,
+  TrustedProcess=tostring(meta.trustedProcess), AutoApprove=tostring(meta.autoApprove)
+| take 5001""",
+        "endpoint-bridge": f"""DeviceProcessEvents | where Timestamp {period}
+| where DeviceId == "{device}" and ActionType == "ProcessCreated" and FileName =~ "{bridge}"
+| project Timestamp, DeviceId, ReportId, FileName, ProcessId, ProcessCreationTime,
+  ProcessUniqueId=tostring(column_ifexists("ProcessUniqueId", ""))
+| take 5001""",
+        "endpoint-egress": f"""DeviceNetworkEvents | where Timestamp {period}
+| where DeviceId == "{device}" and RemotePort == 443 and InitiatingProcessFileName =~ "{bridge}"
+| where RemoteUrl =~ "{gateway}" or tostring(parse_url(RemoteUrl).Host) =~ "{gateway}"
+| project Timestamp, DeviceId, ReportId, ActionType, InitiatingProcessId, InitiatingProcessCreationTime,
+  InitiatingProcessUniqueId=tostring(column_ifexists("InitiatingProcessUniqueId", ""))
+| take 5001""",
+    }
 
 
 def window(c):
@@ -328,6 +364,16 @@ def collect(c, sources, output, *, config_digest=None, resume=False, retry_of=No
 | where FileName in~ ("codex","codex.exe","ChatGPT") or InitiatingProcessFileName in~ ("codex","codex.exe","ChatGPT")
 | project Timestamp, DeviceId, ReportId, FileName, ProcessId, InitiatingProcessFileName
 | take 5001"""))
+    if "endpoint" in sources:
+        try:
+            queries = endpoint_queries(c)
+        except (KeyError, ValueError, TypeError):
+            def missing_endpoint_binding():
+                raise ServiceError("invalid endpoint pilot binding")
+            record("endpoint", missing_endpoint_binding)
+        else:
+            for name, query in queries.items():
+                record(name, lambda: hunt(query))
     if "purview" in sources:
         record("purview", lambda: audit(c, output))
     manifest["finished_utc"] = datetime.now(timezone.utc).isoformat()
@@ -339,17 +385,24 @@ def main():
     os.umask(0o077)
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--config", type=Path, default=ROOT / ".local/collection.json")
-    p.add_argument("--sources", nargs="+", choices=SOURCES, required=True)
+    p.add_argument("--sources", nargs="+", choices=SOURCES)
+    p.add_argument("--render-endpoint", action="store_true", help="Print only the scoped endpoint queries for owner execution")
     p.add_argument("--resume", help="Existing collection name with the identical configuration and sources")
     p.add_argument("--retry-of", help="Prior collection name retained as a separate attempt")
     p.add_argument("--poll-attempts", type=int, choices=range(1, 7), default=1, metavar="1..6")
     p.add_argument("--poll-seconds", type=int, choices=range(1, 31), default=10, metavar="1..30")
     args = p.parse_args()
+    if bool(args.sources) == args.render_endpoint or (args.render_endpoint and (args.resume or args.retry_of)):
+        p.error("choose a source collection or an endpoint query render")
     if args.resume and args.retry_of:
         p.error("choose either resume or a separate retry")
     try:
         c, digest = load_private(args.config)
         window(c)
+        if args.render_endpoint:
+            for name, query in endpoint_queries(c).items():
+                print(f"// {name}\n{query}\n")
+            return
         account = call("account", "show")
         if (account["environmentName"] != "AzureCloud" or account["state"] != "Enabled" or
                 guid(account["tenantId"]) != guid(c["tenant"]) or guid(account["id"]) != guid(c["subscription"])

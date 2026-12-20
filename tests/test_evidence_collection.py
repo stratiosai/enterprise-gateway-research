@@ -6,7 +6,8 @@ from unittest.mock import Mock, patch
 from uuid import uuid4
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from collect import ServiceError, audit, collect, exact_azure_projection, poll_source, save_json
+from collect import ServiceError, audit, collect, endpoint_queries, exact_azure_projection, poll_source, save_json
+from verify_endpoint import review
 from tenant_preflight import ReadFailure
 
 
@@ -35,6 +36,40 @@ class CollectionTests(unittest.TestCase):
         blocked = Mock(side_effect=ReadFailure("permission_denied"))
         self.assertEqual(poll_source(blocked, 6, 1, sleep=sleep)[1]["reason"], "permission_denied")
         blocked.assert_called_once()
+
+    def test_endpoint_review_requires_same_process_incarnation_and_preserves_per_call_gap(self):
+        self.config.update(device="a" * 40, gateway_host="lab-gateway.azure-api.net",
+                           endpoint={"entra_device": str(uuid4()), "local_agent": "local-agent-1",
+                                     "bridge_image": "mcp-bridge"})
+        sources = endpoint_queries(self.config)
+        self.assertIn('RemoteUrl =~ "lab-gateway.azure-api.net"', sources["endpoint-egress"])
+        self.assertNotIn("ProcessCommandLine", sources["endpoint-bridge"])
+        device = {"Timestamp": self.config["end"], "DeviceId": self.config["device"]}
+        process = device | {"FileName": "mcp-bridge", "ProcessUniqueId": "", "ProcessId": 123,
+                            "ProcessCreationTime": self.config["start"]}
+        network = device | {"ActionType": "ConnectionSuccess", "InitiatingProcessUniqueId": "",
+                            "InitiatingProcessId": 123, "InitiatingProcessCreationTime": self.config["start"]}
+        health = device | {"AadDeviceId": self.config["endpoint"]["entra_device"],
+                           "OnboardingStatus": "Onboarded", "SensorHealthState": "Active"}
+        agent = {"Timestamp": self.config["end"], "AadDeviceId": health["AadDeviceId"],
+                 "AgentId": "local-agent-1", "LifecycleStatus": "Active"}
+        with TemporaryDirectory() as tmp, patch("collect.hunt", side_effect=[[health], [agent], [process], [network]]):
+            output = Path(tmp)
+            index = collect(self.config, ["endpoint"], output)
+            result = review(self.config, index, output)
+            self.assertTrue(result["sensor_observed_healthy"])
+            self.assertEqual(result["connections_with_exact_process_match"], 1)
+            self.assertEqual(result["per_call_correlation"], "unproven")
+            (output / "unlinked").mkdir()
+            with patch("collect.hunt", side_effect=[[health], [agent], [process],
+                       [network | {"InitiatingProcessCreationTime": self.config["end"]}]]):
+                second = collect(self.config, ["endpoint"], output / "unlinked")
+            self.assertEqual(review(self.config, second, output / "unlinked")
+                             ["connections_with_exact_process_match"], 0)
+            self.assertEqual(review(self.config, second, output / "unlinked")["per_call_correlation"], "unproven")
+            save_json(output / "endpoint-egress.json", [])
+            with self.assertRaisesRegex(ValueError, "differs from the collection"):
+                review(self.config, index, output)
 
     def test_resume_preserves_completed_source_and_validates_exact_binding(self):
         with TemporaryDirectory() as tmp, patch("collect.logs", side_effect=[[{"trace": True}], [], [{"apim": True}]]) as logs:

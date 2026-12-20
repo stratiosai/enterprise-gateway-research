@@ -11,5 +11,10 @@
   "agent": "PUBLISHED-AGENT-ID",
   "user": "test-user@example.invalid",
   "device": "DEFENDER-DEVICE-ID",
-  "gateway_host": "eg-123456789abc-apim.azure-api.net"
+  "gateway_host": "eg-123456789abc-apim.azure-api.net",
+  "endpoint": {
+    "entra_device": "ENTRA-DEVICE-GUID",
+    "local_agent": "DEFENDER-LOCAL-AGENT-ID",
+    "bridge_image": "APPROVED-BRIDGE-EXECUTABLE"
+  }
 }
