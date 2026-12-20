@@ -1,0 +1,14 @@
+{
+  "version": "1.0.0",
+  "protocol_version": "2025-06-18",
+  "tools": [
+    {
+      "name": "hf_models_search",
+      "schema_sha256": "968d27cfceeee22f64aca7f7254a00e25f00df476e4a3bdef023fafb5efda6c8"
+    },
+    {
+      "name": "hf_repo_info",
+      "schema_sha256": "995d996b1c67999331d126d785429dc3e4d602716983aab4a49cb6c612cbebd6"
+    }
+  ]
+}

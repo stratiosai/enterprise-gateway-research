@@ -74,6 +74,23 @@ To check independent Terraform ownership, pull each gateway state from its separ
 
 Have each release operator prove their permitted deployment and verify that a cross-subscription release is refused through the authorized entitlement test. Have each investigator retrieve one exact local event and backend ledger row and exercise a scoped refusal in the other subscription. Capture the identity, exact resource, result and timestamp through the appropriate approved workflow. An empty role listing stays an inventory observation until the independent controls run. Use the workspace's resource-context and table access settings when reviewing the Log Analytics test. [Check Azure role access](https://learn.microsoft.com/en-us/azure/role-based-access-control/role-assignments-list-portal)
 
+## Verify the versioned MCP discovery contract
+
+Use the same pinned container artifact and the [reviewed federation tool contract](../schemas/federation-tools-v1.json) on both gateways. Build a new live handoff after changing either route. The handoff binds the exact subscription, disposable HTTPS hostname, policy revision and lease. With an approved Reader token for the selected route and OAuth client, use `federation_contract.py` to check initialization and capture the tool inventory. Load `LAB_MCP_TOKEN` using the approved private credential broker separately for each invocation. The tool preserves hashes of pagination cursors and projects tool schema fields. Keep the captures private. These protocol discovery calls are setup evidence outside the 18 native-client cases. [MCP tool discovery](https://modelcontextprotocol.io/specification/2025-06-18/server/tools)
+
+```sh
+python3 scripts/federation_contract.py capture --pair-dir "$HANDOFF_DIR" --route platform \
+  --client codex-desktop --out "$PLATFORM_DISCOVERY"
+python3 scripts/federation_contract.py capture --pair-dir "$HANDOFF_DIR" --route domain \
+  --client codex-desktop --out "$DOMAIN_DISCOVERY"
+python3 scripts/federation_contract.py verify --pair-dir "$HANDOFF_DIR" \
+  --platform "$PLATFORM_DISCOVERY" --domain "$DOMAIN_DISCOVERY" --out "$CONTRACT_RECEIPT"
+```
+
+Compare the protocol version, exact tool names and both schema digests. A missing page, repeated cursor, unknown tool or changed schema stops verification. To include registration evidence, pass `--catalog-receipt` with the approved API Center release verifier's receipt for both deployments. The conformance check compares exact APIM sources, two distinct deployment references, the source policy digest and the same tool digest. The curated release list must first be adapted and verified for the federation passthrough profile and its approved advertised URLs. The handoff lease is the latest possible expiry for this lab discovery receipt. [Register MCP servers in API Center](https://learn.microsoft.com/en-us/azure/api-center/register-discover-mcp-server)
+
+For independent rollback, preserve the healthy baseline and reviewed policy for both routes. Apply the approved prior policy on one route with the guarded publisher. Prepare a new handoff, repeat authenticated discovery on both and compare the new source versions and catalog receipts. Confirm that the other subscription's policy and catalog deployment are unchanged and that it still executes an authorized tool with an independent backend completion and local telemetry. Keep the operator evidence and both handoffs. Check controlled ingress by replaying with the caller's bearer token against the verified origin and confirming the gateway workload credential is required. Keep telemetry and runtime rollback acceptance separate from discovery equality.
+
 ## Run the planner and verifier
 
 Use a protected, pre-existing directory such as `.local/federation/<run>` for the inputs and outputs. Create a private binding JSON object with the following keys.

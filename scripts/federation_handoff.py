@@ -120,7 +120,7 @@ def verify_live(directory, manifest, route, identity, actors):
     arm_get(manifest, route["table_id"], "api-version=2023-05-01")
     return {"identity": roles["state"], "gateway_principal_id": gateway_principal,
             "anonymous_status": probe_anonymous(manifest["run"]), "origin_health_status": probe_backend(route["origin"]),
-            "policy_xml_sha256": policy_hash(deployed)}
+            "policy_xml_sha256": policy_hash(deployed), "policy_raw_sha256": sha256(deployed.encode()).hexdigest()}
 
 
 def prepare(root, runs, connections):
@@ -163,7 +163,8 @@ def prepare(root, runs, connections):
             }
             pair["routes"][name] = {
                 "run": runs[name], "subscription_id": approved_subs[name], **check,
-                **{key: details[key] for key in ("endpoint", "insights_id", "workspace_id", "table_id", "counter_source")},
+                **{key: details[key] for key in ("endpoint", "insights_id", "workspace_id", "table_id", "counter_source",
+                                                  "policy_revision")},
             }
         require(len({row["gateway_principal_id"] for row in pair["routes"].values()}) == 2
                 and len({row["audience"] for row in binding["gateways"].values()}) == 2
