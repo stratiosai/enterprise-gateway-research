@@ -18,6 +18,12 @@ WAF_PROFILE = "edge-waf"
 WAF_FIXED_METER = "Standard Fixed Cost"
 WAF_CAPACITY_METER = "Standard Capacity Units"
 WAF_MIN_CAPACITY = Decimal("10")
+BASIC_AGENT_PROFILE = "apim-basic-v2-agent365"
+BASIC_CALL_METER = "Basic v2 Calls"
+BASIC_ARCHIVE_METERS = {
+    "Hot ZRS Data Stored": "1 GB/Month", "Hot ZRS Write Operations": "10K",
+    "Hot ZRS Read Operations": "10K", "All Other Operations": "10K",
+}
 
 
 def number(value):
@@ -106,6 +112,37 @@ def check_private_waf_quote(components, hours):
         raise ValueError("the private employee edge profile has no public IP")
 
 
+def check_agent365_quote(components):
+    calls = components["gateway_calls"]
+    count = calls["request_budget"]
+    if type(count) is not int or not 1 <= count <= 100_000:
+        raise ValueError("the Agent 365 synthetic drill needs a request budget between 1 and 100000")
+    blocks = (count + 9_999) // 10_000
+    rate = number(calls["unit_usd"])
+    if (calls["source"] != PRICES or calls["meter"] != BASIC_CALL_METER or calls["unit"] != "10K"
+            or not re.fullmatch(r"[a-f0-9-]{36}", calls["meter_id"]) or calls["billable_blocks"] != blocks
+            or not rate or number(calls["usd"]) != (rate * blocks).quantize(CENT, rounding=ROUND_UP)):
+        raise ValueError("Basic v2 calls must use the paid retail rate for each rounded-up request block")
+    storage = components["storage"]
+    archive = storage["evidence_archive"]
+    lines = archive["meters"]
+    if (archive["source"] != PRICES or len(lines) != len(BASIC_ARCHIVE_METERS)
+            or {line["meter"]: line["unit"] for line in lines} != BASIC_ARCHIVE_METERS
+            or any(not number(line["unit_usd"]) or line["quantity"] != 1
+                   or number(line["usd"]) != number(line["unit_usd"])
+                   or not re.fullmatch(r"[a-f0-9-]{36}", line["meter_id"]) for line in lines)
+            or number(archive["usd"]) != total(dict(enumerate(lines)))
+            or number(storage["usd"]) != number(storage["workload_usd"]) + number(archive["usd"])):
+        raise ValueError("quote must cover the normalized regional Azure Blob archive meters")
+    licenses = components["agent_licenses"]
+    existing = licenses["basis"] == "existing_approved"
+    if (licenses["basis"] not in {"existing_approved", "quoted_incremental"}
+            or type(licenses["licensed_test_users"]) is not int or not 1 <= licenses["licensed_test_users"] <= 10
+            or (number(licenses["usd"]) == 0) != existing or not licenses["source"].strip()
+            or not re.fullmatch(r"[a-f0-9]{64}", licenses["approval_sha256"])):
+        raise ValueError("Agent 365 needs an owner-approved license estimate for the named test scope")
+
+
 def estimate(args, spec, now):
     hours = number(args.duration_hours)
     validate_scope(args.profile, args.region, hours)
@@ -125,6 +162,8 @@ def estimate(args, spec, now):
             raise ValueError("each quote component needs a source or documented exclusion")
     if args.profile == WAF_PROFILE:
         check_private_waf_quote(components, hours)
+    if args.profile == BASIC_AGENT_PROFILE:
+        check_agent365_quote(components)
     if spec["apim_meter"]:
         meter = spec["apim_meter"]
         rate = retail_hourly(args.region, meter, now)
@@ -155,6 +194,8 @@ def check(document, spec, profile, region, ceiling, expiry, now):
         raise ValueError("every estimate component needs a source")
     if profile == WAF_PROFILE:
         check_private_waf_quote(components, hours)
+    if profile == BASIC_AGENT_PROFILE:
+        check_agent365_quote(components)
     if spec["apim_meter"]:
         gateway = components["gateway"]
         if (gateway["meter"] != spec["apim_meter"] or gateway["source"] != PRICES
