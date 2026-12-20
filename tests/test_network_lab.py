@@ -14,7 +14,7 @@ guest = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(guest)
 
 from network_run import deploy
-from protected_stage import NETWORK_STAGES, verify_network_client_image
+from protected_stage import NETWORK_STAGES, verify_network_client_image, verify_network_client_quota
 from verify_network_lab import binding, private, public, reconcile, serial_receipt
 
 RUN = "eg-123456789abc"
@@ -137,6 +137,19 @@ class NetworkLabTest(TestCase):
         with patch("protected_stage.az", side_effect=[account, image | {"architecture": "Arm64"}]):
             with self.assertRaisesRegex(ValueError, "x64 Gen2 Ubuntu image"):
                 verify_network_client_image(manifest, {"image_version": version})
+
+    def test_client_quota_needs_family_regional_and_vm_capacity(self):
+        manifest = self.manifest | {"region": "eastus"}
+        rows = [{"name": {"value": name}, "currentValue": "0", "limit": str(limit)}
+                for name, limit in (("cores", 10), ("standardBasv2Family", 2), ("virtualMachines", 1))]
+        with patch("protected_stage.az", return_value=rows):
+            verify_network_client_quota(manifest)
+        with patch("protected_stage.az", return_value=[rows[0], rows[1] | {"limit": "0"}, rows[2]]):
+            with self.assertRaisesRegex(ValueError, "standardbasv2family.*0 available, needs 2"):
+                verify_network_client_quota(manifest)
+        with patch("protected_stage.az", return_value=rows[:2]):
+            with self.assertRaisesRegex(ValueError, "did not report.*virtualmachines"):
+                verify_network_client_quota(manifest)
 
     def test_declined_network_plan_is_never_applied(self):
         stage = "network-foundation"

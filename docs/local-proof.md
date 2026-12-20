@@ -119,6 +119,22 @@ The USD 50 campaign estimate ceiling has USD 49.95 reserved, including cleaned r
 
 Terraform teardown verified empty state and resource group absence at 14:54:38 UTC. The run's soft-deleted APIM entry was purged and its absence verified. A separate Azure inventory found zero gateway-lab groups and tagged resources in Post Proof Development and Local Missions Development. The run's budget alerts were in place through the workload and removed with the disposable resource group.
 
+## Verified budget-only reservation release
+
+Azure Activity Log returned nine matching events for the retired run `eg-a818d895114e`. The exact resource group and budget each had a successful creation and deletion, and there were no other operations. The infrastructure state was empty, and no workload had been planned or applied. The ledger retained the original estimate and a hash-linked receipt releasing its $8.37 reservation. All estimates for attempted workloads and the $50 campaign ceiling were retained. A fresh Standard v2 reservation of $8.37 brought the total back to $49.95. [Reservation release runbook](../infra/lab/protected/RUN.md)
+
+## Standard v2 private-client quota
+
+Run `eg-a8ae34966af0` verified both actual-spend alerts, the exact x64 Gen2 Marketplace image and the $8.37 estimate. The foundation again verified the deny policy, outbound integration and approval of both private endpoints. Azure reported disabled public access before the probe was published. The outside HTTPS request returned the expected explicit network-disabled 403.
+
+Compute rejected the VM at create with `OperationNotAllowed`. East US in Post Proof Development had 10 total regional vCPUs available and zero `standardBasv2Family` vCPUs. The runner requires two family vCPUs. The quota inventory returned no rows in Local Missions Development, which leaves that subscription unverified for this VM. No VM was created. The inside DNS and HTTP 200 receipt remains open.
+
+The runner now checks regional vCPU, VM-family vCPU and regional VM-count quota before provisioning the gateway, and repeats those reads before planning and applying the client. The next paid run needs room under the $50 ceiling and an approved inside host or confirmed compute quota for the priced runner. [Client preflight](../infra/lab/network/README.md#optional-inside-host) · [Azure vCPU quotas](https://learn.microsoft.com/en-us/azure/virtual-machines/quotas)
+
+Read-only checks found the same zero B-series v2 family capacity in East US 2, Central US and West US 2 in Post Proof Development. Local Missions Development returned no compute quota rows in those regions. In Post Proof Development East US, `Standard_D2ls_v6` had no SKU restriction and 10 vCPUs of available family quota. The December 20 Linux retail quote was $0.0893 per hour before disk. Its NVMe controller is supported by the verified Ubuntu image. This is a candidate for a subsequent priced and reviewed Terraform runner profile. It has yet to be deployed. [Azure Retail Prices API](https://learn.microsoft.com/en-us/rest/api/cost-management/retail-prices/azure-retail-prices)
+
+Terraform verified empty state and absence of `rg-eg-a8ae34966af0` at 15:18:51 UTC. Azure confirmed the soft-deleted gateway was purged. An independent inventory found no gateway-lab groups or tagged resources across either approved subscription. The run's alerts were in place through the workload and removed with its disposable resource group.
+
 ## Live Sentinel configuration fixture
 
 Run `eg-0f3d8b062d7a` used Post Proof Development in East US. The budget readback verified both $25 and $50 actual-spend alerts. The paid-rate contingency reserved $1.65 for two daily quota periods with a 25% allowance. No ingestion was planned. Terraform applied one workspace, its Sentinel onboarding state, and a disabled scheduled rule with incident creation off. ARM readback independently verified `PerGB2018`, 30 days of retention, a 0.1 GB daily quota, disabled public ingestion and shared-key authentication, enabled Sentinel workspace onboarding, and zero data connectors. The fixture verifies control-plane configuration. A fresh protected APIM denial, real Sentinel incident and Defender portal readback remain separate acceptance checks.

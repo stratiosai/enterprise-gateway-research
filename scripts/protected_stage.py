@@ -536,6 +536,32 @@ def verify_network_client_image(manifest, runner):
         raise ValueError("Azure did not confirm the exact x64 Gen2 Ubuntu image")
 
 
+def verify_network_client_quota(manifest):
+    # These three quotas apply to the single Standard_B2ats_v2 client.
+    required = {"cores": 2, "standardbasv2family": 2, "virtualmachines": 1}
+    rows = az(manifest, "vm", "list-usage", "--location", manifest["region"])
+    remaining = {}
+    for row in rows:
+        name = row["name"]["value"].lower()
+        if name not in required:
+            continue
+        limit = int(row["limit"])
+        used = int(row["currentValue"])
+        if name in remaining or limit < 0 or used < 0:
+            raise ValueError("Azure returned an invalid private-client quota")
+        remaining[name] = limit - used
+    for name, minimum in required.items():
+        if name not in remaining:
+            raise ValueError(f"Azure did not report private-client quota {name} in {manifest['region']}")
+        if remaining[name] < minimum:
+            raise ValueError(f"private-client quota {name} in {manifest['region']} has {remaining[name]} available, needs {minimum}")
+
+
+def verify_network_client(manifest, runner):
+    verify_network_client_image(manifest, runner)
+    verify_network_client_quota(manifest)
+
+
 def plan_stage(directory, manifest, stage, supplied):
     scoped_federation_stage(directory, manifest, stage)
     previous = CLOUD_PREREQUISITE[stage]
@@ -552,7 +578,7 @@ def plan_stage(directory, manifest, stage, supplied):
     params_file = directory / f"{stage}.inputs.json"
     params = stage_inputs(directory, manifest, stage, supplied)
     if stage == "network-client":
-        verify_network_client_image(manifest, params["runner"])
+        verify_network_client(manifest, params["runner"])
     if params_file.exists():
         if read(params_file) != params:
             raise ValueError("stage inputs changed; retain the original reviewed binding")
@@ -578,7 +604,7 @@ def apply_stage(directory, manifest, stage, reviewed_digest):
         raise ValueError("plan digest differs from the reviewed digest")
     addresses = review(terraform_json(work, "show", "-json", saved.name), stage, manifest, params)
     if stage == "network-client":
-        verify_network_client_image(manifest, params["runner"])
+        verify_network_client(manifest, params["runner"])
     now = utc()
     lease = lab_cost.timestamp(manifest["expires_at"]) - now
     if lease < timedelta(minutes=5):

@@ -28,12 +28,14 @@ Use the approved existing private host when available. This disposable runner us
 
 The Post Proof Development SKU readback listed `Standard_B2ats_v2` without restrictions in East US and marked B1s restricted. The December 19, 2026 East US Linux retail compute quote for B2ats v2 was $0.0094/hour before disk. Include compute for the full lease and the managed disk in the `runner` cost component. The stage requires a nonzero runner reservation. [Azure Retail Prices API](https://learn.microsoft.com/en-us/rest/api/cost-management/retail-prices/azure-retail-prices)
 
-Before buying gateway time, use the approved subscription and region to resolve the exact x64 Gen2 `server` SKU. A Marketplace search can also return `server-gen1` versions. Pin the returned version in the input JSON. The combined runner checks the pinned image before the gateway plan, and the staged runner repeats the check at client plan and apply. [Azure CLI image discovery](https://learn.microsoft.com/azure/virtual-machines/linux/cli-ps-findimage)
+Before buying gateway time, use the approved subscription and region to resolve the exact x64 Gen2 `server` SKU. A Marketplace search can also return `server-gen1` versions. Pin the returned version in the input JSON. Confirm at least two unused regional vCPUs, two unused `standardBasv2Family` vCPUs and one unused VM slot. A SKU listing can show a size even when the subscription has no quota for its family. The combined runner checks the pinned image and quotas before the gateway plan. The staged runner repeats both checks at client plan and apply. [Azure CLI image discovery](https://learn.microsoft.com/azure/virtual-machines/linux/cli-ps-findimage) · [Azure vCPU quotas](https://learn.microsoft.com/en-us/azure/virtual-machines/quotas)
 
 ```sh
 az vm image show --subscription "$LAB_PLATFORM_SUBSCRIPTION" --location "$REGION" \
   --urn Canonical:ubuntu-24_04-lts:server:latest \
   --query '{version:name, architecture:architecture, generation:hyperVGeneration}'
+az vm list-usage --subscription "$LAB_PLATFORM_SUBSCRIPTION" --location "$REGION" \
+  --query "[?name.value=='cores'||name.value=='standardBasv2Family'||name.value=='virtualMachines'].{name:name.value, used:currentValue, limit:limit}"
 ```
 
 After the `network-publish-probe` stage, provide a protected input JSON file with `nonce` (32 random lowercase hexadecimal characters), `image_version` (an exact Marketplace version) and `ssh_public_key` (an RSA public key without its comment). The VM API requires a public key. For a throwaway runner, use a fresh key and discard the private half. Plan and apply the reviewed `network-client` stage like the other roots, supplying `--inputs` on plan. The runner is read-only and performs only the fixed synthetic probe.

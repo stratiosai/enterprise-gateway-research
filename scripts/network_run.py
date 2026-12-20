@@ -11,7 +11,7 @@ import sys
 
 from protected_run import child, evidence_file, execute, interrupt, lease_limit, review_digest
 from protected_stage import (
-    NETWORK_PROFILE, NETWORK_STAGES, cost_check, federation_boundary, outputs, verify_network_client_image,
+    NETWORK_PROFILE, NETWORK_STAGES, cost_check, federation_boundary, outputs, verify_network_client,
 )
 from scenario import ROOT, RUNS, digest, read, run_lock, write_once
 
@@ -88,7 +88,7 @@ def main(argv):
             cost_check(directory, binding, NETWORK_PROFILE)
 
             def provision():
-                verify_network_client_image(binding, read(args.client_inputs))
+                verify_network_client(binding, read(args.client_inputs))
                 deploy(binding, journal, args.foundation_inputs, args.client_inputs)
 
             result = execute(binding, journal, provision=provision, replay=replay)
