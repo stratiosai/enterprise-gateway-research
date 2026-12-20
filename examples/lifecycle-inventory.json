@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "scope": "synthetic-protected-read",
+  "sources": {
+    "directory": {"reference": "fixture-directory", "observed_at": "2026-12-20T10:00:00Z", "complete": true},
+    "gateway": {"reference": "fixture-gateway", "observed_at": "2026-12-20T10:00:00Z", "complete": true}
+  },
+  "approved": {
+    "routes": [{"route": "catalog", "owner": "departed-owner"}, {"route": "control", "owner": "control-owner"}],
+    "grants": [
+      {"grant": "catalog-grant", "route": "catalog", "principal": "departed-owner", "client": "catalog-client", "permission": "Catalog.Invoke", "expires_at": "2026-12-31T00:00:00Z", "sponsor": "control-owner"},
+      {"grant": "expired-grant", "route": "control", "principal": "control-reader", "client": "control-client", "permission": "Records.Read", "expires_at": "2026-12-19T00:00:00Z", "sponsor": "control-owner"},
+      {"grant": "control-grant", "route": "control", "principal": "control-reader", "client": "control-client", "permission": "Catalog.Invoke", "expires_at": "2026-12-31T00:00:00Z", "sponsor": "control-owner"}
+    ],
+    "group_links": [{"route": "catalog", "group": "catalog-readers", "principal": "departed-owner", "expires_at": "2026-12-31T00:00:00Z", "sponsor": "control-owner"}]
+  },
+  "observed": {
+    "routes": [{"route": "catalog", "owner": "departed-owner", "active": true}, {"route": "control", "owner": "control-owner", "active": true}],
+    "principals": [{"principal": "departed-owner", "active": false}, {"principal": "control-owner", "active": true}, {"principal": "control-reader", "active": true}, {"principal": "catalog-readers", "active": true}],
+    "grants": [
+      {"grant": "catalog-grant", "route": "catalog", "principal": "departed-owner", "client": "catalog-client", "permission": "Catalog.Invoke"},
+      {"grant": "expired-grant", "route": "control", "principal": "control-reader", "client": "control-client", "permission": "Records.Read"},
+      {"grant": "control-grant", "route": "control", "principal": "control-reader", "client": "control-client", "permission": "Catalog.Invoke"}
+    ],
+    "group_links": [{"route": "catalog", "group": "catalog-readers", "principal": "departed-owner"}]
+  }
+}

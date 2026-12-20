@@ -50,6 +50,7 @@ Keep bearer tokens, secrets, prompts, raw arguments, document contents and respo
 - **Self-service changes** may proceed through automated review when they remain within the approved access, location, cost and protocol boundaries. Expanded permissions, new write actions or new processing locations require the relevant owner to review the change.
 - **Exceptions** record the affected route, rationale, compensating controls, accountable approver, expiry, monitoring and rollback. Review the affected service at expiry. Avoid altering the enterprise baseline to accommodate one team.
 - **Drift and emergencies** require a defined escalation path. Agree on a suspension time target before the exercise. Test it on the central and independent paths, including existing sessions, then verify safe restoration.
+- **Offboarding** compares the scoped directory and gateway inventories before and after sponsor transfer, entitlement withdrawal or route retirement. Confirm refusal in both the prior session and a fresh call. [Lifecycle verifier and owner runbook](lifecycle.md)
 - **Pilot scorecard** should compare onboarding lead time, manual approvals, policy compliance, exact trace coverage, ambiguous joins, recovery time, cost per successful operation and time to revoke. Report separate results for each gateway and client.
 
 
