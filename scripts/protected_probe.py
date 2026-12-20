@@ -6,6 +6,8 @@ import json
 import os
 import re
 import subprocess
+import sys
+import time
 from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
@@ -131,13 +133,34 @@ def endpoints(directory, run):
     return gateway, direct + "/mcp"
 
 
+def wait_for_catalog(direct, expires_at):
+    host = urlsplit(direct).hostname
+    for attempt in range(12):
+        if (expires_at - utc()).total_seconds() <= 20:
+            break
+        connection = http.client.HTTPSConnection(host, timeout=5)
+        try:
+            connection.request("GET", "/healthz")
+            response = connection.getresponse()
+            if response.status == 200 and json.loads(response.read(512)) == {"ready": True}:
+                return
+        except (OSError, ValueError, http.client.HTTPException):
+            pass
+        finally:
+            connection.close()
+        if attempt < 11:
+            time.sleep(5)
+    raise ValueError("Catalog runtime did not become ready within the probe window")
+
+
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run", required=True)
+    parser.add_argument("--attempt", default=uuid4().hex, help=argparse.SUPPRESS)
     args = parser.parse_args()
-    if not re.fullmatch(r"eg-[0-9a-f]{12}", args.run):
-        parser.error("invalid run")
+    if not re.fullmatch(r"eg-[0-9a-f]{12}", args.run) or not re.fullmatch(r"[a-f0-9]{32}", args.attempt):
+        parser.error("invalid run or attempt")
     directory = RUNS / args.run
     try:
         with run_lock(directory):
@@ -151,12 +174,17 @@ def main():
                 "subjects": read(directory / "identity.inputs.json")["subjects"],
             }
             workload = read(directory / "publish-runtime.inputs.json")["workload"]
-            a, b = (sign_in(identity, subject) for subject in ("A", "B"))
+            evidence = ROOT / "evidence" / args.run / ("protected-" + args.attempt)
+            evidence.mkdir(parents=True, mode=0o700)
+            wait_for_catalog(direct, lab_cost.timestamp(binding["expires_at"]))
+            write_once(evidence / "signin.json", {"run": args.run, "started": utc().isoformat()})
+            print("Sign in to Entra as approved lab subject A.", file=sys.stderr, flush=True)
+            a = sign_in(identity, "A")
+            print("Sign in to Entra as approved lab subject B.", file=sys.stderr, flush=True)
+            b = sign_in(identity, "B")
             if lab_cost.timestamp(binding["expires_at"]) <= utc():
                 raise ValueError("lease expired during sign-in")
             wrong_audience = exchange_for_records(binding, identity, workload, b)
-            evidence = ROOT / "evidence" / args.run / ("protected-" + uuid4().hex)
-            evidence.mkdir(parents=True, mode=0o700)
             start = utc()
             write_once(evidence / "attempt.json", {"run": args.run,
                 "started": start.isoformat(), "gateway": gateway, "direct": direct})

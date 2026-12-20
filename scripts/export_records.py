@@ -1,6 +1,7 @@
 """Export the bounded, run-owned Records decision table to private evidence."""
 import argparse
 from datetime import datetime
+import json
 import os
 from pathlib import Path
 import re
@@ -40,6 +41,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run", required=True)
     parser.add_argument("--limit", type=int, choices=range(1, 1001), default=100, metavar="1..1000")
+    parser.add_argument("--json", action="store_true", help="emit a machine-readable receipt")
     args = parser.parse_args()
     if not re.fullmatch(r"eg-[0-9a-f]{12}", args.run):
         parser.error("invalid run")
@@ -65,7 +67,10 @@ def main():
         now = utc()
         output = directory / ("records-" + now.strftime("%Y%m%dT%H%M%S%fZ") + ".json")
         write_once(output, {"source": "azure-table", "run": args.run, "exported_at": now.isoformat(), "events": rows})
-        print(f"Exported {len(rows)} decisions to {output.relative_to(ROOT)}")
+        if args.json:
+            print(json.dumps({"records": len(rows), "evidence": str(output.relative_to(ROOT))}))
+        else:
+            print(f"Exported {len(rows)} decisions to {output.relative_to(ROOT)}")
     except (AzureError, OSError, ValueError, TypeError, KeyError) as error:
         parser.exit(2, f"Records evidence export failed: {type(error).__name__}\n")
 

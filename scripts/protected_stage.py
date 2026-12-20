@@ -11,7 +11,7 @@ from datetime import timedelta
 import lab_cost
 from scenario import (
     ROOT, RUNS, az, budget_scope, command, digest, guid, read, rg_scope,
-    run_lock, run_tags, utc, verify_account, verify_budget, write_once,
+    provider_override, run_lock, run_tags, utc, verify_account, verify_budget, write_once,
 )
 
 STAGES = {
@@ -369,8 +369,7 @@ def main():
     args = parser.parse_args()
     if not re.fullmatch(r"eg-[0-9a-f]{12}", args.run):
         parser.error("invalid run alias")
-    if any(key.startswith(("TF_CLI_ARGS", "TF_VAR_", "ARM_", "AZURE_CLIENT_", "AZURE_FEDERATED_"))
-           or key in {"TF_DATA_DIR", "TF_WORKSPACE", "TF_CLI_CONFIG_FILE"} for key in os.environ):
+    if provider_override():
         parser.error("unset alternate Terraform and Azure provider configuration")
     directory = RUNS / args.run
     try:

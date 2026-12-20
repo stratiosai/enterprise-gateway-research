@@ -244,8 +244,19 @@ def apply_budget(args, work, directory, manifest):
         raise
 
 
+def provider_override():
+    return any(key.startswith(("TF_CLI_ARGS", "TF_VAR_", "ARM_", "AZURE_CLIENT_", "AZURE_FEDERATED_"))
+               or key in {"TF_DATA_DIR", "TF_WORKSPACE", "TF_CLI_CONFIG_FILE"} for key in os.environ)
+
+
 def main():
     os.umask(0o077)
+    if provider_override():
+        print("Unset alternate Terraform and Azure provider credentials or configuration.", file=sys.stderr)
+        return 2
+    if sys.argv[1:2] == ["protected-read"]:
+        from protected_run import main as protected_read
+        return protected_read(sys.argv[2:])
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=["budget-plan", "budget-apply", "cleanup"])
     parser.add_argument("--run", required=True)
@@ -254,9 +265,6 @@ def main():
     args = parser.parse_args()
     if not re.fullmatch(r"eg-[0-9a-f]{12}", args.run):
         parser.error("invalid run alias")
-    if any(key.startswith(("TF_CLI_ARGS", "TF_VAR_", "ARM_", "AZURE_CLIENT_", "AZURE_FEDERATED_"))
-           or key in {"TF_DATA_DIR", "TF_WORKSPACE", "TF_CLI_CONFIG_FILE"} for key in os.environ):
-        parser.error("unset alternate Terraform and Azure provider credentials or configuration")
     directory = RUNS / args.run
     try:
         with run_lock(directory):

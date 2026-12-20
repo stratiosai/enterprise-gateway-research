@@ -1,0 +1,187 @@
+"""Deploy reviewed protected-read stages, replay the lab, and tear it down."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import select
+import signal
+import subprocess
+import sys
+from uuid import uuid4
+
+from scenario import ROOT, RUNS, digest, lab_cost, read, run_lock, utc, write_once
+
+PROFILE = "apim-developer-mcp"
+
+
+def child(script, *args, timeout):
+    print(f"Running {script}", file=sys.stderr, flush=True)
+    with subprocess.Popen([sys.executable, str(ROOT / "scripts" / script), *args],
+                          cwd=ROOT, stdout=subprocess.PIPE, text=True, start_new_session=True) as process:
+        try:
+            stdout, _ = process.communicate(timeout=timeout)
+        except (subprocess.TimeoutExpired, KeyboardInterrupt):
+            stop_child(process)
+            raise
+    if process.returncode:
+        raise ValueError(f"{script} failed with status {process.returncode}")
+    result = json.loads(stdout.strip().splitlines()[-1])
+    if not isinstance(result, dict):
+        raise ValueError(f"{script} returned an invalid receipt")
+    return result
+
+
+def stop_child(process):
+    try:
+        os.killpg(process.pid, signal.SIGINT)
+    except ProcessLookupError:
+        pass
+    try:
+        process.communicate(timeout=30)
+    except (subprocess.TimeoutExpired, KeyboardInterrupt):
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        process.communicate()
+
+
+def evidence_file(root, relative):
+    path = ROOT / relative
+    if not path.resolve().is_relative_to(root.resolve()) or path.resolve() != path or not path.is_file():
+        raise ValueError("evidence file must be inside the private run")
+    if path.stat().st_mode & 0o077:
+        raise ValueError("evidence file must be private")
+    return path
+
+
+def lease_limit(binding, seconds):
+    remaining = int((lab_cost.timestamp(binding["expires_at"]) - utc()).total_seconds())
+    if remaining <= 30:
+        raise ValueError("run lease has insufficient time remaining")
+    return min(seconds, remaining - 15)
+
+
+def review_digest(plan, timeout):
+    print(json.dumps(plan, indent=2), file=sys.stderr)
+    print("After inspecting the plan, enter its SHA-256 digest to apply: ", file=sys.stderr, flush=True)
+    ready, _, _ = select.select([sys.stdin], [], [], timeout)
+    if not ready:
+        raise ValueError("plan review timed out")
+    return sys.stdin.readline().strip()
+
+
+def deploy(binding, directory, identity_inputs, runtime_inputs, *, invoke=child, approve=review_digest):
+    for stage in ("identity", "gateway", "runtime", "publish-runtime", "publish-gateway"):
+        if (directory / f"{stage}.applied.json").is_file():
+            continue
+        inputs = {"identity": identity_inputs, "runtime": runtime_inputs}.get(stage)
+        if stage == "publish-runtime":
+            inputs = directory / "artifact-inputs.json"
+            if not inputs.is_file():
+                artifacts = invoke("protected_artifacts.py", "--run", binding["run"], "--json",
+                                   timeout=lease_limit(binding, 1600))
+                if ROOT / artifacts["inputs"] != inputs or not inputs.is_file():
+                    raise ValueError("artifact script returned an unexpected input file")
+        options = ("--run", binding["run"], "--stage", stage)
+        supplied = ("--inputs", str(inputs)) if inputs else ()
+        plan = invoke("protected_stage.py", "plan", *options, *supplied, timeout=lease_limit(binding, 600))
+        expected = plan["plan_sha256"]
+        if plan["stage"] != stage or not re.fullmatch(r"[a-f0-9]{64}", expected):
+            raise ValueError("invalid stage review receipt")
+        if approve(plan, lease_limit(binding, 600)) != expected:
+            raise ValueError("stage was declined or the reviewed plan digest did not match")
+        invoke("protected_stage.py", "apply", *options, "--plan-sha256", expected,
+               timeout=lease_limit(binding, 3650))
+
+
+def run_replay(binding, attempt, *, invoke=child, verify_file=evidence_file):
+    run = binding["run"]
+    root = ROOT / "evidence" / run
+    expected_probe = root / f"protected-{attempt}" / "probe.json"
+
+    probe = invoke("protected_probe.py", "--run", run, "--attempt", attempt, timeout=lease_limit(binding, 1000))
+    probe_path = verify_file(root, Path(probe["evidence"]) / "probe.json")
+    if probe_path != expected_probe or probe["all_expected_responses"] is not True:
+        raise ValueError("probe did not verify every response in this protected attempt")
+
+    records = invoke("export_records.py", "--run", run, "--json", timeout=lease_limit(binding, 150))
+    records_path = verify_file(root, records["evidence"])
+    joined = invoke("protected_evidence.py", "--run", run, "--probe", str(probe_path), "--records",
+                    str(records_path), timeout=lease_limit(binding, 360))
+    linked_path = verify_file(root, Path(joined["evidence"]) / "linked.json")
+    if linked_path.parent.parent != probe_path.parent or joined["links"] != probe["cases"]:
+        raise ValueError("evidence collector did not link every case in the protected attempt")
+    sources = sorted(path for path in probe_path.parent.rglob("*.json"))
+    sources.append(records_path)
+    return {str(file.relative_to(root)): digest(verify_file(root, file)) for file in sources}
+
+
+def execute(binding, journal, *, provision=None, replay=run_replay, invoke=child):
+    run = binding["run"]
+    attempt = uuid4().hex
+    write_once(journal / "started.json", {"run": run, "attempt": attempt, "started_utc": utc().isoformat()})
+    try:
+        if provision:
+            provision()
+        evidence = replay(binding, attempt)
+        write_once(journal / "evidence.json", {"run": run, "sha256": evidence})
+    finally:
+        try:
+            cleanup = invoke("protected_stage.py", "cleanup", "--run", run, timeout=2400)
+            if cleanup["group_absent"] is not True or cleanup["state_empty"] is not True:
+                raise ValueError("teardown did not verify empty state and resource-group absence")
+            write_once(journal / "teardown.json", cleanup)
+        except (OSError, ValueError, TypeError, KeyError, IndexError, subprocess.SubprocessError, KeyboardInterrupt):
+            print(f"Teardown unverified. Recover with protected_stage.py cleanup --run {run}.",
+                  file=sys.stderr, flush=True)
+            raise
+    return {"run": run, "linked_evidence": len(evidence), "teardown_verified": True}
+
+
+def interrupt(_signal, _frame):
+    raise KeyboardInterrupt
+
+
+def main(argv):
+    os.umask(0o077)
+    parser = argparse.ArgumentParser(prog="scenario.py protected-read", description=__doc__)
+    parser.add_argument("--run", required=True)
+    parser.add_argument("--profile", choices=(PROFILE,), default=PROFILE)
+    parser.add_argument("--identity-inputs", type=Path)
+    parser.add_argument("--runtime-inputs", type=Path)
+    args = parser.parse_args(argv)
+    if not re.fullmatch(r"eg-[0-9a-f]{12}", args.run):
+        parser.error("invalid run alias")
+
+    directory = RUNS / args.run
+    journal = directory / "protected-read"
+    previous = signal.signal(signal.SIGTERM, interrupt)
+    try:
+        binding = read(directory / "binding.json")
+        if binding["run"] != args.run:
+            raise ValueError("run binding mismatch")
+        provision = None
+        if not (directory / "publish-gateway.applied.json").is_file():
+            if not sys.stdin.isatty() or not args.identity_inputs or not args.runtime_inputs:
+                raise ValueError("deployment needs a terminal and both approved input files")
+            for path in (args.identity_inputs, args.runtime_inputs):
+                if not path.is_file() or path.stat().st_mode & 0o077:
+                    raise ValueError("deployment input files must be private")
+            if not (directory / "budget.json").is_file() or not (directory / "cost-binding.json").is_file():
+                raise ValueError("apply the reviewed budget and bind the estimate before deployment")
+            provision = lambda: deploy(binding, directory, args.identity_inputs, args.runtime_inputs)
+        with run_lock(journal):
+            if (directory / "cleanup.json").exists() or (journal / "started.json").exists():
+                raise ValueError("run already cleaned or attempted. Inspect evidence and use cleanup to recover")
+            result = execute(binding, journal, provision=provision)
+        print(json.dumps(result))
+        return 0
+    except KeyboardInterrupt:
+        return 130
+    except (OSError, ValueError, TypeError, KeyError, IndexError, EOFError, subprocess.SubprocessError) as error:
+        parser.exit(2, f"Protected replay stopped: {error}. Inspect the private run directory.\n")
+    finally:
+        signal.signal(signal.SIGTERM, previous)
