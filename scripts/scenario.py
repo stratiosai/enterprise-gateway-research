@@ -48,9 +48,9 @@ def read(path):
     return json.loads(path.read_text())
 
 
-def command(*args, cwd=None):
+def command(*args, cwd=None, timeout=600):
     result = subprocess.run(args, cwd=cwd, capture_output=True, text=True,
-                            timeout=600, check=False)
+                            timeout=timeout, check=False)
     if result.returncode:
         # Terraform output may contain the private manifest. Keep it outside Git.
         if cwd is not None:

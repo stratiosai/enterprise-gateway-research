@@ -1,0 +1,392 @@
+"""Review and apply one cost-gated Terraform stage of a disposable protected-read run."""
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+from datetime import timedelta
+
+import lab_cost
+from scenario import (
+    ROOT, RUNS, az, budget_scope, command, digest, guid, read, rg_scope,
+    run_lock, run_tags, utc, verify_account, verify_budget, write_once,
+)
+
+STAGES = {
+    "identity": "infra/identity",
+    "gateway": "infra/lab/protected",
+    "runtime": "infra/lab/runtime",
+    "publish-runtime": "infra/lab/runtime",
+    "publish-gateway": "infra/lab/protected",
+}
+ROOT_FIELDS = {
+    "identity": {"subjects"},
+    "gateway": set(),
+    "runtime": {"image_publisher_id", "audit_reviewer_id"},
+    "publish-runtime": {"digest", "audit_secret_version", "catalog_secret_version"},
+    "publish-gateway": set(),
+}
+TYPES = {
+    "identity": {"azuread_application", "azuread_service_principal", "azuread_application_identifier_uri",
+                 "azuread_app_role_assignment", "azuread_service_principal_delegated_permission_grant", "random_uuid"},
+    "gateway": {"azurerm_user_assigned_identity", "azuread_app_role_assignment", "azurerm_api_management",
+                "azurerm_api_management_policy", "azurerm_log_analytics_workspace",
+                "azurerm_application_insights", "azurerm_api_management_logger", "azurerm_monitor_diagnostic_setting"},
+    "runtime": {"azurerm_container_registry", "azurerm_user_assigned_identity", "azurerm_role_assignment",
+                "azurerm_key_vault", "azurerm_storage_account", "azapi_resource", "azurerm_container_app_environment"},
+    "publish-runtime": {"azurerm_container_app", "azurerm_role_assignment"},
+    "publish-gateway": {"azurerm_api_management_backend", "azapi_resource", "azurerm_api_management_api_policy",
+                        "azurerm_api_management_api_diagnostic"},
+}
+REQUIRED_TYPES = {
+    "identity": {"azuread_application", "azuread_service_principal", "azuread_service_principal_delegated_permission_grant"},
+    "gateway": {"azurerm_api_management", "azurerm_api_management_policy", "azuread_app_role_assignment"},
+    "runtime": {"azurerm_container_registry", "azurerm_key_vault", "azurerm_container_app_environment", "azapi_resource"},
+    "publish-runtime": {"azurerm_container_app", "azurerm_role_assignment"},
+    "publish-gateway": TYPES["publish-gateway"],
+}
+CLOUD_PREREQUISITE = {
+    "identity": None, "gateway": "identity", "runtime": "gateway",
+    "publish-runtime": "runtime", "publish-gateway": "publish-runtime",
+}
+
+
+def validate_campaign_reservation(directory, requested):
+    total = requested
+    for path in directory.parent.glob("eg-*/cost-binding.json"):
+        if path.parent != directory:
+            total += lab_cost.number(read(path)["reserved_usd"])
+    if total > 50:
+        raise ValueError("combined protected-read run estimates exceed the USD 50 campaign ceiling")
+
+
+def cost_check(directory, manifest):
+    binding = read(directory / "cost-binding.json")
+    estimate = directory / "cost-estimate.json"
+    if digest(estimate) != binding["estimate_sha256"]:
+        raise ValueError("cost estimate changed after binding")
+    profile = "apim-developer-mcp"
+    spec = read(lab_cost.PROFILES)[profile]
+    ceiling = lab_cost.number(binding["ceiling_usd"])
+    if ceiling > 50:
+        raise ValueError("protected-read campaign ceiling exceeds $50")
+    amount = lab_cost.check(read(estimate), spec, profile, manifest["region"], ceiling,
+                            lab_cost.timestamp(manifest["expires_at"]), utc())
+    if amount != lab_cost.number(binding["reserved_usd"]):
+        raise ValueError("cost estimate differs from its campaign reservation")
+    validate_campaign_reservation(directory, amount)
+    return amount
+
+
+def bind_cost(directory, manifest, estimate, ceiling):
+    limit = lab_cost.number(ceiling)
+    if limit > 50:
+        raise ValueError("protected-read campaign ceiling exceeds $50")
+    profile = "apim-developer-mcp"
+    raw = estimate.read_bytes()
+    amount = lab_cost.check(json.loads(raw), read(lab_cost.PROFILES)[profile], profile, manifest["region"], limit,
+                            lab_cost.timestamp(manifest["expires_at"]), utc())
+    with run_lock(directory.parent / ".campaign"):
+        validate_campaign_reservation(directory, amount)
+        path = directory / "cost-estimate.json"
+        with path.open("xb") as output:
+            output.write(raw)
+        write_once(directory / "cost-binding.json", {
+            "estimate_sha256": digest(path), "ceiling_usd": str(limit), "reserved_usd": str(amount)
+        })
+
+
+def cloud_preflight(manifest):
+    verify_account(manifest, az(manifest, "account", "show"))
+    group = az(manifest, "group", "show", "--name", "rg-" + manifest["run"])
+    if (group["id"].lower() != rg_scope(manifest).lower() or group["location"] != manifest["region"]
+            or group["tags"] != run_tags(manifest)):
+        raise ValueError("Azure group scope, region or lease differs from the run binding")
+    budget = az(manifest, "rest", "--method", "get", "--url",
+                "https://management.azure.com" + budget_scope(manifest) + "?api-version=2024-08-01")
+    confirmed = verify_budget(budget, manifest)
+    if confirmed["currency"] != "USD":
+        raise ValueError("live budget must establish USD billing")
+    return confirmed
+
+
+def review(plan, stage, manifest, parameters):
+    planned = {name: entry["value"] for name, entry in plan["variables"].items()}
+    if planned != parameters:
+        raise ValueError("Terraform plan variables differ from the inspected input")
+    added = []
+    types = set()
+    for item in plan.get("resource_changes", []):
+        change = item["change"]
+        actions = change["actions"]
+        if item["mode"] == "data" and actions in (["read"], ["no-op"]):
+            continue
+        if item["mode"] == "managed" and actions == ["no-op"]:
+            continue
+        if item["mode"] != "managed" or actions != ["create"] or item["type"] not in TYPES[stage]:
+            raise ValueError(f"unexpected Terraform change at {item['address']}: {actions}")
+        attrs = change["after"]
+        if "resource_group_name" in attrs and attrs["resource_group_name"] != "rg-" + manifest["run"]:
+            raise ValueError("resource targets a different Azure group")
+        if "location" in attrs and attrs["location"] != manifest["region"]:
+            raise ValueError("resource targets a different Azure region")
+        if item["type"] == "azurerm_api_management" and attrs["sku_name"] != "Developer_1":
+            raise ValueError("protected-read uses one Developer APIM unit")
+        if item["type"] == "azuread_service_principal_delegated_permission_grant":
+            if attrs["user_object_id"] not in parameters["subjects"].values():
+                raise ValueError("delegated grant does not target a named lab user")
+        types.add(item["type"])
+        added.append(item["address"])
+    if not REQUIRED_TYPES[stage] <= types:
+        raise ValueError("stage did not plan all required resources")
+    return sorted(added)
+
+
+def terraform_json(work, *arguments):
+    return json.loads(command("terraform", *arguments, cwd=work))
+
+
+def outputs(directory, stage):
+    if not (directory / f"{stage}.applied.json").exists():
+        raise ValueError(f"stage {stage} has no successful apply receipt")
+    entries = terraform_json(directory / STAGES[stage], "output", "-json")
+    return {key: row["value"] for key, row in entries.items()}
+
+
+def stage_inputs(directory, manifest, stage, supplied):
+    if set(supplied) != ROOT_FIELDS[stage]:
+        raise ValueError(f"{stage} accepts exactly {sorted(ROOT_FIELDS[stage])}")
+    common = {"run": manifest["run"], "tenant_id": manifest["tenant_id"]}
+    if stage == "identity":
+        subjects = supplied["subjects"]
+        if set(subjects) != {"A", "B"} or len({guid(value) for value in subjects.values()}) != 2:
+            raise ValueError("supply distinct approved subject IDs for A and B")
+        return common | {"subjects": {key: guid(value) for key, value in subjects.items()}}
+    common |= {"subscription_id": manifest["subscription_id"], "expires_at": manifest["expires_at"]}
+    if stage == "runtime":
+        return common | {key: guid(value) for key, value in supplied.items()} | {"workload": None}
+    identity = outputs(directory, "identity")["protected_route"]
+    if stage in ("gateway", "publish-gateway"):
+        origin = outputs(directory, "publish-runtime")["catalog_origin"] if stage == "publish-gateway" else None
+        return common | {"publisher_email": manifest["contact_email"], "catalog_origin": origin} | {
+            key: identity[key] for key in ("catalog_app_id", "catalog_principal_id",
+                                          "catalog_gateway_role_id", "public_client_id")
+        }
+    runtime = read(directory / "runtime.inputs.json")
+    subjects = read(directory / "identity.inputs.json")["subjects"]
+    gateway = outputs(directory, "gateway")["catalog"]
+    return runtime | {"workload": supplied | {
+        "subject_a": subjects["A"], "subject_b": subjects["B"],
+        **{key: identity[key] for key in ("catalog_app_id", "records_app_id", "public_client_id")},
+        **{key: gateway[key] for key in ("gateway_client_id", "gateway_principal_id")},
+    }}
+
+
+def plan_stage(directory, manifest, stage, supplied):
+    previous = CLOUD_PREREQUISITE[stage]
+    if previous and not (directory / f"{previous}.applied.json").exists():
+        raise ValueError(f"finish {previous} before planning {stage}")
+    if (directory / f"{stage}.started.json").exists():
+        raise ValueError("stage already attempted; inspect state before any recovery")
+    work = directory / STAGES[stage]
+    if not work.exists():
+        shutil.copytree(ROOT / STAGES[stage], work, ignore=shutil.ignore_patterns(
+            ".terraform", "*.tfstate*", "*.tfplan", "*.tfvars*", "*override.tf*",
+        ))
+    params_file = directory / f"{stage}.inputs.json"
+    params = stage_inputs(directory, manifest, stage, supplied)
+    if params_file.exists():
+        if read(params_file) != params:
+            raise ValueError("stage inputs changed; retain the original reviewed binding")
+    else:
+        write_once(params_file, params)
+    saved = work / f"{stage}.tfplan"
+    command("terraform", "init", "-input=false", "-lockfile=readonly", cwd=work)
+    command("terraform", "plan", "-input=false", f"-var-file={params_file}", f"-out={saved.name}", cwd=work)
+    addresses = review(terraform_json(work, "show", "-json", saved.name), stage, manifest, params)
+    return {"stage": stage, "plan_sha256": digest(saved), "creates": addresses}
+
+
+def apply_stage(directory, manifest, stage, reviewed_digest):
+    previous = CLOUD_PREREQUISITE[stage]
+    if previous and not (directory / f"{previous}.applied.json").exists():
+        raise ValueError(f"finish {previous} before applying {stage}")
+    work = directory / STAGES[stage]
+    params = read(directory / f"{stage}.inputs.json")
+    saved = work / f"{stage}.tfplan"
+    if digest(saved) != reviewed_digest:
+        raise ValueError("plan digest differs from the reviewed digest")
+    addresses = review(terraform_json(work, "show", "-json", saved.name), stage, manifest, params)
+    now = utc()
+    lease = lab_cost.timestamp(manifest["expires_at"]) - now
+    if lease < timedelta(minutes=5):
+        raise ValueError("insufficient time remains in the run lease")
+    write_once(directory / f"{stage}.started.json", {"utc": now.isoformat(), "sha256": reviewed_digest})
+    command("terraform", "apply", "-input=false", saved.name, cwd=work,
+            timeout=min(int(lease.total_seconds()) - 120, 3600))
+    receipt = {"stage": stage, "utc": utc().isoformat(), "sha256": reviewed_digest, "creates": addresses}
+    write_once(directory / f"{stage}.applied.json", receipt)
+    return receipt
+
+
+
+def managed_rows(plan, expected_action):
+    result = []
+    for row in plan.get("resource_changes", []):
+        change = row["change"]
+        if row["mode"] == "data" or change["actions"] == ["no-op"]:
+            continue
+        if row["mode"] != "managed" or change["actions"] != [expected_action]:
+            raise ValueError(f"cleanup refuses the change at {row['address']}")
+        result.append(row)
+    return result
+
+
+def terraform_state(work):
+    if not (work / "terraform.tfstate").exists():
+        return {}
+    state = terraform_json(work, "show", "-json").get("values", {}).get("root_module", {})
+    def flatten(module):
+        yield from module.get("resources", ())
+        for child in module.get("child_modules", ()):
+            yield from flatten(child)
+    return {resource["address"]: resource for resource in flatten(state) if resource["mode"] == "managed"}
+
+
+def review_removal(plan, manifest, stage, identity_ids):
+    rows = managed_rows(plan, "delete")
+    allowed = {"runtime": TYPES["runtime"] | TYPES["publish-runtime"], "identity": TYPES["identity"],
+               "gateway": TYPES["gateway"], "detach": TYPES["publish-gateway"]}[stage]
+    applications = {
+        resource["change"]["before"]["display_name"]
+        for resource in rows if resource["type"] == "azuread_application"
+    }
+    if stage == "identity" and not applications <= {manifest["run"] + "-" + name for name in ("catalog", "records", "public")}:
+        raise ValueError("identity cleanup would remove a non-lab application")
+    for row in rows:
+        kind = row["type"]
+        before = row["change"]["before"]
+        if kind not in allowed:
+            raise ValueError(f"cleanup refuses unexpected resource type {kind}")
+        if kind == "random_uuid":
+            continue
+        if kind.startswith("azuread_"):
+            if kind == "azuread_application" and before["client_id"] in identity_ids["apps"]:
+                continue
+            if kind == "azuread_service_principal" and before["client_id"] in identity_ids["apps"]:
+                continue
+            if kind == "azuread_application_identifier_uri" and before["application_id"] in identity_ids["objects"]:
+                continue
+            if kind == "azuread_service_principal_delegated_permission_grant" and {
+                before["service_principal_object_id"], before["resource_service_principal_object_id"]
+            } <= identity_ids["principals"] and before["user_object_id"]:
+                continue
+            if kind == "azuread_app_role_assignment" and before["resource_object_id"] in identity_ids["principals"]:
+                if stage == "identity" or (stage == "gateway" and before["principal_object_id"] in identity_ids["gateway"]):
+                    continue
+            raise ValueError("cleanup refuses an unowned Entra resource")
+        scope = rg_scope(manifest).lower()
+        if not before["id"].lower().startswith(scope + "/"):
+            raise ValueError("cleanup refuses an Azure resource outside the run group")
+    return rows
+
+
+def cleanup_stages(directory, manifest):
+    verify_account(manifest, az(manifest, "account", "show"))
+    identity = terraform_state(directory / STAGES["identity"])
+    gateway = terraform_state(directory / STAGES["gateway"])
+    identity_ids = {"apps": set(), "objects": set(), "principals": set(), "gateway": set()}
+    for item in identity.values():
+        if item["type"] == "azuread_application":
+            values = item["values"]
+            if values["display_name"] not in {manifest["run"] + "-" + name for name in ("catalog", "records", "public")}:
+                raise ValueError("identity state contains an application outside this run")
+            identity_ids["apps"].add(values["client_id"])
+            identity_ids["objects"].add(values["id"])
+    for item in identity.values():
+        if item["type"] == "azuread_service_principal" and item["values"]["client_id"] in identity_ids["apps"]:
+            identity_ids["principals"].add(item["values"]["object_id"])
+    for item in gateway.values():
+        if item["type"] == "azurerm_user_assigned_identity":
+            if item["values"]["id"].lower() != (rg_scope(manifest) + "/providers/Microsoft.ManagedIdentity/userAssignedIdentities/" + manifest["run"] + "-gateway").lower():
+                raise ValueError("gateway identity state refers to a different resource")
+            identity_ids["gateway"].add(item["values"]["principal_id"])
+
+    stages = [("gateway", "detach"), ("runtime", "runtime"), ("gateway", "gateway"), ("identity", "identity")]
+    completed = []
+    for root, stage in stages:
+        work = directory / STAGES[root]
+        active = terraform_state(work)
+        if not active:
+            continue
+        if stage == "detach" and not any(item["type"] == "azapi_resource" for item in active.values()):
+            continue
+        variables = directory / f"{root}.inputs.json"
+        if stage == "runtime" and (directory / "publish-runtime.inputs.json").exists():
+            variables = directory / "publish-runtime.inputs.json"
+        flags = () if stage == "detach" else ("-destroy",)
+        filename = f"cleanup-{stage}.tfplan"
+        command("terraform", "plan", "-input=false", f"-var-file={variables}",
+                f"-out={filename}", *flags, cwd=work)
+        rows = review_removal(terraform_json(work, "show", "-json", filename), manifest, stage, identity_ids)
+        if rows:
+            command("terraform", "apply", "-input=false", filename, cwd=work, timeout=1800)
+        if stage != "detach" and terraform_state(work):
+            raise ValueError(f"managed {stage} resources remain after teardown")
+        completed.append(stage)
+
+    from scenario import cleanup as budget_cleanup
+    result = budget_cleanup(directory / "infra/lab/bootstrap", directory, manifest)
+    result["workload_stages_deleted"] = completed
+    return result
+
+def main():
+    os.umask(0o077)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=["bind-cost", "plan", "apply", "cleanup"])
+    parser.add_argument("--run", required=True)
+    parser.add_argument("--stage", choices=STAGES)
+    parser.add_argument("--estimate", type=Path)
+    parser.add_argument("--ceiling-usd", default="50")
+    parser.add_argument("--inputs", type=Path)
+    parser.add_argument("--plan-sha256")
+    args = parser.parse_args()
+    if not re.fullmatch(r"eg-[0-9a-f]{12}", args.run):
+        parser.error("invalid run alias")
+    if any(key.startswith(("TF_CLI_ARGS", "TF_VAR_", "ARM_", "AZURE_CLIENT_", "AZURE_FEDERATED_"))
+           or key in {"TF_DATA_DIR", "TF_WORKSPACE", "TF_CLI_CONFIG_FILE"} for key in os.environ):
+        parser.error("unset alternate Terraform and Azure provider configuration")
+    directory = RUNS / args.run
+    try:
+        if args.action == "bind-cost" and args.estimate is None:
+            raise ValueError("--estimate is required")
+        if args.action in ("plan", "apply") and not args.stage:
+            raise ValueError("--stage is required")
+        if args.action == "apply" and not args.plan_sha256:
+            raise ValueError("--plan-sha256 is required")
+        with run_lock(directory):
+            manifest = read(directory / "binding.json")
+            if manifest["run"] != args.run or (args.action != "cleanup" and (directory / "cleanup.json").exists()):
+                raise ValueError("missing active budget foundation")
+            if args.action == "bind-cost":
+                bind_cost(directory, manifest, args.estimate, args.ceiling_usd)
+                result = {"cost_binding_created": True}
+            elif args.action == "cleanup":
+                result = cleanup_stages(directory, manifest)
+            else:
+                amount = cost_check(directory, manifest)
+                cloud_preflight(manifest)
+                if args.action == "plan":
+                    result = plan_stage(directory, manifest, args.stage, read(args.inputs) if args.inputs else {})
+                else:
+                    result = apply_stage(directory, manifest, args.stage, args.plan_sha256)
+                result["estimated_usd"] = str(amount)
+            print(json.dumps(result))
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, ArithmeticError, subprocess.SubprocessError) as error:
+        parser.exit(2, f"Protected stage stopped: {error}. Inspect the private run state before retrying.\n")
+
+
+if __name__ == "__main__":
+    main()
