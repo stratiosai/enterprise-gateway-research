@@ -15,6 +15,7 @@ roots=(
   infra/modules/log-retention
   infra/modules/regional-diagnostics
   infra/security
+  infra/security/defender-cloud
 )
 
 for root in "${roots[@]}"; do
