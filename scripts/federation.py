@@ -4,6 +4,7 @@ from collections import Counter
 from datetime import datetime
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import re
 import sys
@@ -180,15 +181,38 @@ def read(path):
 
 def main(argv):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["plan", "verify"])
+    parser.add_argument("action", choices=["plan", "collect-azure", "verify"])
     parser.add_argument("--bindings", required=True, type=Path)
     parser.add_argument("--bundle", type=Path)
+    parser.add_argument("--collection", type=Path)
     parser.add_argument("--out", required=True, type=Path)
     args = parser.parse_args(argv)
     try:
-        require((args.bundle is not None) == (args.action == "verify"), "--bundle is required only for verify")
+        require((args.bundle is not None) == (args.action != "plan"), "--bundle is required for collection and verification")
+        require((args.collection is not None) == (args.action == "collect-azure"),
+                "--collection is required only for collect-azure")
         binding, binding_digest = read(args.bindings)
         result = make_plan(binding)
+        incomplete = False
+        if args.action == "collect-azure":
+            from federation_azure import collect
+            from tenant_preflight import ReadFailure
+
+            approved_tenant = guid(os.environ["LAB_TENANT"])
+            for route in GATEWAYS:
+                case = result["cases"][f"foundry/{route}/reader-lookup"]
+                subscription = guid(os.environ[f"LAB_{route.upper()}_SUBSCRIPTION"])
+                require(case["tenant_id"] == approved_tenant and case["subscription_id"] == subscription,
+                        f"{route}: binding differs from the approved lab boundary")
+            config, config_digest = read(args.collection)
+            bundle, bundle_digest = read(args.bundle)
+            require(bundle["environment"] == result["environment"], "collection bundle environment mismatch")
+            try:
+                result = collect(result, config, bundle["attempts"])
+            except ReadFailure as error:
+                raise ValueError(f"Azure account read: {error.state}") from None
+            result.update(environment="lab", bundle_sha256=bundle_digest, collection_sha256=config_digest)
+            incomplete = bool(result["gaps"])
         if args.action == "verify":
             bundle, bundle_digest = read(args.bundle)
             result = reconcile(result, bundle)
@@ -200,4 +224,4 @@ def main(argv):
     except (OSError, KeyError, TypeError, ValueError, AttributeError) as exc:
         print(f"federation: {exc}", file=sys.stderr)
         return 2
-    return 0
+    return 2 if incomplete else 0

@@ -28,6 +28,19 @@ python3 scripts/scenario.py federation verify --bindings "$BINDINGS_JSON" \
 
 Review the plan before invocation. These commands generate and reconcile evidence locally. The verifier rebuilds the expected matrix from the binding JSON and includes its digest so reviewers can compare it with the plan. Keep the raw exports under their owning workspace policy. Use private artifact references in the receipt entries with no bearer credentials, query tokens, raw prompts or payloads.
 
+## Collect the Azure gateway receipts
+
+After the client attempts have request IDs, use the existing lab Azure CLI sign-in and export the approved tenant as `LAB_TENANT`. Set `LAB_PLATFORM_SUBSCRIPTION` and `LAB_DOMAIN_SUBSCRIPTION` to the respective approved subscription UUIDs. Create a private collection JSON object with `start`, `end` (UTC, a past window covering both runs and no more than two hours), and `routes` with `platform` and `domain` entries. Each route entry has its Application Insights ARM resource ID in `insights_id` and its Log Analytics workspace ARM resource ID in `workspace_id`. Pass an initial bundle with environment `lab` and the recorded `attempts`.
+
+```sh
+python3 scripts/scenario.py federation collect-azure --bindings "$BINDINGS_JSON" \
+  --bundle "$ATTEMPTS_JSON" --collection "$COLLECTION_JSON" --out "$AZURE_RECEIPT_JSON"
+```
+
+The collector verifies both subscription accounts, reads the bound workspaces and their Application Insights links, and queries three Azure Monitor tables by the approved resources, time range and exact APIM request IDs. It matches policy decisions to HTTP spans and independent APIM transport records. Preserve the query results and gaps. Exit code 2 with an output file means at least one source or request could not be proven. Once telemetry arrives, run against a new output path to preserve the original result. Copy the normalized `gateway` array into the private verification bundle after review. The backend counter and client sessions need their own receipts. [Workspace linkage](https://learn.microsoft.com/azure/azure-monitor/app/separate-resources) · [APIM resource log schema](https://learn.microsoft.com/azure/azure-monitor/reference/tables/ApiManagementGatewayLogs) · [HTTP span schema](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/AppRequests)
+
+The pinned Observable-MCP policy validates an Entra audience and tool argument constraints but does not emit the observed audience or exact argument digest in the decision trace. The federation route must log `audience` from the validated token and `argumentsSha256` from the observed normalized JSON, including for the pre-forward role denial. Deploy a policy digest in `policyVersion`. Capture the exact client case reference in the decision and retain the actual client result. Use the APIM diagnostic path to record forwarding indicators, and separately count real backend execution. Keep payload, token and credential values out of this telemetry. The collector leaves legacy events without these fields unresolved.
+
 ## Receipt import contract
 
 The bundle is a JSON object with `environment` from the binding and the three arrays below. Use lowercase APIM resource IDs and canonical UUID strings for binding-derived IDs. Each `source_ref` points to the raw record, private query result, or scoped evidence object underpinning that specific observation. The verifier requires separate references from the client, gateway and independent backend.
@@ -50,4 +63,4 @@ For each absence claim, query the independent backend recorder using the exact g
 - [ ] Connect a designated denial to the security incident and API Center deployment where required. Record Agent 365, Purview, Sentinel/Defender and endpoint joins with their own evidence and scope. Where a product feed cannot link a particular call, record that gap explicitly.
 - [ ] Verify cleanup after exporting the allowed evidence.
 
-The CLI tests prove local ingestion and all 18 expected outcomes with synthetic receipts. It also rejects mismatched subscriptions, actors, policy revisions and case references, incomplete counter windows, reused request IDs and unassigned receipts. Live M08 acceptance still needs approved test identities, the two active gateway routes, three real client sessions and reviewed source exports. The verifier validates receipt consistency. Independent review is required for source authenticity and the broader cross-product coverage.
+The CLI tests prove local ingestion, the bounded two-subscription Azure collection flow with mocked service replies, and all 18 expected outcomes with synthetic receipts. It also rejects mismatched subscriptions, actors, policy revisions and case references, incomplete counter windows, reused request IDs and unassigned receipts. Live M08 acceptance still needs approved test identities, the two active gateway routes, three real client sessions and reviewed source exports. The verifier validates receipt consistency. Independent review is required for source authenticity and the broader cross-product coverage.
