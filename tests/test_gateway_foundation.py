@@ -1,5 +1,5 @@
 from unittest import TestCase
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 from urllib.parse import urlsplit
 
 from test_federation import ident
@@ -42,13 +42,12 @@ class GatewayFoundationTest(TestCase):
 
     def test_requires_real_gateway_shape_scope_and_unpublished_mcp(self):
         with patch("prove_gateway_foundation.az", side_effect=self.azure), \
-                patch("prove_gateway_foundation.http.client.HTTPSConnection") as connection:
-            connection.return_value.getresponse.return_value = Mock(status=404)
+                patch("prove_gateway_foundation.https_status", return_value=404) as connection:
             observation = inspect_live(self.manifest)
             self.assertEqual(observation["unpublished_path_status"], 404)
             self.assertEqual(observation["units"], 1)
             self.assertEqual(observation["published_mcp_routes"], 0)
-            connection.return_value.close.assert_called_once()
+            connection.assert_called_once_with("https://eg-123456789abc-apim.azure-api.net/hf-lab/mcp")
 
     def test_refuses_higher_cost_sku_and_premature_route(self):
         with patch("prove_gateway_foundation.az", side_effect=self.azure):

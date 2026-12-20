@@ -524,6 +524,39 @@ def review_removal(plan, manifest, stage, identity_ids, *, federation=False):
     return rows
 
 
+def cleanup_foundation_action_group(directory, manifest):
+    stage = directory / f"{FOUNDATION_STAGE}.applied.json"
+    if not stage.is_file():
+        return set()
+    group = "rg-" + manifest["run"]
+    action_group = rg_scope(manifest).lower() + "/providers/microsoft.insights/actiongroups/application insights smart detection"
+    matches = [row for row in az(manifest, "resource", "list", "-g", group) if row["id"].lower() == action_group]
+    if not matches:
+        return set()
+    identity = matches[0]["id"]
+    live_group = az(manifest, "group", "show", "--name", group)
+    record = az(manifest, "resource", "show", "--ids", identity)
+    props = record["properties"]
+    history = az(manifest, "monitor", "activity-log", "list", "--resource-id", identity, "--offset", "12h")
+    started = lab_cost.timestamp(read(directory / f"{FOUNDATION_STAGE}.started.json")["utc"])
+    generated = any(
+        event["operationName"]["value"].lower() == "microsoft.insights/actiongroups/write"
+        and event["status"]["value"] == "Succeeded" and event["resourceId"].lower() == action_group
+        and lab_cost.timestamp(event["eventTimestamp"]) >= started
+        for event in history
+    )
+    receiver_types = {key for key, value in props.items() if key.endswith("Receivers") and value}
+    if (live_group["id"].lower() != rg_scope(manifest).lower() or live_group["tags"] != run_tags(manifest)
+            or record["id"].lower() != action_group or record["type"].lower() != "microsoft.insights/actiongroups"
+            or record["location"].lower() != "global" or props["groupShortName"] != "SmartDetect"
+            or receiver_types != {"armRoleReceivers"} or len(props["armRoleReceivers"]) != 2 or not generated):
+        raise ValueError("cleanup cannot establish ownership of the generated Application Insights action group")
+    command("az", "resource", "delete", "--ids", identity, "--subscription", manifest["subscription_id"],
+            "--only-show-errors", timeout=120)
+    write_once(directory / "generated-action-group-cleanup.json", {"utc": utc().isoformat(), "verified_scope": True})
+    return {action_group}
+
+
 def cleanup_stages(directory, manifest):
     verify_account(manifest, az(manifest, "account", "show"))
     federation = (directory / "federation-identity.inputs.json").is_file()
@@ -582,6 +615,8 @@ def cleanup_stages(directory, manifest):
 
     from scenario import cleanup as budget_cleanup
     settling_ids = {sentinel_fixture.scope(manifest).lower()} if (directory / "sentinel-fixture.started.json").exists() else set()
+    if gateway_stage == FOUNDATION_STAGE:
+        settling_ids.update(cleanup_foundation_action_group(directory, manifest))
     result = budget_cleanup(directory / "infra/lab/bootstrap", directory, manifest, settling_ids=settling_ids)
     result["workload_stages_deleted"] = completed
     return result

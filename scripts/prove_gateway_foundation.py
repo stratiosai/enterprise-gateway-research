@@ -1,7 +1,6 @@
 """Deploy, verify and remove the isolated Developer APIM foundation."""
 import argparse
 from datetime import timedelta
-import http.client
 import json
 import os
 from pathlib import Path
@@ -13,7 +12,7 @@ import xml.etree.ElementTree as ET
 
 from federation import guid, require
 from protected_stage import cloud_preflight, federation_boundary
-from scenario import ROOT, RUNS, az, provider_override, read, rg_scope, run_tags, utc, write_once
+from scenario import ROOT, RUNS, az, https_status, provider_override, read, rg_scope, run_tags, utc, write_once
 from tenant_preflight import ARM, read_list
 
 
@@ -34,7 +33,7 @@ def inspect_live(manifest):
     host = f"{run}-apim.azure-api.net"
 
     def fetch(url):
-        return az(manifest, "rest", "--method", "get", "--url", url)
+        return az(manifest, "rest", "--method", "get", "--headers", "Accept=application/json", "--url", url)
 
     service = fetch(f"{ARM}{gateway}?api-version=2024-05-01")
     require(service["id"].lower() == gateway and service["tags"] == run_tags(manifest)
@@ -65,13 +64,8 @@ def inspect_live(manifest):
     insights = fetch(f"{ARM}{component}?api-version=2020-02-02")
     require(insights["id"].lower() == component and insights["properties"]["WorkspaceResourceId"].lower() == workspace,
             "Application Insights points to another workspace")
-    connection = http.client.HTTPSConnection(host, timeout=15)
-    try:
-        connection.request("GET", "/hf-lab/mcp")
-        code = connection.getresponse().status
-        require(code in {403, 404}, "unpublished MCP path was reachable without authorization")
-    finally:
-        connection.close()
+    code = https_status(f"https://{host}/hf-lab/mcp")
+    require(code in {403, 404}, "unpublished MCP path was reachable without authorization")
     return {"scope": "lab", "region": manifest["region"], "sku": "Developer", "units": 1,
             "resource": "azure_api_management", "provisioning": "Succeeded", "workspace_linked": True,
             "default_deny": True, "published_mcp_routes": 0, "unpublished_path_status": code}
@@ -134,8 +128,7 @@ def main():
         require(re.fullmatch(r"eg-[0-9a-f]{12}", args.run) and not provider_override(),
                 "use a fresh disposable run and the approved Azure CLI profile")
         run_proof(args)
-    except (OSError, ValueError, KeyError, AttributeError, TypeError, ET.ParseError, subprocess.SubprocessError,
-            http.client.HTTPException) as error:
+    except (OSError, ValueError, KeyError, AttributeError, TypeError, ET.ParseError, subprocess.SubprocessError) as error:
         parser.exit(2, f"Gateway foundation proof stopped: {error}\n")
 
 

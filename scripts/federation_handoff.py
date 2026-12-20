@@ -3,7 +3,6 @@ import argparse
 from contextlib import ExitStack
 from datetime import timedelta
 from hashlib import sha256
-import http.client
 import json
 import os
 from pathlib import Path
@@ -13,7 +12,7 @@ import xml.etree.ElementTree as ET
 
 from federation import CLIENTS, GATEWAYS, guid, make_plan, read as read_with_hash, reconcile, require, timestamp
 from protected_stage import STAGES, cloud_preflight, cost_check, federation_boundary, outputs, terraform_state
-from scenario import RUNS, az, digest, provider_override, read, rg_scope, run_lock, run_tags, utc, write_once
+from scenario import RUNS, az, digest, https_status, provider_override, read, rg_scope, run_lock, run_tags, utc, write_once
 from tenant_preflight import ARM
 from verify_federation_identity import verify as verify_identity
 
@@ -58,35 +57,25 @@ def policy_hash(xml):
 
 
 def arm_get(manifest, resource, parameters):
-    row = az(manifest, "rest", "--method", "get", "--url", f"{ARM}{resource}?{parameters}")
+    row = az(manifest, "rest", "--method", "get", "--headers", "Accept=application/json",
+             "--url", f"{ARM}{resource}?{parameters}")
     require(row["id"].lower() == resource, "Azure readback returned a different resource")
     return row
 
 
 def probe_anonymous(run):
-    connection = http.client.HTTPSConnection(f"{run}-apim.azure-api.net", timeout=12)
-    try:
-        connection.request("POST", "/hf-lab/mcp", body=b'{"jsonrpc":"2.0","id":1,"method":"initialize"}',
-                           headers={"Content-Type": "application/json"})
-        status = connection.getresponse().status
-        require(status == 401, "anonymous MCP request did not return 401")
-        return status
-    finally:
-        connection.close()
+    status = https_status(f"https://{run}-apim.azure-api.net/hf-lab/mcp",
+                          '{"jsonrpc":"2.0","id":1,"method":"initialize"}')
+    require(status == 401, "anonymous MCP request did not return 401")
+    return status
 
 
 def probe_backend(origin):
     require(re.fullmatch(r"https://[a-z0-9.-]+\.azurecontainerapps\.io", origin),
             "expected the verified Container Apps origin")
-    connection = http.client.HTTPSConnection(origin.removeprefix("https://"), timeout=12)
-    try:
-        connection.request("GET", "/healthz")
-        response = connection.getresponse()
-        require(response.status == 200 and json.loads(response.read(4096)) == {"ready": True},
-                "federation backend readiness check failed")
-        return response.status
-    finally:
-        connection.close()
+    status = https_status(f"{origin}/healthz")
+    require(status == 200, "federation backend readiness check failed")
+    return status
 
 
 def verify_live(directory, manifest, route, identity, actors):
@@ -259,7 +248,7 @@ def main():
             write_once(args.out, assemble(args.bindings, args.attempts, args.azure, args.backend))
         destination = args.out if args.action == "assemble" else args.out_dir
         print(json.dumps({"result": args.action, "output": str(destination)}))
-    except (ValueError, OSError, http.client.HTTPException, KeyError, TypeError, AttributeError,
+    except (ValueError, OSError, KeyError, TypeError, AttributeError,
             subprocess.SubprocessError) as error:
         parser.exit(2, f"Federation handoff stopped: {error}\n")
 

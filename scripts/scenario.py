@@ -94,8 +94,15 @@ def budget_scope(manifest):
 
 
 def az(manifest, *args):
-    return json.loads(command("az", *args, "--subscription", manifest["subscription_id"],
-                              "--only-show-errors", "-o", "json"))
+    result = command("az", *args, "--subscription", manifest["subscription_id"], "--only-show-errors", "-o", "json")
+    return json.loads(result.lstrip("\ufeff"))
+
+
+def https_status(url, body=None):
+    arguments = [] if body is None else ["--header", "Content-Type: application/json", "--data-binary", body]
+    status = command("curl", "--silent", "--show-error", "--proto", "=https", "--max-time", "15",
+                     "--output", "/dev/null", "--write-out", "%{http_code}", *arguments, url, timeout=20)
+    return int(status.strip())
 
 
 def group_exists(manifest):
