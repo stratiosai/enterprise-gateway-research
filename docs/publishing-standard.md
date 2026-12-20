@@ -95,9 +95,16 @@ To run the checks locally or in the internal build environment, install the two 
 
 ```sh
 python scripts/publish.py validate examples/catalog.yaml
+python scripts/guard_policy.py check --proposed examples/team-api-policy.xml
 python scripts/verify.py
 python -m unittest discover -s tests
 bash scripts/check-terraform.sh
 ```
 
 The same command sequence can be used in a GitLab validation job. Revalidate the internal roots against their own versions and locks. Protected deployment, cloud credentials and any promotion approval run in the organization's reviewed pipeline.
+
+### Review inherited policies
+
+Apply the offline `check` command to each proposed child policy XML. The team profile requires one empty, leading `<base />` in each of the inbound, backend, outbound and on-error sections. APIM uses that placement to apply the parent controls before the team's policies. The check rejects a missing, reordered, nested or duplicated element. The guarded publisher repeats the check when comparing the team's proposal with its last reviewed policy and the current APIM readback. A security-owned whole-server block retains its leading position. [APIM policy scopes and inheritance](https://learn.microsoft.com/en-us/azure/api-management/api-management-howto-policies) · [Policy publication and rollback](suspension.md#protect-a-gateway-owned-block-during-publication)
+
+During a live review, calculate the effective policy at the operation that carries traffic. Confirm which parent scopes apply to the actual caller and subscription type, then capture a denied request and an authorized request against that effective policy. Route-level inheritance and runtime authorization each have their own evidence gate. [View effective APIM policy](https://learn.microsoft.com/en-us/azure/api-management/set-edit-policies)

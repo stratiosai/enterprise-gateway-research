@@ -19,7 +19,7 @@ python3 scripts/suspend.py release --run "$RUN" --kind tool --target read_record
 
 ## Protect a gateway-owned block during publication
 
-Use the last reviewed team policy XML as the baseline and a separately reviewed candidate as the proposed policy. The guard reads the exact lab API through ARM. It can preserve a leading, unconditional server-wide 403 of the documented shape. Unknown live policy drift stops the release. It verifies the leading parent or token-validation policy present in the reviewed baseline. This is a guard for a reviewed publisher. Production policy linting, rule semantics and entitlements still need independent checks. [Agent 365 server block behavior](https://learn.microsoft.com/en-us/azure/api-management/agent-365)
+Use the last reviewed team policy XML as the baseline and a separately reviewed candidate as the proposed policy. The guard reads the exact lab API through ARM. It preserves a leading, unconditional server-wide 403 of the documented shape and stops on unrecognized drift. The default team profile requires a leading `<base />` in all four sections. For the lab fixture that uses a platform-owned inline validator, use `--profile standalone-lab` at plan time. That profile requires and preserves the baseline's leading token validator. The plan binds the profile and exact observed policy. [Team inheritance review](publishing-standard.md#review-inherited-policies) · [Agent 365 server block behavior](https://learn.microsoft.com/en-us/azure/api-management/agent-365)
 
 ```sh
 python3 scripts/guard_policy.py plan --run "$RUN" --api-id "$API_ID" \

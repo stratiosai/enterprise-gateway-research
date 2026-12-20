@@ -5,8 +5,11 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import guard_policy as guard
 
-BASELINE = "<policies><inbound><base /></inbound><backend><base /></backend><outbound /><on-error /></policies>"
-PROPOSED = BASELINE.replace("<outbound />", '<outbound><set-header name="example" exists-action="override"><value>new</value></set-header></outbound>')
+BASELINE = (
+    "<policies><inbound><base /></inbound><backend><base /></backend>"
+    "<outbound><base /></outbound><on-error><base /></on-error></policies>"
+)
+PROPOSED = BASELINE.replace("</outbound>", '<set-header name="example" exists-action="override"><value>new</value></set-header></outbound>')
 PREFIX = '<return-response><set-status code="403" reason="Forbidden" /><set-body>{"error":{"code":"AccessBlockedByGateway"}}</set-body></return-response>'
 BLOCKED = BASELINE.replace("<inbound>", "<inbound>" + PREFIX)
 
@@ -58,6 +61,32 @@ class PolicyGuardTest(unittest.TestCase):
             guard.prepare(BASELINE, BLOCKED, PROPOSED.replace("<inbound><base /></inbound>", "<inbound />"))
         with self.assertRaisesRegex(ValueError, "security-owned block"):
             guard.prepare(BASELINE, BLOCKED, BLOCKED)
+
+    def test_rejects_missing_reordered_duplicate_or_nested_inheritance(self):
+        for section in guard.SECTIONS:
+            for children in ("", "<return-response /><base />", "<base /><base />",
+                             "<choose><base /></choose>", "<base ignored='true' />"):
+                changed = BASELINE.replace(f"<{section}><base /></{section}>", f"<{section}>{children}</{section}>")
+                with self.subTest(section=section, children=children):
+                    with self.assertRaisesRegex(ValueError, f"{section}: parent-policy inheritance"):
+                        guard.prepare(BASELINE, BASELINE, changed)
+                    with self.assertRaisesRegex(ValueError, f"{section}: parent-policy inheritance"):
+                        guard.prepare(changed, changed, changed)
+
+    def test_standalone_lab_requires_explicit_profile_and_preserves_leading_authentication(self):
+        source = ("<policies><inbound><validate-azure-ad-token tenant-id='approved' /></inbound>"
+                  "<backend /><outbound /><on-error /></policies>")
+        with self.assertRaisesRegex(ValueError, "parent-policy inheritance"):
+            guard.prepare(source, source, source)
+        client = FakePolicy(source)
+        plan = guard.draft(client.resource, source, client.snapshot(), source, profile="standalone-lab")
+        self.assertEqual(plan["profile"], "standalone-lab")
+        self.assertEqual(guard.apply_reviewed(client, plan)["etag"], '"published"')
+        changed = source.replace("tenant-id='approved'", "tenant-id='other'")
+        with self.assertRaisesRegex(ValueError, "token validation control"):
+            guard.prepare(source, source, changed, profile="standalone-lab")
+        with self.assertRaisesRegex(ValueError, "requires leading token validation"):
+            guard.prepare(BASELINE, BASELINE, BASELINE, profile="standalone-lab")
 
     def test_rejects_unconditional_or_ambiguous_etag(self):
         for value in ("*", '"one","two"', ""):

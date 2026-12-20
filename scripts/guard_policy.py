@@ -19,6 +19,7 @@ from scenario import RUNS, provider_override, read, rg_scope, run_lock, utc, wri
 
 MAX_XML = 256 * 1024
 SECTIONS = ("inbound", "backend", "outbound", "on-error")
+PROFILES = ("inherited", "standalone-lab")
 API = "2024-05-01"
 
 
@@ -51,7 +52,17 @@ def block(node):
             and "AccessBlockedByGateway" in (bodies[0].text or ""))
 
 
-def prepare(baseline_xml, live_xml, proposed_xml):
+def check_inheritance(root):
+    for section in root:
+        bases = list(section.iter("base"))
+        if (len(bases) != 1 or bases[0] is not section[0]
+                or bases[0].attrib or len(bases[0]) or (bases[0].text or "").strip()):
+            raise ValueError(f"{section.tag}: parent-policy inheritance requires exactly one leading empty <base/>")
+
+
+def prepare(baseline_xml, live_xml, proposed_xml, *, profile="inherited"):
+    if profile not in PROFILES:
+        raise ValueError("unknown policy profile")
     baseline, live, proposed = (policy(xml) for xml in (baseline_xml, live_xml, proposed_xml))
     for source in (baseline, proposed):
         if any(block(node) for node in source.iter("return-response")):
@@ -64,6 +75,11 @@ def prepare(baseline_xml, live_xml, proposed_xml):
         inbound.remove(section)
     if tree(live) != tree(baseline):
         raise ValueError("unrecognized live policy drift; refuse to overwrite it")
+    if profile == "inherited":
+        check_inheritance(baseline)
+        check_inheritance(proposed)
+    elif not len(baseline[0]) or baseline[0][0].tag not in {"validate-jwt", "validate-azure-ad-token"}:
+        raise ValueError("the standalone lab baseline requires leading token validation")
     for old, new in zip(baseline, proposed, strict=True):
         if len(old) and old[0].tag in {"base", "validate-jwt", "validate-azure-ad-token"}:
             if not len(new) or tree(new[0]) != tree(old[0]):
@@ -82,9 +98,9 @@ def etag(value):
     return value
 
 
-def draft(resource, baseline, current, proposed):
-    merged, count = prepare(baseline, current["xml"], proposed)
-    return {"resource": resource, "expected_etag": etag(current["etag"]),
+def draft(resource, baseline, current, proposed, *, profile="inherited"):
+    merged, count = prepare(baseline, current["xml"], proposed, profile=profile)
+    return {"resource": resource, "profile": profile, "expected_etag": etag(current["etag"]),
             "expected_live_sha256": sha256(current["xml"]),
             "baseline_xml": baseline, "proposed_xml": proposed,
             "publish_xml": merged, "preserved_server_blocks": count}
@@ -92,7 +108,7 @@ def draft(resource, baseline, current, proposed):
 
 def apply_reviewed(client, plan):
     current = client.snapshot()
-    reviewed = draft(client.resource, plan["baseline_xml"], current, plan["proposed_xml"])
+    reviewed = draft(client.resource, plan["baseline_xml"], current, plan["proposed_xml"], profile=plan["profile"])
     if reviewed != plan:
         raise ValueError("live revision changed since plan review; re-review current security state")
     client.publish(plan["publish_xml"], plan["expected_etag"])
@@ -148,18 +164,29 @@ class ArmPolicy:
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("plan", "apply"))
-    parser.add_argument("--run", required=True)
-    parser.add_argument("--api-id", required=True)
-    parser.add_argument("--baseline", type=Path)
-    parser.add_argument("--proposed", type=Path)
-    parser.add_argument("--plan", type=Path, required=True)
-    parser.add_argument("--plan-sha256")
+    actions = parser.add_subparsers(dest="action", required=True)
+    offline = actions.add_parser("check")
+    offline.add_argument("--proposed", type=Path, required=True)
+    plan_action = actions.add_parser("plan")
+    plan_action.add_argument("--baseline", type=Path, required=True)
+    plan_action.add_argument("--proposed", type=Path, required=True)
+    plan_action.add_argument("--profile", choices=PROFILES, default="inherited")
+    apply_action = actions.add_parser("apply")
+    apply_action.add_argument("--plan-sha256", required=True)
+    for action in (plan_action, apply_action):
+        action.add_argument("--run", required=True)
+        action.add_argument("--api-id", required=True)
+        action.add_argument("--plan", type=Path, required=True)
     args = parser.parse_args()
-    if not re.fullmatch(r"eg-[a-f0-9]{12}", args.run) or provider_override():
-        parser.error("use a disposable run alias and the scoped Azure CLI context")
-    directory = RUNS / args.run
     try:
+        if args.action == "check":
+            source = args.proposed.read_text()
+            check_inheritance(policy(source))
+            print(json.dumps({"policy_sha256": sha256(source), "inherited_sections": SECTIONS}))
+            return
+        if not re.fullmatch(r"eg-[a-f0-9]{12}", args.run) or provider_override():
+            parser.error("use a disposable run alias and the scoped Azure CLI context")
+        directory = RUNS / args.run
         with run_lock(directory):
             binding = read(directory / "binding.json")
             if (binding["run"] != args.run or (directory / "cleanup.json").exists()
@@ -169,9 +196,8 @@ def main():
             cloud_preflight(binding)
             client = ArmPolicy(binding, args.api_id)
             if args.action == "plan":
-                if args.baseline is None or args.proposed is None:
-                    raise ValueError("provide the last reviewed baseline and the next team policy")
-                result = draft(client.resource, args.baseline.read_text(), client.snapshot(), args.proposed.read_text())
+                result = draft(client.resource, args.baseline.read_text(), client.snapshot(),
+                               args.proposed.read_text(), profile=args.profile)
                 write_once(args.plan, result)
                 print(json.dumps({"plan_sha256": sha256(args.plan.read_text()),
                                   "preserved_server_blocks": result["preserved_server_blocks"]}))
