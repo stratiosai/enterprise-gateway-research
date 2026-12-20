@@ -10,6 +10,7 @@ COPY __init__.py /app/services/__init__.py
 COPY shared/ /app/services/shared/
 COPY records/ /app/services/records/
 COPY catalog_mcp/ /app/services/catalog_mcp/
+COPY transport_mcp/ /app/services/transport_mcp/
 USER 10001:10001
 EXPOSE 8080
 ENTRYPOINT ["gunicorn", "--no-control-socket", "--bind", "0.0.0.0:8080", "--workers", "1", "--threads", "4", "--timeout", "55"]
