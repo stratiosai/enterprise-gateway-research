@@ -5,7 +5,7 @@ let spans = materialize(
          or (ContainerAppName_s == '$records_name' and _ResourceId in~ ('$records', '$environment'))
     | extend d=parse_json(extract(@"(\{.*\})$$", 1, Log_s))
     | where d.event == "protected_read_span"
-    | project app=ContainerAppName_s, name=tostring(d.name), kind=tostring(d.kind),
+    | project app=ContainerAppName_s, name=tostring(d.name), ['kind']=tostring(d['kind']),
               trace_id=tostring(d.trace_id), span_id=tostring(d.span_id), parent=tostring(d.parent_span_id),
               gateway_request=tostring(d.attributes["gateway.request_id"]),
               catalog_call=tostring(d.attributes["catalog.call_id"]),

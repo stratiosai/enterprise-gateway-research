@@ -145,6 +145,7 @@ class ProtectedEvidenceTest(unittest.TestCase):
         self.assertNotIn("join kind=innerunique", queries["policy"])
         self.assertNotIn("Url", queries["policy"])
         self.assertIn("Microsoft.App/containerApps/" + self.run + "-records", queries["application_spans"])
+        self.assertIn("['kind']=tostring(d['kind'])", queries["application_spans"])
 
     def application_spans(self):
         links = protected_evidence.match(self.probe, **self.sources)
