@@ -32,10 +32,14 @@ class FederationCatalogTest(unittest.TestCase):
                 self.assertIn(resource.removesuffix("/policies/policy"), by_id)
                 self.assertEqual(options, {"format": "rawxml"})
                 return {"value": raw_xml}
+            if resource.endswith("/backends/hf-lab"):
+                api = resource.removesuffix("/backends/hf-lab") + "/apis/hf-lab"
+                self.assertEqual(scope["subscription_id"], by_id[api]["subscription_id"])
+                return {"url": by_id[api]["origin"]}
             self.assertEqual(scope["subscription_id"], by_id[resource]["subscription_id"])
             return {"type": "mcp", "path": "hf-lab", "protocols": ["https"], "isCurrent": True,
-                    "apiRevision": "1", "serviceUrl": by_id[resource]["origin"], "mcpProperties": {
-                        "transportType": "streamable", "endpoints": [{"name": "message", "uriTemplate": "/mcp"}]}}
+                    "apiRevision": "1", "backendId": "hf-lab", "mcpProperties": {
+                        "endpoints": {"mcp": {"uriTemplate": "/mcp"}}}}
 
         fetch = Mock(side_effect=lambda scope, *_: {"tenantId": scope["tenant_id"], "id": scope["subscription_id"],
                                                    "environmentName": "AzureCloud", "state": "Enabled"})

@@ -175,12 +175,13 @@ def verify_live(directory, manifest, route, identity, actors, *, guarded=None):
     roles = verify_identity(identity, actors, gateway_principal, fetch)
     resource = route["gateway_id"] + "/apis/hf-lab"
     api = arm_get(manifest, resource, "api-version=2025-09-01-preview")["properties"]
-    mcp = api["mcpProperties"]
-    require(api["type"] == "mcp" and api["path"] == "hf-lab"
-            and api["serviceUrl"].rstrip("/") == route["origin"].rstrip("/")
-            and api["subscriptionRequired"] is False and mcp["transportType"] == "streamable"
-            and any(row["name"] == "message" and row["uriTemplate"] == "/mcp" for row in mcp["endpoints"]),
-            "live APIM route differs from the approved MCP origin and transport")
+    backend = arm_get(manifest, route["gateway_id"] + "/backends/hf-lab", "api-version=2024-05-01")["properties"]
+    kinds = {api[key].lower() for key in ("type", "apiType") if api.get(key)}
+    require(kinds == {"mcp"} and api["path"] == "hf-lab" and api["backendId"] == "hf-lab"
+            and backend["url"].rstrip("/") == route["origin"].rstrip("/")
+            and api["subscriptionRequired"] is False
+            and api["mcpProperties"]["endpoints"] == {"mcp": {"uriTemplate": "/mcp"}},
+            "live APIM route differs from the approved MCP origin and endpoint")
     deployed = arm_get(manifest, resource + "/policies/policy", "format=rawxml&api-version=2024-05-01")["properties"]["value"]
     if guarded is None:
         expected = terraform_state(directory / STAGES["federation-publish-gateway"])[POLICY_ADDRESS]["values"]["xml_content"]

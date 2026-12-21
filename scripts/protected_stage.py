@@ -101,7 +101,6 @@ FEDERATION_STAGES = {
     "federation-publish-gateway": ("infra/lab/protected", "federation-publish-runtime", "publish-gateway", set()),
 }
 FEDERATION_RUNTIME_TYPES = TYPES["publish-runtime"] | {"azurerm_user_assigned_identity", "azapi_resource"}
-FEDERATION_ROUTE_TYPES = TYPES["publish-gateway"] - {"azurerm_api_management_backend"}
 FEDERATION_CREATES = {
     "federation-publish-runtime": {
         "azurerm_user_assigned_identity.federation[0]", "azapi_resource.federation_calls[0]",
@@ -121,7 +120,7 @@ FEDERATION_CREATES = {
     },
     "federation-publish-gateway": {
         "azapi_resource.federation[0]", "azurerm_api_management_api_diagnostic.federation[0]",
-        "azurerm_api_management_api_policy.federation[0]",
+        "azurerm_api_management_api_policy.federation[0]", "azurerm_api_management_backend.federation[0]",
     },
 }
 for name, (source, prior, predecessor, fields) in FEDERATION_STAGES.items():
@@ -131,7 +130,6 @@ for name, (source, prior, predecessor, fields) in FEDERATION_STAGES.items():
     TYPES[name] = TYPES[predecessor]
     REQUIRED_TYPES[name] = REQUIRED_TYPES[predecessor]
 TYPES["federation-publish-runtime"] = REQUIRED_TYPES["federation-publish-runtime"] = FEDERATION_RUNTIME_TYPES
-TYPES["federation-publish-gateway"] = REQUIRED_TYPES["federation-publish-gateway"] = FEDERATION_ROUTE_TYPES
 
 
 NETWORK_PROFILE = "apim-standard-v2-network"
@@ -412,6 +410,20 @@ def review(plan, stage, manifest, parameters):
             or attrs["url"] != parameters["catalog_origin"]
         ):
             raise ValueError("Catalog backend must match the run-owned HTTPS origin")
+        if stage == "federation-publish-gateway" and item["address"] == "azapi_resource.federation[0]":
+            props = attrs["body"]["properties"]
+            gateway = rg_scope(manifest) + "/providers/Microsoft.ApiManagement/service/" + manifest["run"] + "-apim"
+            if (attrs["parent_id"].lower() != gateway.lower() or attrs["name"] != "hf-lab"
+                    or props["path"] != "hf-lab" or props["type"] != "mcp"
+                    or props["protocols"] != ["https"] or props.get("backendId") != "hf-lab"
+                    or props["subscriptionRequired"] is not False
+                    or props["mcpProperties"] != {"endpoints": {"mcp": {"uriTemplate": "/mcp"}}}):
+                raise ValueError("federation publication must use the leased MCP endpoint and backend")
+        if stage == "federation-publish-gateway" and item["address"] == "azurerm_api_management_backend.federation[0]" and (
+            attrs["name"] != "hf-lab" or attrs["api_management_name"] != manifest["run"] + "-apim"
+            or attrs["url"] != parameters["federation"]["origin"]
+        ):
+            raise ValueError("federation backend must match the run-owned HTTPS origin")
         if stage in NETWORK_STAGES:
             scope = rg_scope(manifest).lower()
             if item["address"] == "azapi_resource.gateway" and (

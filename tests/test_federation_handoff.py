@@ -90,8 +90,9 @@ class FederationHandoffTest(unittest.TestCase):
         details = handoff.route_details(manifest, identity, route, backend, self.connections["platform"])
         policy = f'<policies><inbound><trace>{route["policy_revision"]}</trace></inbound></policies>'
         stage_state = {handoff.POLICY_ADDRESS: {"values": {"xml_content": policy}}}
-        live = {"type": "mcp", "path": "hf-lab", "serviceUrl": backend["origin"], "subscriptionRequired": False,
-                "mcpProperties": {"transportType": "streamable", "endpoints": [{"name": "message", "uriTemplate": "/mcp"}]}}
+        live = {"type": "mcp", "path": "hf-lab", "backendId": "hf-lab", "subscriptionRequired": False,
+                "mcpProperties": {"endpoints": {"mcp": {"uriTemplate": "/mcp"}}}}
+        live_backend = {"properties": {"url": backend["origin"]}}
         principal, client = test_federation.ident(7), test_federation.ident(8)
         mi = handoff.rg_scope(manifest).lower() + f"/providers/microsoft.managedidentity/userassignedidentities/{run}-gateway"
         service = {"sku": {"name": "Developer", "capacity": 1}, "location": "East US", "tags": handoff.run_tags(manifest),
@@ -102,7 +103,7 @@ class FederationHandoffTest(unittest.TestCase):
         with patch.object(handoff, "outputs", return_value=outputs), \
                 patch.object(handoff, "verify_identity", return_value={"state": "verified_with_gateway"}), \
                 patch.object(handoff, "terraform_state", return_value=stage_state), \
-                patch.object(handoff, "arm_get", side_effect=[service, {"properties": live},
+                patch.object(handoff, "arm_get", side_effect=[service, {"properties": live}, live_backend,
                                                              {"properties": {"value": "<policies/>"}}]), \
                 patch.object(handoff, "probe_anonymous") as probe:
             with self.assertRaisesRegex(ValueError, "policy differs"):
@@ -115,7 +116,7 @@ class FederationHandoffTest(unittest.TestCase):
         with patch.object(handoff, "outputs", return_value=outputs), \
                 patch.object(handoff, "verify_identity", return_value={"state": "verified_with_gateway"}), \
                 patch.object(handoff, "terraform_state", return_value=stage_state), \
-                patch.object(handoff, "arm_get", side_effect=[service, {"properties": live},
+                patch.object(handoff, "arm_get", side_effect=[service, {"properties": live}, live_backend,
                                                              {"properties": {"value": "\n" + policy}}, runtime, {}]), \
                 patch.object(handoff, "verify_telemetry", return_value={"configuration_verified": True}), \
                 patch.object(handoff, "probe_anonymous", return_value=401), \

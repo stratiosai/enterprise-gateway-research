@@ -2,6 +2,8 @@
 
 Prove that a central platform team and a federated domain team enforce the same tool contract on independently operated gateways. Microsoft Foundry, Copilot Studio and Codex desktop each make three calls through each gateway. Reader can look up the approved model repository, Reader is denied search before the backend and Analyst can search. The 18 primary cases should represent 12 successful requests and six refusals. The backend must independently record one arrival and completion for each grant and zero arrivals for each refusal.
 
+The federation Terraform uses a named `hf-lab` backend and the endpoint dictionary accepted by this APIM preview deployment. The handoff and API Center verifiers read both the API and its exact named backend before accepting the origin. Both routes still need a live federated replay.
+
 ## Prepare the run
 
 1. In the lab, use Post Proof Development for the platform gateway and Local Missions Development for the domain gateway. The initial region is East US for both, subject to live SKU availability and the reviewed cost estimate. Apply the verified $25, $50, and $100 actual-spend notifications and the per-run estimate review before starting billable resources. Use exercise-scoped registrations, identities, and endpoints. Check and document owner, tenant, subscription, region, expiry, policy revision, diagnostics and cleanup through the [lab runbook](../plans.md#b1-lowest-cost-live-proof-target-commands).

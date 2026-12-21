@@ -132,9 +132,9 @@ run "attach_federation_route" {
     condition = (
       length(azapi_resource.catalog) == 0 &&
       azapi_resource.federation[0].name == "hf-lab" &&
-      azapi_resource.federation[0].body.properties.serviceUrl == var.federation.origin &&
-      azapi_resource.federation[0].body.properties.mcpProperties.transportType == "streamable" &&
-      azapi_resource.federation[0].body.properties.mcpProperties.endpoints[0].name == "message" &&
+      azurerm_api_management_backend.federation[0].url == var.federation.origin &&
+      azapi_resource.federation[0].body.properties.backendId == "hf-lab" &&
+      azapi_resource.federation[0].body.properties.mcpProperties.endpoints.mcp.uriTemplate == "/mcp" &&
       strcontains(azurerm_api_management_api_policy.federation[0].xml_content, "subject == Guid.Empty") &&
       strcontains(azurerm_api_management_api_policy.federation[0].xml_content, "mcp.lifecycle") &&
       !strcontains(lower(azurerm_api_management_api_policy.federation[0].xml_content), "/subscriptions/") &&

@@ -65,14 +65,14 @@ def verify_sources(plan, fetch=az):
         props = arm_get(account, source, APIM_API, fetch)
         mcp = props["mcpProperties"]
         kinds = {props[key].lower() for key in ("type", "apiType") if props.get(key)}
-        endpoints = mcp["endpoints"]
         if (kinds != {"mcp"} or props.get("protocols") != ["https"] or props.get("path") != "hf-lab"
                 or props.get("apiRevision") != row["apim_revision"] or props.get("isCurrent") is not True
-                or props.get("isOnline") is False or props.get("serviceUrl", "").rstrip("/") != row["origin"]
-                or mcp["transportType"] != "streamable" or not isinstance(endpoints, list)
-                or sum(endpoint.get("name") == "message" and endpoint.get("uriTemplate") == "/mcp"
-                       for endpoint in endpoints) != 1):
+                or props.get("isOnline") is False or props.get("backendId") != "hf-lab"
+                or mcp["endpoints"] != {"mcp": {"uriTemplate": "/mcp"}}):
             raise ValueError("live APIM passthrough route differs from the reviewed source")
+        backend = arm_get(account, source.rsplit("/apis/", 1)[0] + "/backends/hf-lab", "2024-05-01", fetch)
+        if backend["url"].rstrip("/") != row["origin"]:
+            raise ValueError("live APIM passthrough backend differs from the reviewed origin")
         policy = arm_get(account, source + "/policies/policy", "2024-05-01", fetch, format="rawxml")
         if sha256(policy["value"].encode()).hexdigest() != row["policy_sha256"]:
             raise ValueError("live APIM policy differs from the reviewed handoff")

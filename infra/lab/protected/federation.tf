@@ -40,6 +40,15 @@ data "azapi_resource" "federation_origin" {
   response_export_values = ["properties.configuration.ingress.fqdn", "tags"]
 }
 
+resource "azurerm_api_management_backend" "federation" {
+  count               = var.federation == null ? 0 : 1
+  name                = "hf-lab"
+  resource_group_name = data.azurerm_resource_group.run.name
+  api_management_name = azurerm_api_management.lab.name
+  protocol            = "http"
+  url                 = var.federation.origin
+}
+
 resource "azapi_resource" "federation" {
   count                     = var.federation == null ? 0 : 1
   type                      = "Microsoft.ApiManagement/service/apis@2025-09-01-preview"
@@ -52,12 +61,9 @@ resource "azapi_resource" "federation" {
       path                 = "hf-lab"
       displayName          = "Disposable federation catalog"
       protocols            = ["https"]
-      serviceUrl           = var.federation.origin
+      backendId            = azurerm_api_management_backend.federation[0].name
       subscriptionRequired = false
-      mcpProperties = {
-        transportType = "streamable"
-        endpoints     = [{ name = "message", uriTemplate = "/mcp" }]
-      }
+      mcpProperties        = { endpoints = { mcp = { uriTemplate = "/mcp" } } }
     }
   }
   lifecycle {

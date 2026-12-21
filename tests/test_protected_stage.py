@@ -245,17 +245,28 @@ class FederationStageTest(unittest.TestCase):
         stage = "federation-publish-gateway"
         manifest = {"run": "eg-123456789abc", "subscription_id": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
                     "region": "eastus"}
-        plan = {"variables": {}, "resource_changes": []}
-        for address in protected_stage.FEDERATION_CREATES[stage]:
-            kind = address.split(".", 1)[0]
-            row = ProtectedStageTest.change(kind, {})
-            row["address"] = address
-            plan["resource_changes"].append(row)
-        self.assertEqual(len(protected_stage.review(plan, stage, manifest, {})), 3)
-        plan["resource_changes"][0]["address"] = "azapi_resource.other"
+        origin = "https://federation.example.invalid"
+        parameters = {"federation": {"origin": origin}}
+        gateway = protected_stage.rg_scope(manifest) + "/providers/Microsoft.ApiManagement/service/" + manifest["run"] + "-apim"
+        attributes = {
+            "azapi_resource.federation[0]": {
+                "name": "hf-lab", "parent_id": gateway, "body": {"properties": {
+                    "path": "hf-lab", "type": "mcp", "protocols": ["https"], "backendId": "hf-lab",
+                    "subscriptionRequired": False, "mcpProperties": {"endpoints": {"mcp": {"uriTemplate": "/mcp"}}},
+                }},
+            },
+            "azurerm_api_management_backend.federation[0]": {
+                "name": "hf-lab", "api_management_name": manifest["run"] + "-apim", "url": origin,
+            },
+        }
+        rows = {address: ProtectedStageTest.change(address.split(".", 1)[0], attributes.get(address, {}))
+                | {"address": address} for address in protected_stage.FEDERATION_CREATES[stage]}
+        plan = {"variables": {"federation": {"value": parameters["federation"]}}, "resource_changes": list(rows.values())}
+        self.assertEqual(len(protected_stage.review(plan, stage, manifest, parameters)), 4)
+        row = rows["azapi_resource.federation[0]"]
+        row["address"] = "azapi_resource.other"
         with self.assertRaisesRegex(ValueError, "approved isolated resources"):
-            protected_stage.review(plan, stage, manifest, {})
-        row = plan["resource_changes"][0]
+            protected_stage.review(plan, stage, manifest, parameters)
         row.update(type="azapi_resource", change={
             "actions": ["delete"], "before": {"id": protected_stage.rg_scope(manifest) + "/providers/test/x"},
         })
