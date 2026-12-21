@@ -294,10 +294,14 @@ def main():
         if {manifest["run"], probe["run"], evidence["run"]} != {args.run} or evidence["source"] != "azure-table":
             raise ValueError("source or run binding mismatch")
         verify_account(manifest, az(manifest, "account", "show"))
-        args.output = args.probe.parent / utc().strftime("join-%Y%m%dT%H%M%S%fZ")
+        args.output = args.probe.resolve().parent / utc().strftime("join-%Y%m%dT%H%M%S%fZ")
         args.output.mkdir(mode=0o700)
         start, end = [lab_cost.timestamp(probe[field]) for field in ("started", "finished")]
-        records = [row for row in evidence["events"] if start <= lab_cost.timestamp(row["utc"]) <= end]
+        # Records stamps events on a separate host. Allow bounded clock skew.
+        # The exact request-ID join still rejects unrelated decisions in this window.
+        skew = timedelta(seconds=2)
+        records = [row for row in evidence["events"]
+                   if start - skew <= lab_cost.timestamp(row["utc"]) <= end + skew]
         authority = policy_scope(run_directory, manifest)
         links = collect(args, manifest, probe, records, authority)
         write_once(args.output / "linked.json", {

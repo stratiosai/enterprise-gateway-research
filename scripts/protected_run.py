@@ -34,8 +34,11 @@ def child(script, *args, timeout):
     return result
 
 
-def check_local_commands():
-    for name in ("protected_artifacts.py", "protected_probe.py", "export_records.py", "protected_evidence.py"):
+def check_local_commands(*, resume=False):
+    names = ("export_records.py", "protected_evidence.py")
+    if not resume:
+        names = ("protected_artifacts.py", "protected_probe.py", *names)
+    for name in names:
         result = subprocess.run([sys.executable, str(ROOT / "scripts" / name), "--help"], cwd=ROOT,
                                 capture_output=True, text=True, timeout=20, check=False)
         if result.returncode or "usage:" not in result.stdout:
@@ -259,6 +262,9 @@ def main(argv):
         binding = read(directory / "binding.json")
         if binding["run"] != args.run:
             raise ValueError("run binding mismatch")
+        if (directory / "subjects" / "intent.json").is_file():
+            from protected_stage import federation_boundary
+            federation_boundary(binding)
         reservation = directory / "cost-binding.json"
         if reservation.is_file() and read(reservation).get("profile", PROFILE) != PROFILE:
             raise ValueError("the compound runner requires Developer APIM. Use staged deployment for an Agent 365 owner drill")
@@ -279,8 +285,8 @@ def main(argv):
                 raise ValueError("use staged deployment when a separate operator must initialize suspension state")
             if not (directory / "budget.json").is_file() or not (directory / "cost-binding.json").is_file():
                 raise ValueError("apply the reviewed budget and bind the estimate before deployment")
-            check_local_commands()
             provision = lambda: deploy(binding, directory, args.identity_inputs, args.runtime_inputs)
+        check_local_commands(resume=args.resume_evidence)
         with run_lock(journal):
             if (directory / "cleanup.json").exists() or (journal / "teardown-started.json").exists():
                 raise ValueError("cleanup started. Verify its receipts or rerun the scoped cleanup")

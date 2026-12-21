@@ -2,10 +2,14 @@
 
 The orchestrator verifies the run's resource group and its live $25, $50, and $100 actual-spend alerts before each stage. Use the same run alias as the [budget foundation](../../../plans.md#b0-plan-and-verify-the-azure-budget-foundation). Each root retains separate Terraform state under the private run directory. Only the operator should have access to the plans, state and input files.
 
-After applying the budget and binding the cost estimate, use an interactive terminal with the [service dependencies](../../../services/requirements.txt) installed to run:
+After applying the budget and binding the cost estimate, run from one Python environment with the [service dependencies](../../../services/requirements.txt) installed. Use the same interpreter for the parent and the Records exporter, including during evidence-only resume.
+
+For a run with disposable Entra users, export the approved `LAB_TENANT`, `LAB_PLATFORM_SUBSCRIPTION` and `LAB_DOMAIN_SUBSCRIPTION` in that terminal so the runner can verify the directory cleanup scope.
 
 ```sh
-python3 scripts/scenario.py protected-read --profile apim-developer-mcp --run "$RUN" \
+python3 -m venv .local/protected-proof
+.local/protected-proof/bin/python -m pip install -r services/requirements.txt
+.local/protected-proof/bin/python scripts/scenario.py protected-read --profile apim-developer-mcp --run "$RUN" \
   --identity-inputs "$IDENTITY_INPUTS" --runtime-inputs "$RUNTIME_INPUTS"
 ```
 
@@ -34,6 +38,8 @@ Use the [security suspension rehearsal](../../../docs/suspension.md) with the st
 The combined runner has local tests for digest refusal, probe failure, timeout, interruption and cleanup ordering. The live protected replay verified artifact deployment, signed user calls, record authorization and four APIM-to-Records trace joins. A full M01.07 run still requires the separate gateway resource logs and a complete compound evidence receipt.
 
 The disposable profile routes `GatewayLogs` and `GatewayMCPLogs` to the same regional workspace as Application Insights. Before the next paid replay, read back both diagnostic routes, keep payload capture off and plan time for resource log activation within the approved lease. Use a metadata-only canary and query the resource tables independently before counting product-generated rows. Scope gateway rows to the exact APIM resource, and require `ApiManagementGatewayLogs.CorrelationId` for status and backend forwarding. The MCP table can add tool and session context when present.
+
+After staging the Catalog route, run `python3 scripts/protected_gateway_diagnostics.py --run "$RUN"` to reproduce the explicit Azure Monitor settings from the Foundry replay. The script verifies the live lease, budget, gateway and workspace. It creates and reads back the Azure Monitor logger and service- and Catalog-level diagnostics. It refuses conflicting settings on an existing object. The three resources are children of the disposable APIM service and are removed by service teardown. Run the canary below to prove delivery separately. [APIM logger API](https://learn.microsoft.com/en-us/rest/api/apimanagement/logger/create-or-update?view=rest-apimanagement-2024-05-01) · [APIM service diagnostic API](https://learn.microsoft.com/en-us/rest/api/apimanagement/diagnostic/create-or-update?view=rest-apimanagement-2024-05-01) · [APIM Catalog diagnostic API](https://learn.microsoft.com/en-us/rest/api/apimanagement/api-diagnostic/create-or-update?view=rest-apimanagement-2024-05-01)
 
 Before signing in as A and B, run the independent canary after the Catalog route is ready. It sends one anonymous MCP initialization, stores the gateway-generated request ID and checks for exactly one resource log row with HTTP 401 and no backend attempt. A later read accepts only the saved receipt from the same private run. It sends no further request.
 
