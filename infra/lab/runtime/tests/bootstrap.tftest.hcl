@@ -41,6 +41,10 @@ run "workload_is_disabled_until_publish" {
       !azapi_resource.audit.body.properties.allowBlobPublicAccess &&
       azapi_resource.audit.body.properties.supportsHttpsTrafficOnly &&
       azapi_resource.audit.body.properties.minimumTlsVersion == "TLS1_2" &&
+      length(azurerm_container_app_environment.run.workload_profile) == 1 &&
+      alltrue([for profile in azurerm_container_app_environment.run.workload_profile :
+        profile.name == "Consumption" && profile.workload_profile_type == "Consumption"
+      ]) &&
       length(azurerm_user_assigned_identity.service) == 2
     )
     error_message = "Use an identity-only registry and data account. Workload apps require an approved image."

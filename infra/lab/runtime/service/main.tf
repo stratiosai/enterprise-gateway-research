@@ -28,6 +28,7 @@ resource "azurerm_container_app" "service" {
   container_app_environment_id = var.environment_id
   resource_group_name          = var.group
   revision_mode                = "Single"
+  workload_profile_name        = "Consumption"
   tags                         = var.tags
 
   identity {

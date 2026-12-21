@@ -200,6 +200,11 @@ resource "azurerm_container_app_environment" "run" {
   logs_destination           = "log-analytics"
   log_analytics_workspace_id = data.azurerm_log_analytics_workspace.gateway.id
   tags                       = local.tags
+
+  workload_profile {
+    name                  = "Consumption"
+    workload_profile_type = "Consumption"
+  }
 }
 
 output "bootstrap" {
