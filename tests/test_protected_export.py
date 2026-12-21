@@ -50,6 +50,9 @@ class ProtectedExportTest(unittest.TestCase):
 
     def test_rebuilds_the_same_zip_and_contains_only_indexed_files(self):
         sources = self.sources()
+        readiness = f"protected-{self.attempt}/gateway-readiness.json"
+        checkpoint_once(self.root / readiness, {"run": self.run, "status": 401})
+        sources[readiness] = sha256((self.root / readiness).read_bytes()).hexdigest()
         checkpoint_once(self.root / "private-extra.json", {"private": True})
         message = self.index(sources)
         first, second = self.root / "first.zip", self.root / "second.zip"

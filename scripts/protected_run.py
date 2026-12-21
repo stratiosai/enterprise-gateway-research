@@ -136,8 +136,19 @@ def collect_replay(binding, attempt, *, invoke=child, verify_file=evidence_file)
     case_files = [verify_file(root, folder / f"{case['case']}.json") for case in cases]
     if any(read(path) != case for path, case in zip(case_files, cases, strict=True)):
         raise ValueError("probe summary differs from an individual case receipt")
-    records = invoke("export_records.py", "--run", run, "--json", timeout=lease_limit(binding, 150))
-    records_path = verify_file(root, records["evidence"])
+    inputs = folder / "collection-inputs.json"
+    case_hashes = {path.name: digest(path) for path in (probe_path, *case_files)}
+    if inputs.exists():
+        prior = read(verify_file(root, inputs))
+        records_path = verify_file(root, root / prior["records"])
+        if (prior["run"] != run or prior["attempt"] != attempt or prior["case_sha256"] != case_hashes
+                or prior["records_sha256"] != digest(records_path)):
+            raise ValueError("evidence sources differ from the original collection inputs")
+    else:
+        records = invoke("export_records.py", "--run", run, "--json", timeout=lease_limit(binding, 150))
+        records_path = verify_file(root, records["evidence"])
+        checkpoint_once(inputs, {"run": run, "attempt": attempt, "case_sha256": case_hashes,
+                                 "records": str(records_path.relative_to(root)), "records_sha256": digest(records_path)})
     joined = invoke("protected_evidence.py", "--run", run, "--probe", str(probe_path), "--records",
                     str(records_path), timeout=lease_limit(binding, 360))
     linked_path = verify_file(root, Path(joined["evidence"]) / "linked.json")
@@ -145,7 +156,7 @@ def collect_replay(binding, attempt, *, invoke=child, verify_file=evidence_file)
     if (linked_path.parent.parent != folder or joined["links"] != len(cases)
             or links["run"] != run or [link["case"] for link in links["links"]] != [case["case"] for case in cases]):
         raise ValueError("evidence collector did not link every case in the protected attempt")
-    sources = {records_path, linked_path, *folder.glob("*.json"), *linked_path.parent.glob("collection-*.json")}
+    sources = {records_path, linked_path, *folder.glob("*.json"), *linked_path.parent.glob("collection-*.json")} - {inputs}
     return {str(file.relative_to(root)): digest(verify_file(root, file)) for file in sorted(sources)}
 
 

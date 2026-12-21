@@ -122,10 +122,45 @@ class ProtectedRunTest(unittest.TestCase):
                              ["export_records.py", "protected_evidence.py", "protected_stage.py"])
             saved = protected_run.read(journal / "evidence.json")
             self.assertEqual(saved["attempt"], attempt)
+            self.assertNotIn(f"protected-{attempt}/collection-inputs.json", saved["sha256"])
             self.assertEqual(saved["sha256"][f"protected-{attempt}/probe.json"],
                              protected_run.digest(folder / "probe.json"))
             replay.assert_not_called()
             provision.assert_not_called()
+
+    def test_collection_reuses_original_probe_and_records_after_ingestion_failure(self):
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            run, attempt = self.binding["run"], uuid4().hex
+            run_evidence = root / "evidence" / run
+            folder = run_evidence / f"protected-{attempt}"
+            folder.mkdir(parents=True)
+            cases = [
+                {"case": name, "verified_response": True,
+                 "gateway_request": None if name == "b_direct" else str(uuid4())}
+                for name in CASES
+            ]
+            for case in cases:
+                protected_run.checkpoint_once(folder / f"{case['case']}.json", case)
+            protected_run.checkpoint_once(folder / "probe.json",
+                                          {"run": run, "cases": cases, "all_expected_responses": True})
+            records = run_evidence / "records-original.json"
+            protected_run.checkpoint_once(records, {"run": run, "events": []})
+            first = Mock(side_effect=[{"evidence": str(records)}, ValueError("gateway logs pending")])
+            retry = Mock(side_effect=ValueError("gateway logs pending"))
+            with patch.object(protected_run, "ROOT", root):
+                with self.assertRaisesRegex(ValueError, "gateway logs pending"):
+                    protected_run.collect_replay(self.binding, attempt, invoke=first)
+                with self.assertRaisesRegex(ValueError, "gateway logs pending"):
+                    protected_run.collect_replay(self.binding, attempt, invoke=retry)
+                self.assertEqual([call.args[0] for call in first.call_args_list],
+                                 ["export_records.py", "protected_evidence.py"])
+                self.assertEqual(retry.call_args.args[:7], first.call_args.args[:7])
+                retry.assert_called_once()
+                records.write_text("{}")
+                with self.assertRaisesRegex(ValueError, "differ from the original"):
+                    protected_run.collect_replay(self.binding, attempt, invoke=retry)
+                retry.assert_called_once()
 
     def test_missing_probe_on_resume_goes_to_cleanup_without_a_client_request(self):
         with TemporaryDirectory() as temporary:

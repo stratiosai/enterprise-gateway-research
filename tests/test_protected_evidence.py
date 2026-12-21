@@ -12,6 +12,7 @@ from uuid import uuid4
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import protected_evidence
+import protected_gateway_canary
 import protected_pair
 import protected_suspension
 import protected_probe
@@ -35,6 +36,16 @@ class GatewayReadinessTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "accepted anonymous initialization"):
             protected_probe.wait_for_gateway(endpoint, expiry, send=send, pause=lambda _: None)
         send.assert_called_once()
+
+
+class GatewayResourceCanaryTest(unittest.TestCase):
+    def test_requires_exact_401_and_no_backend_contact(self):
+        request_id = str(uuid4())
+        row = {"rid": request_id, "http": 401, "backend": 0, "sent_backend": False}
+        self.assertEqual(protected_gateway_canary.reconcile([row], request_id), row)
+        for bad in ([], [row, row], [row | {"sent_backend": True}], [row | {"http": 403}]):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                protected_gateway_canary.reconcile(bad, request_id)
 
 
 class ProtectedEvidenceTest(unittest.TestCase):

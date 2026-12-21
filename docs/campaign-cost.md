@@ -26,6 +26,10 @@ The December 20 refresh at 18:46 UTC returned **$1.03 posted before tax**, **$49
 
 At 19:21 UTC after the completed Standard v2 run, Azure reported **$1.03 posted before tax** and no posted line for the new run. The trial was estimated at **$8.53** before apply. The resource group was absent and the campaign had **$0 in active deployment estimates**. The next two-hour Developer quote was **$4.54**. [Private-network proof and teardown](local-proof.md#live-standard-v2-end-to-end-private-network-proof)
 
+## Developer gateway diagnostic replay estimate
+
+The December 21 East US retail refresh prices a three-hour Developer protected-read verification at **$4.80** with the existing Consumption runtime and evidence allowances. The extra hour compared with the $4.54 two-hour estimate gives the lab time to check resource log delivery after setup. Reuse the three spend notifications and the existing Azure Monitor workspace within each run. Poll the same anonymous denial using its original request ID before starting the user replay. [Canary and teardown procedure](../infra/lab/protected/RUN.md) · [Azure diagnostic activation latency](https://learn.microsoft.com/azure/azure-monitor/data-collection/diagnostic-settings#expected-latency-after-creating-a-diagnostic-setting)
+
 ## Basic v2 Agent 365 test quote
 
 Use one Basic v2 unit and the same disposable synthetic workload footprint for the server block and restore drill. The two-hour East US Azure estimate on December 20, 2026 was **$4.95**, including the paid Basic v2 request meter, diagnostic ingestion, the runtime, registry, storage, egress and a regional evidence archive allowance. The APIM unit was **$0.20548 per hour**. The archive allowance prices one GB-month and one full billing unit each for write, read and other operations at Hot ZRS rates. The request quote conservatively includes one paid block of 10,000 calls even if the account still has included calls. API Center Free is the catalog assumption. Review actual traffic, retention and pricing again before use. [Azure API Management pricing](https://azure.microsoft.com/en-us/pricing/details/api-management/)
