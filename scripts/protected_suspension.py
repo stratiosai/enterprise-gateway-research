@@ -13,7 +13,7 @@ from uuid import uuid4
 from azure.core.exceptions import AzureError
 
 from export_records import read_run_table
-from protected_evidence import attach_application_spans, collect_sources, exact, policy_scope, policy_span, queries_for, uid
+from protected_evidence import attach_application_spans, collect_sources, exact, policy_scope, policy_span, queries_for, sent_to_backend, uid
 from protected_login import sign_in
 from protected_probe import READ, endpoints, initialize, measure, request
 from protected_run import lease_limit
@@ -87,7 +87,7 @@ def runtime_links(cases, data, records, authority, run):
         catalog = exact(data["catalog"], "gateway_request", rid, label)
         attribution = policy_span(policy, authority, "A", expected, used_spans, label)
         seen = lab_cost.timestamp(gateway["event_utc"])
-        if (gateway["sent_backend"] is not True or int(gateway["http"]) != expected
+        if (not sent_to_backend(gateway) or int(gateway["http"]) != expected
                 or int(gateway["backend"]) != expected or policy["outcome"] != "allow"
                 or catalog["outcome"] != case["expected"]
                 or not lab_cost.timestamp(case["started"]) - timedelta(seconds=5) <= seen

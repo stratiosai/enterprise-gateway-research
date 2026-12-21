@@ -43,7 +43,10 @@ class GatewayResourceCanaryTest(unittest.TestCase):
         request_id = str(uuid4())
         row = {"rid": request_id, "http": 401, "backend": 0, "sent_backend": False}
         self.assertEqual(protected_gateway_canary.reconcile([row], request_id), row)
-        for bad in ([], [row, row], [row | {"sent_backend": True}], [row | {"http": 403}]):
+        encoded = row | {"sent_backend": "False", "http": "401", "backend": "0"}
+        self.assertEqual(protected_gateway_canary.reconcile([encoded], request_id), encoded)
+        for bad in ([], [row, row], [row | {"sent_backend": "True"}], [row | {"http": 403}],
+                    [row | {"sent_backend": ""}]):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 protected_gateway_canary.reconcile(bad, request_id)
 
@@ -94,6 +97,16 @@ class ProtectedEvidenceTest(unittest.TestCase):
         self.assertEqual(len(links), 8)
         self.assertEqual(sum("records" in row for row in links), 4)
         self.assertTrue(next(row["direct_http_denial"] for row in links if row["case"] == "b_direct"))
+
+    def test_live_cli_serialized_gateway_flags_preserve_allow_and_deny(self):
+        expected = protected_evidence.match(self.probe, **self.sources)
+        for row in self.sources["gateway_logs"]:
+            for key in ("http", "backend", "sent_backend"):
+                row[key] = str(row[key])
+        self.assertEqual(protected_evidence.match(self.probe, **self.sources), expected)
+        self.sources["gateway_logs"][0]["sent_backend"] = "1"
+        with self.assertRaisesRegex(ValueError, "explicit backend forwarding flag"):
+            protected_evidence.match(self.probe, **self.sources)
 
     def test_refuses_ambiguous_join_wrong_subject_and_unknown_effect(self):
         for change in ("duplicate gateway", "wrong subject", "unmatched effect", "deny forwarded", "deny backend timeout"):

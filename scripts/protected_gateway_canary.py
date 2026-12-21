@@ -8,7 +8,7 @@ import re
 from string import Template
 from types import SimpleNamespace
 
-from protected_evidence import collect_sources, exact, uid
+from protected_evidence import collect_sources, exact, sent_to_backend, uid
 from protected_probe import VERSION, endpoints, request
 from protected_run import evidence_file, lease_limit
 from scenario import ROOT, RUNS, az, checkpoint_once, lab_cost, read, rg_scope, utc, verify_account
@@ -16,7 +16,7 @@ from scenario import ROOT, RUNS, az, checkpoint_once, lab_cost, read, rg_scope, 
 
 def reconcile(rows, request_id):
     row = exact(rows, "rid", request_id, "APIM canary")
-    if int(row["http"]) != 401 or int(row["backend"]) != 0 or row["sent_backend"] is not False:
+    if int(row["http"]) != 401 or int(row["backend"]) != 0 or sent_to_backend(row):
         raise ValueError("APIM canary log disagrees with its anonymous refusal")
     return row
 

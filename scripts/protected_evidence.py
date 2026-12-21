@@ -35,6 +35,15 @@ def exact(rows, key, value, label):
     return matches[0]
 
 
+def sent_to_backend(row):
+    value = row.get("sent_backend")
+    if value is True or value == "True":
+        return True
+    if value is False or value == "False":
+        return False
+    raise ValueError("gateway log lacks an explicit backend forwarding flag")
+
+
 def known_cases(probe):
     cases = probe["cases"]
     labels = {row["case"] for row in cases}
@@ -92,7 +101,7 @@ def match(probe, gateway_logs, traces, catalog_logs, records, authority):
             if cid in catalog_ids:
                 raise ValueError(f"{label}: reused Catalog call ID")
             catalog_ids.add(cid)
-            if policy["outcome"] != "allow" or int(log["backend"]) != 200 or log["sent_backend"] is not True:
+            if policy["outcome"] != "allow" or int(log["backend"]) != 200 or not sent_to_backend(log):
                 raise ValueError(f"{label}: gateway forwarding was not established")
             hop = exact(catalog_logs, "gateway_request", rid, label)
             if uid(hop["catalog_call"]) != cid or hop["outcome"] != expected:
@@ -107,7 +116,7 @@ def match(probe, gateway_logs, traces, catalog_logs, records, authority):
             result.append({"case": label, "gateway": rid, "catalog": cid, "records": record_id,
                            "outcome": expected} | attribution)
         else:
-            if (int(log["backend"] or 0) != 0 or log["sent_backend"] is not False
+            if (int(log["backend"] or 0) != 0 or sent_to_backend(log)
                     or any(uid(row["gateway_request"]) == rid for row in catalog_logs)):
                 raise ValueError(f"{label}: unexpected downstream processing")
             statuses = [row["outcome"] for row in traces if uid(row["rid"]) == rid]
