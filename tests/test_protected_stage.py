@@ -127,6 +127,32 @@ class ProtectedStageTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "does not match"):
                 self.assertEqual(protected_stage.campaign_reservations(root)[run.name][1], Decimal("0"))
 
+    def test_catalog_plan_requires_streamable_route_under_exact_gateway(self):
+        manifest = self.manifest | {"subscription_id": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"}
+        origin = "https://catalog.example.invalid"
+        params = self.parameters | {"catalog_origin": origin}
+        gateway = protected_stage.rg_scope(manifest) + "/providers/Microsoft.ApiManagement/service/" + manifest["run"] + "-apim"
+        route = self.change("azapi_resource", {
+            "name": "catalog", "parent_id": gateway, "body": {"properties": {
+                "path": "catalog", "type": "mcp", "protocols": ["https"], "serviceUrl": origin,
+                "subscriptionRequired": False,
+                "mcpProperties": {"transportType": "streamable", "endpoints": [{"name": "message", "uriTemplate": "/mcp"}]},
+            }},
+        }) | {"address": "azapi_resource.catalog[0]"}
+        expected = protected_stage.CATALOG_ROUTE_CREATES
+        controls = [self.change(address.split(".", 1)[0], {}) | {"address": address}
+                    for address in expected - {route["address"]}]
+        plan = {"variables": {k: {"value": v} for k, v in params.items()}, "resource_changes": [route, *controls]}
+        self.assertEqual(set(protected_stage.review(plan, "publish-gateway", manifest, params)), expected)
+        props = route["change"]["after"]["body"]["properties"]
+        props["mcpProperties"]["transportType"] = "sse"
+        with self.assertRaisesRegex(ValueError, "Catalog passthrough origin"):
+            protected_stage.review(plan, "publish-gateway", manifest, params)
+        props["mcpProperties"]["transportType"] = "streamable"
+        route["change"]["after"]["parent_id"] += "-other"
+        with self.assertRaisesRegex(ValueError, "Catalog passthrough origin"):
+            protected_stage.review(plan, "publish-gateway", manifest, params)
+
     def test_free_catalog_cannot_change_plan_or_scope(self):
         manifest = self.manifest | {"subscription_id": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"}
         identity_scope = protected_stage.rg_scope(manifest)

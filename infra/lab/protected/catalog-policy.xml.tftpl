@@ -75,6 +75,7 @@
         </return-response>
       </when>
     </choose>
+    <set-backend-service backend-id="catalog" />
     <authentication-managed-identity resource="api://${catalog_app_id}" client-id="${gateway_client_id}"
         output-token-variable-name="catalog-gateway-token" ignore-error="false" />
     <set-header name="x-catalog-gateway-authorization" exists-action="override">
@@ -95,10 +96,10 @@
       <metadata name="event" value="mcp_pre_forward_allow" />
       <metadata name="tool_class" value='@((string)context.Variables["catalog-decision"] == "allow_read_record" ? "read_record" : "protocol_setup")' />
     </trace>
-  </inbound>
-  <backend>
     <set-variable name="mcp-forward-attempted" value="@(true)" />
     ${lifecycle.forward}
+  </inbound>
+  <backend>
     <forward-request timeout="45" buffer-response="false" />
   </backend>
   <outbound>

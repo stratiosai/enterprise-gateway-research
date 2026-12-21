@@ -158,10 +158,10 @@
     </set-header>
     <set-header name="x-mcp-request-id" exists-action="override"><value>@(context.RequestId.ToString())</value></set-header>
     <set-header name="x-mcp-case-ref" exists-action="override"><value>@((string)context.Variables["federation-case-ref"])</value></set-header>
-  </inbound>
-  <backend>
     <set-variable name="mcp-forward-attempted" value="@(true)" />
     ${lifecycle.forward}
+  </inbound>
+  <backend>
     <forward-request timeout="45" buffer-response="false" />
   </backend>
   <outbound>

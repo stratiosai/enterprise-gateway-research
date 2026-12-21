@@ -76,9 +76,11 @@ FOUNDATION_CREATES = {
     "azurerm_log_analytics_workspace.lab", "azurerm_application_insights.lab",
     "azurerm_api_management_logger.lab", "azurerm_monitor_diagnostic_setting.gateway",
 }
-AGENT365_ROUTE_CREATES = {
+CATALOG_ROUTE_CREATES = {
     "azurerm_api_management_backend.catalog[0]", "azapi_resource.catalog[0]",
     "azurerm_api_management_api_policy.catalog[0]", "azurerm_api_management_api_diagnostic.catalog[0]",
+}
+AGENT365_ROUTE_CREATES = CATALOG_ROUTE_CREATES | {
     "azapi_resource.agent365_control[0]", "azurerm_api_management_api_policy.agent365_control[0]",
 }
 PROTECTED_PROFILES = ("apim-developer-mcp", lab_cost.BASIC_AGENT_PROFILE)
@@ -393,13 +395,18 @@ def review(plan, stage, manifest, parameters):
                                 and attrs.get("type", "").partition("@")[0] in regionless_types.get(stage, set()))
         if "location" in attrs and attrs["location"] != manifest["region"] and not regionless_extension:
             raise ValueError("resource targets a different Azure region")
-        if item["address"] in {"azapi_resource.catalog[0]", "azapi_resource.agent365_control[0]"} and agent365:
+        if stage == "publish-gateway" and item["address"] in {
+            "azapi_resource.catalog[0]", "azapi_resource.agent365_control[0]",
+        }:
             path = "catalog" if item["address"] == "azapi_resource.catalog[0]" else "agent365-control"
             props = attrs["body"]["properties"]
-            if (attrs["name"] != path or props["path"] != path or props["type"] != "mcp"
-                    or props["protocols"] != ["https"] or props["backendId"] != "catalog"
-                    or props["mcpProperties"] != {"endpoints": {"mcp": {"uriTemplate": "/mcp"}}}):
-                raise ValueError("Agent 365 test routes must share the reviewed protected Catalog origin")
+            mcp = {"transportType": "streamable", "endpoints": [{"name": "message", "uriTemplate": "/mcp"}]}
+            gateway = rg_scope(manifest) + "/providers/Microsoft.ApiManagement/service/" + manifest["run"] + "-apim"
+            if (attrs["parent_id"].lower() != gateway.lower()
+                    or attrs["name"] != path or props["path"] != path or props["type"] != "mcp"
+                    or props["protocols"] != ["https"] or props.get("serviceUrl") != parameters["catalog_origin"]
+                    or props["subscriptionRequired"] is not False or props["mcpProperties"] != mcp):
+                raise ValueError("protected MCP routes must use the reviewed Catalog passthrough origin")
         if stage in NETWORK_STAGES:
             scope = rg_scope(manifest).lower()
             if item["address"] == "azapi_resource.gateway" and (
@@ -493,6 +500,8 @@ def review(plan, stage, manifest, parameters):
         expected = FOUNDATION_CREATES | {"azuread_app_role_assignment.forward[0]"} if stage == "gateway" else AGENT365_ROUTE_CREATES
         if set(added) != expected:
             raise ValueError("Agent 365 stage differs from the reviewed isolated resources")
+    if stage == "publish-gateway" and not agent365 and set(added) != CATALOG_ROUTE_CREATES:
+        raise ValueError("protected publication must contain only the reviewed Catalog route resources")
     if stage in {"runtime", "federation-runtime"} and not {"azapi_resource.audit", "azapi_resource.decisions"} <= set(added):
         raise ValueError("the runtime needs the reviewed ARM audit account and decisions table")
     if stage == "identity":

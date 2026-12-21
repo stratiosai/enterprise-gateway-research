@@ -162,9 +162,12 @@ resource "azapi_resource" "catalog" {
       path                 = "catalog"
       displayName          = "Disposable protected catalog"
       protocols            = ["https"]
-      backendId            = azurerm_api_management_backend.catalog[0].name
+      serviceUrl           = azurerm_api_management_backend.catalog[0].url
       subscriptionRequired = false
-      mcpProperties        = { endpoints = { mcp = { uriTemplate = "/mcp" } } }
+      mcpProperties = {
+        transportType = "streamable"
+        endpoints     = [{ name = "message", uriTemplate = "/mcp" }]
+      }
     }
   }
   depends_on = [azurerm_api_management_policy.foundation]
