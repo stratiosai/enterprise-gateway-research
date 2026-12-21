@@ -243,7 +243,7 @@ def collect_drill(runs, target, folder, routes, effects, elapsed, hashes):
         checkpoint_once(collection / "records.json", {"run": runs[side], "source": "azure-table", "events": records})
         links[side] = collect_sources(
             SimpleNamespace(run=runs[side], output=collection, attempts=6), manifest, probe,
-            queries_for(probe, manifest, cases),
+            queries_for(probe, manifest, cases, route["authority"]["environment_label"]),
             lambda data: runtime_links(cases, data, records, route["authority"], manifest["run"]),
         )
     proof_ids = [row[key] for rows in links.values() for row in rows

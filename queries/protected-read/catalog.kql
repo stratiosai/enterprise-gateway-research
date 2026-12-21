@@ -1,6 +1,7 @@
 ContainerAppConsoleLogs_CL
 | where $window and ContainerAppName_s == '$name'
 | where _ResourceId in~ ('$catalog', '$environment')
+     or (isempty(_ResourceId) and isnotempty('$environment_label') and EnvironmentName_s == '$environment_label')
 | extend d=parse_json(extract(@"(\{.*\})$$", 1, Log_s))
 | extend gateway_request=tolower(tostring(d.gateway_request))
 | where gateway_request in (dynamic($ids))

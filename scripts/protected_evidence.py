@@ -131,11 +131,11 @@ def match(probe, gateway_logs, traces, catalog_logs, records, authority):
     return result
 
 
-def queries(probe, manifest):
-    return queries_for(probe, manifest, known_cases(probe))
+def queries(probe, manifest, environment_label=""):
+    return queries_for(probe, manifest, known_cases(probe), environment_label)
 
 
-def queries_for(probe, manifest, cases):
+def queries_for(probe, manifest, cases, environment_label=""):
     ids = json.dumps([uid(row["gateway_request"]) for row in cases if row["gateway_request"]])
     start = lab_cost.timestamp(probe["started"])
     finish = lab_cost.timestamp(probe["finished"])
@@ -145,8 +145,10 @@ def queries_for(probe, manifest, cases):
     alias = manifest["run"]
     if not re.fullmatch(r"eg-[a-f0-9]{12}", alias) or probe["run"] != alias:
         raise ValueError("probe and query target differ")
+    if environment_label and not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}", environment_label):
+        raise ValueError("invalid Container Apps environment label")
     base = f"/subscriptions/{guid(manifest['subscription_id'])}/resourceGroups/rg-{alias}/providers/"
-    params = dict(window=window, ids=ids, gateway=base + f"Microsoft.ApiManagement/service/{alias}-apim",
+    params = dict(window=window, ids=ids, environment_label=environment_label, gateway=base + f"Microsoft.ApiManagement/service/{alias}-apim",
                   insights=base + f"Microsoft.Insights/components/{alias}-insights",
                   catalog=base + f"Microsoft.App/containerApps/{alias}-catalog",
                   environment=base + f"Microsoft.App/managedEnvironments/{alias}-apps", name=alias + "-catalog",
@@ -205,6 +207,11 @@ def policy_scope(directory, manifest):
     authority = {"tenant": manifest["tenant_id"], "client": guid(identity["public_client_id"]), "subjects": subjects,
                  "gateway": gateway, "revision": revision, "catalog_audience": guid(identity["catalog_app_id"]),
                  "records_audience": guid(identity["records_app_id"])}
+    origin = outputs(directory, "publish-runtime")["catalog_origin"]
+    origin_match = re.fullmatch(rf"https://{re.escape(manifest['run'])}-catalog\.([a-z0-9][a-z0-9-]{{0,62}})\.[a-z0-9]+\.azurecontainerapps\.io", origin)
+    if not origin_match:
+        raise ValueError("published Catalog origin lacks its expected Azure Container Apps environment")
+    authority["environment_label"] = origin_match[1]
     if fixture := state.get("app_only_control"):
         authority["app_only"] = {key: guid(fixture[key]) for key in ("client_id", "principal_id")}
     return authority
@@ -215,7 +222,8 @@ def collect(args, manifest, probe, records, authority):
         links = match(probe, data["apim"], data["policy"], data["catalog"], records, authority)
         return attach_application_spans(links, data["application_spans"], manifest["run"])
 
-    return collect_sources(args, manifest, probe, queries(probe, manifest), reconcile, poll_interval=25)
+    return collect_sources(args, manifest, probe, queries(probe, manifest, authority["environment_label"]),
+                           reconcile, poll_interval=25)
 
 
 def collect_sources(args, manifest, probe, query_set, reconcile, *, poll_interval=15):

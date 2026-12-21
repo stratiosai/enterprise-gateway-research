@@ -87,7 +87,10 @@ def lane(target, tenant, subjects, source_root, run_root):
     gateway = run + "-apim"
     manifest = {"run": run, "subscription_id": subscription}
     workspace = rg_scope(manifest) + f"/providers/Microsoft.OperationalInsights/workspaces/{run}-logs"
-    expected_hashes = {name: sha256(query.encode()).hexdigest() for name, query in queries(probe, manifest).items()}
+    expected_hashes = {
+        name: sha256(query.encode()).hexdigest()
+        for name, query in queries(probe, manifest, authority.get("environment_label", "")).items()
+    }
     if (any(item["run"] != run for item in (probe, links, records, raw))
             or records["source"] != "azure-table" or probe["all_expected_responses"] is not True
             or links["probe_sha256"] != probe_sha or links["records_sha256"] != records_sha

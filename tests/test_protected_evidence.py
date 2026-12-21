@@ -146,6 +146,12 @@ class ProtectedEvidenceTest(unittest.TestCase):
         self.assertNotIn("Url", queries["policy"])
         self.assertIn("Microsoft.App/containerApps/" + self.run + "-records", queries["application_spans"])
         self.assertIn("['kind']=tostring(d['kind'])", queries["application_spans"])
+        legacy_queries = protected_evidence.queries(self.probe, manifest, "synthetic-123")
+        for source in ("catalog", "application_spans"):
+            self.assertIn("isempty(_ResourceId)", legacy_queries[source])
+            self.assertIn("EnvironmentName_s == 'synthetic-123'", legacy_queries[source])
+        with self.assertRaisesRegex(ValueError, "invalid Container Apps environment label"):
+            protected_evidence.queries(self.probe, manifest, "invalid'label")
 
     def application_spans(self):
         links = protected_evidence.match(self.probe, **self.sources)
@@ -192,7 +198,8 @@ class ProtectedEvidenceTest(unittest.TestCase):
         with TemporaryDirectory() as temp:
             args = SimpleNamespace(run=self.run, output=Path(temp), attempts=2)
             with patch("protected_evidence.az", side_effect=responses) as read_azure, patch("protected_evidence.time.sleep"):
-                links = protected_evidence.collect(args, manifest, self.probe, sources["records"], sources["authority"])
+                authority = sources["authority"] | {"environment_label": "synthetic-123"}
+                links = protected_evidence.collect(args, manifest, self.probe, sources["records"], authority)
             self.assertEqual(len(links), 8)
             first, second = [json.loads((args.output / f"collection-{i}.json").read_text()) for i in (1, 2)]
             self.assertFalse(first["data"]["policy"])
@@ -263,7 +270,7 @@ class ProtectedEvidenceTest(unittest.TestCase):
         data = {"apim": self.sources["gateway_logs"], "policy": self.sources["traces"],
                 "catalog": self.sources["catalog_logs"], "application_spans": spans}
         query_hashes = {source: sha256(query.encode()).hexdigest()
-                        for source, query in protected_evidence.queries(self.probe, binding).items()}
+                        for source, query in protected_evidence.queries(self.probe, binding, authority.get("environment_label", "")).items()}
         if invalid == "wrong scope":
             data["policy"][0]["delegated_scopes"] = "Another.Permission"
         workspace = protected_evidence.rg_scope(binding) + f"/providers/Microsoft.OperationalInsights/workspaces/{run}-logs"
