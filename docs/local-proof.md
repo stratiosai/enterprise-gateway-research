@@ -216,3 +216,19 @@ Terraform deleted the Sentinel resources. The first resource-group deletion stop
 Run `eg-223d714f29bc` used the same disposable East US subscription and verified $25 and $50 actual-spend alerts before the $1.65-reserved fixture apply. Azure Monitor returned one synthetic signal and zero negative-control rows for the exact scheduled query. Sentinel generated one incident related to the dedicated rule. ARM listed exactly one linked alert, with product source `Azure Sentinel`, a fresh timestamp and one query result. An independent observer verified the linkage. Polling did not observe the workspace `SecurityAlert` row for this case, and the incident did not return a Defender provider URL. The test establishes Sentinel's own incident path for a benign generated signal. The protected gateway-denial evidence and Defender portal readback remain open.
 
 Azure readback confirmed the rule returned to disabled before Terraform removed the fixture. Cleanup recorded empty state and an absent group at 01:26:29 UTC on December 20. A separate Azure inventory call returned ResourceGroupNotFound.
+
+## Live protected-read authorization
+
+On December 21, run `eg-320b358cd304` used one classic Developer APIM gateway and two Azure Container Apps on Consumption in the personal East US lab. Azure verified the $25, $50 and $100 spend notifications before workload deployment. The reviewed two-hour estimate was $4.54. Both disposable users passed fresh delegated Entra sign-ins for the same Catalog tool scope. Azure accepted the native MCP route, the named HTTPS backend, the API policy and diagnostics. Records had internal-only ingress. Catalog required the gateway workload token in addition to the signed user token.
+
+| Live cases | Observed result |
+|---|---|
+| A requests the record alone and concurrently with B | Both calls returned the expected synthetic record over MCP. |
+| B requests the same record alone and concurrently with A | Both calls reached Records, which returned an MCP record-access error inside HTTP 200. Neither response contained the record. |
+| B calls an unapproved tool | APIM returned HTTP 403 without a Catalog call ID. |
+| Wrong-audience token and missing token | APIM returned HTTP 401 for both and supplied no Catalog call ID. |
+| Direct call to Catalog with a valid user token | Catalog returned HTTP 403 without the gateway workload identity. |
+
+An independent read of the Azure Tables Records decision ledger returned exactly two allows and two record ACL denials. Four W3C application span trees reconstructed from Azure Container Apps console output joined the exact Catalog calls to the exchange, downstream request and Records decision. The private evidence indexes the probe, Azure Tables receipt and projected console evidence by SHA-256. No requester or record identifiers are stored in this report. The application trace IDs and the APIM Application Insights operation IDs are separate evidence pending their central join.
+
+The combined collector encountered a reserved Kusto field in the application-span query. The escaped field was verified against the live workspace. Subsequent read-only collection retrieved five tagged APIM policy trace rows. The centralized gateway resource log, application span join and native hosted-client session remain open. The live runner and application evidence can be reviewed independently of those checks.
