@@ -22,6 +22,14 @@ variable "operator" { type = string }
 variable "users" { type = map(string) }
 variable "operator_role" { type = string }
 variable "consumer_role" { type = string }
+variable "author_subjects" {
+  type    = set(string)
+  default = []
+  validation {
+    condition     = alltrue([for label in var.author_subjects : contains(["A", "B"], label)])
+    error_message = "Only approved synthetic test subjects may receive the project author role."
+  }
+}
 variable "expires_at" { type = string }
 
 provider "azapi" {
@@ -34,7 +42,7 @@ locals {
   group = "/subscriptions/${var.subscription_id}/resourceGroups/rg-${var.run}"
   tags  = { purpose = "enterprise-gateway-disposable-lab", run = var.run, expires_at = var.expires_at }
   roles = merge({ operator = { principal = var.operator, role = var.operator_role } }, {
-    for label, user in var.users : label => { principal = user, role = var.consumer_role }
+    for label, user in var.users : label => { principal = user, role = contains(var.author_subjects, label) ? var.operator_role : var.consumer_role }
   })
 }
 
