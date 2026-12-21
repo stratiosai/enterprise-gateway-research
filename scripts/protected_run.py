@@ -34,6 +34,14 @@ def child(script, *args, timeout):
     return result
 
 
+def check_local_commands():
+    for name in ("protected_artifacts.py", "protected_probe.py", "export_records.py", "protected_evidence.py"):
+        result = subprocess.run([sys.executable, str(ROOT / "scripts" / name), "--help"], cwd=ROOT,
+                                capture_output=True, text=True, timeout=20, check=False)
+        if result.returncode or "usage:" not in result.stdout:
+            raise ValueError(f"local command cannot start: {name}. Check its dependencies and --help before deploying")
+
+
 def stop_child(process):
     try:
         os.killpg(process.pid, signal.SIGINT)
@@ -260,6 +268,7 @@ def main(argv):
                 raise ValueError("use staged deployment when a separate operator must initialize suspension state")
             if not (directory / "budget.json").is_file() or not (directory / "cost-binding.json").is_file():
                 raise ValueError("apply the reviewed budget and bind the estimate before deployment")
+            check_local_commands()
             provision = lambda: deploy(binding, directory, args.identity_inputs, args.runtime_inputs)
         with run_lock(journal):
             if (directory / "cleanup.json").exists() or (journal / "teardown-started.json").exists():

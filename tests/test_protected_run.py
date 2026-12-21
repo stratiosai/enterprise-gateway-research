@@ -18,6 +18,9 @@ class ProtectedRunTest(unittest.TestCase):
                         "expires_at": (protected_run.utc() + timedelta(hours=1)).isoformat()}
         self.cleanup = {"group_absent": True, "state_empty": True}
 
+    def test_real_child_clis_start_before_deployment(self):
+        protected_run.check_local_commands()
+
     def test_preserves_evidence_before_teardown(self):
         with TemporaryDirectory() as temporary:
             journal = Path(temporary)
