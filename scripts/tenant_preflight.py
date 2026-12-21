@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 from urllib.parse import urlencode, urlsplit
 
@@ -201,6 +202,25 @@ def edge_inventory(query, subscription):
     }
 
 
+def local_endpoint_health(find=shutil.which, run=subprocess.run):
+    executable = find("mdatp")
+    if executable is None:
+        return {"state": "cli_unavailable"}
+    fields = ("healthy", "licensed", "real_time_protection_enabled")
+    values = {}
+    try:
+        for field in fields:
+            checked = run([executable, "health", "--field", field], check=True,
+                          capture_output=True, text=True, timeout=10)
+            value = json.loads(checked.stdout)
+            if type(value) is not bool:
+                return {"state": "invalid_health_response"}
+            values[field] = value
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return {"state": "health_read_failed"}
+    return {"state": "local_health_read", **values}
+
+
 def inventory(tenant, subscriptions, workspaces, applications, query, directory, principal=None, *, edge=False):
     accounts = [query("account", "show", "--subscription", subscription) for subscription in subscriptions]
     for subscription, account in zip(subscriptions, accounts, strict=True):
@@ -265,6 +285,7 @@ def main():
     parser.add_argument("--subscription", action="append", required=True)
     parser.add_argument("--workspace", action="append", default=[])
     parser.add_argument("--directory", action="store_true")
+    parser.add_argument("--defender-local", action="store_true", help="Read Defender health on this approved test device")
     parser.add_argument("--edge-inventory", action="store_true", help="Inventory visible Azure edge resource metadata")
     parser.add_argument("--application", action="append", default=[], help="Approved application object ID")
     parser.add_argument("--principal", help="Approved principal object ID for role schedule checks")
@@ -281,6 +302,8 @@ def main():
         with run_lock(directory):
             reports = inventory(tenant, subscriptions, args.workspace, applications, call, args.directory, principal,
                                 edge=args.edge_inventory)
+            if args.defender_local:
+                reports["defender_endpoint"]["local_health"] = local_endpoint_health()
             receipt = {"lane": args.lane, "utc": utc().isoformat(),
                        "azure_cli": call("version")["azure-cli"],
                        "targets": {"tenant": tenant, "subscriptions": subscriptions,

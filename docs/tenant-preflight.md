@@ -53,3 +53,7 @@ Run `labs-eus-inventory-03` confirmed Post Proof Development and Local Missions 
 The December 21 read-only refresh verified both lab subscriptions and returned their active Azure role schedules. The platform subscription exposed the disposable gateway and Defender for Cloud configuration. The second subscription again returned no visible edge resources and did not have Microsoft.Security registered. Graph returned licensed service plans and denied directory role schedule enumeration. This inventory supplies no fresh events or operational coverage proof for Agent 365, Purview, Defender XDR, Defender for Endpoint, Defender for Cloud Apps or Sentinel. Their respective H2–H7 owners still need to attach evidence. No services, connectors, plans or tenant settings were enabled.
 
 The separate read-only Sentinel inventory found two visible workspaces in the platform subscription and none in the domain subscription. No primary workspace was established. Keep central incident onboarding open until the SOC owner identifies the intended workspace and its access boundary.
+
+## Local Defender for Endpoint readiness
+
+Add `--defender-local` when running this preflight on an approved test device. The script reads only the local Defender CLI's health, license and real-time protection flags. It does not change policy or collect device identifiers. The December 21 lab host returned true for all three checks. Defender portal coverage and correlation to an actual MCP request still require scoped endpoint and gateway evidence.

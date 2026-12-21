@@ -54,7 +54,8 @@ module "catalog" {
   resource_group_id = data.azurerm_resource_group.run.id
   name              = "${var.run}-inventory"
   location          = data.azurerm_resource_group.run.location
-  tags              = data.azurerm_resource_group.run.tags
+  # API Center normalizes bare date strings in tags. Keep the ISO timestamp in a stable text value.
+  tags = merge(data.azurerm_resource_group.run.tags, { expires_at = "utc:${var.expires_at}" })
 }
 
 moved {

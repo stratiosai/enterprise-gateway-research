@@ -15,6 +15,21 @@ class TenantPreflightTest(unittest.TestCase):
         self.workspace = (f"/subscriptions/{self.sub}/resourceGroups/soc"
                           "/providers/Microsoft.OperationalInsights/workspaces/approved-soc")
 
+    def test_defender_health_reads_only_the_three_approved_local_fields(self):
+        cli = "/usr/local/bin/mdatp"
+        execute = Mock(side_effect=[Mock(stdout="true"), Mock(stdout="true"), Mock(stdout="false")])
+        self.assertEqual(preflight.local_endpoint_health(lambda _: cli, execute), {
+            "state": "local_health_read", "healthy": True, "licensed": True,
+            "real_time_protection_enabled": False,
+        })
+        self.assertEqual([call.args[0] for call in execute.call_args_list], [
+            [cli, "health", "--field", field]
+            for field in ("healthy", "licensed", "real_time_protection_enabled")
+        ])
+        self.assertEqual(preflight.local_endpoint_health(lambda _: None, execute), {"state": "cli_unavailable"})
+        execute.side_effect = [Mock(stdout='"unscoped detail"')]
+        self.assertEqual(preflight.local_endpoint_health(lambda _: cli, execute), {"state": "invalid_health_response"})
+
     def test_workspace_must_be_in_bound_subscription(self):
         with self.assertRaisesRegex(ValueError, "within a bound subscription"):
             preflight.validate_targets(self.tenant, [self.other], [self.workspace])
