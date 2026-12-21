@@ -1,6 +1,6 @@
 # Enterprise gateway · Architect status
 
-**21 December 2026 · 10 of 97 tasks complete · 0 of 23 cloud acceptance decisions verified.** The active checkpoint is M01.06 in the East US disposable lab. The next test is a signed user call through APIM, Catalog and Records, followed by evidence collection and verified teardown. [Delivery plan](plans.md#current-checkpoint)
+**21 December 2026 · 10 of 97 tasks complete · 0 of 23 cloud acceptance decisions verified.** The active checkpoint is M01.06 in an East US disposable lab in a personal Azure subscription, operated from a personal laptop because a Stryker test tenant is unavailable for this work. The lab uses synthetic data. The next test is a signed user call through APIM, Catalog and Records, followed by evidence collection and verified teardown. [Delivery plan](plans.md#current-checkpoint)
 
 ## Recommended design
 
