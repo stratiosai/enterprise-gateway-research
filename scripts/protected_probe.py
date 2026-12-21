@@ -1,5 +1,6 @@
 """Exercise the deployed disposable Catalog with two interactive lab sign-ins."""
 import argparse
+from contextlib import suppress
 from concurrent.futures import ThreadPoolExecutor
 import http.client
 import json
@@ -135,12 +136,13 @@ def initialize(endpoint, token, *, send=None):
         "protocolVersion": VERSION, "capabilities": {}, "clientInfo": {"name": "protected-read-lab", "version": "1"},
     })
     if status != 200 or doc.get("result", {}).get("protocolVersion") != VERSION:
-        raise ValueError("Catalog protocol negotiation failed")
-    if send(endpoint, token, "notifications/initialized", notification=True)[0] != 202:
-        raise ValueError("Catalog did not acknowledge initialization")
+        raise ValueError(f"Catalog protocol negotiation failed (HTTP {status})")
+    acknowledgment = send(endpoint, token, "notifications/initialized", notification=True)[0]
+    if acknowledgment != 202:
+        raise ValueError(f"Catalog did not acknowledge initialization (HTTP {acknowledgment})")
     status, _, doc, _, _, _ = send(endpoint, token, "tools/list")
     if status != 200:
-        raise ValueError("Catalog returned an unexpected tool inventory")
+        raise ValueError(f"Catalog returned an unexpected tool inventory (HTTP {status})")
     approved = [{"name": TOOL["name"], "schema_sha256": schema_digest(TOOL["inputSchema"])}]
     return verify_tool_list(approved, doc)
 
@@ -218,6 +220,8 @@ def main():
     if not re.fullmatch(r"eg-[0-9a-f]{12}", args.run) or not re.fullmatch(r"[a-f0-9]{32}", args.attempt):
         parser.error("invalid run or attempt")
     directory = RUNS / args.run
+    phase = "run_preflight"
+    evidence = None
     try:
         with run_lock(directory):
             binding = read(directory / "binding.json")
@@ -236,19 +240,27 @@ def main():
             workload = read(directory / "publish-runtime.inputs.json")["workload"]
             evidence = ROOT / "evidence" / args.run / ("protected-" + args.attempt)
             evidence.mkdir(parents=True, mode=0o700)
+            phase = "catalog_readiness"
             wait_for_catalog(direct, lab_cost.timestamp(binding["expires_at"]))
             write_once(evidence / "signin.json", {"run": args.run, "started": utc().isoformat()})
             print("Sign in to Entra as approved lab subject A.", file=sys.stderr, flush=True)
+            phase = "subject_a_sign_in"
             a = sign_in(identity, "A")
             print("Sign in to Entra as approved lab subject B.", file=sys.stderr, flush=True)
+            phase = "subject_b_sign_in"
             b = sign_in(identity, "B")
             if lab_cost.timestamp(binding["expires_at"]) <= utc():
                 raise ValueError("lease expired during sign-in")
+            phase = "records_token_exchange"
             wrong_audience = exchange_for_records(binding, identity, workload, b)
             start = utc()
             write_once(evidence / "attempt.json", {"run": args.run,
                 "started": start.isoformat(), "gateway": gateway, "direct": direct})
-            discovered = {"A": initialize(gateway, a), "B": initialize(gateway, b)}
+            phase = "subject_a_mcp_discovery"
+            schema_a = initialize(gateway, a)
+            phase = "subject_b_mcp_discovery"
+            discovered = {"A": schema_a, "B": initialize(gateway, b)}
+            phase = "authorization_matrix"
             write_once(evidence / "tool-schemas.json", {"run": args.run, "endpoint": gateway, "tool_schemas": discovered})
             specs = (
                 ("a_read", gateway, a, READ, "allow"),
@@ -288,7 +300,15 @@ def main():
             return 0 if summary["all_expected_responses"] else 2
     except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError,
             IndexError, subprocess.SubprocessError, http.client.HTTPException, AzureError) as error:
-        parser.exit(2, f"Protected probe failed: {type(error).__name__}: inspect private run evidence.\n")
+        failure = {"run": args.run, "phase": phase, "error_type": type(error).__name__, "utc": utc().isoformat()}
+        match = re.fullmatch(r"Catalog (?:protocol negotiation failed|did not acknowledge initialization|"
+                             r"returned an unexpected tool inventory) \(HTTP ([1-5][0-9]{2})\)", str(error))
+        if match:
+            failure["http_status"] = int(match[1])
+        if evidence is not None and evidence.is_dir():
+            with suppress(OSError):
+                checkpoint_once(evidence / "failure.json", failure)
+        parser.exit(2, f"Protected probe stopped in {phase} ({type(error).__name__}). Inspect private run evidence.\n")
 
 
 if __name__ == "__main__":
