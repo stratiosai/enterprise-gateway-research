@@ -163,9 +163,10 @@ class ProtectedStageTest(unittest.TestCase):
             "name": manifest["run"] + "-inventory", "parent_id": identity_scope,
             "location": "eastus", "body": {"sku": {"name": "Free"}},
         })
+        row["address"] = "module.catalog.azapi_resource.catalog"
         plan = {"variables": self.plan["variables"], "resource_changes": [row]}
         self.assertEqual(protected_stage.review(plan, "catalog-free", manifest, self.parameters),
-                         ["azapi_resource.test"])
+                         ["module.catalog.azapi_resource.catalog"])
         row["change"]["after"]["body"]["sku"]["name"] = "Standard"
         with self.assertRaisesRegex(ValueError, "Free API Center"):
             protected_stage.review(plan, "catalog-free", manifest, self.parameters)

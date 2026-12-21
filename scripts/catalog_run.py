@@ -9,6 +9,7 @@ import subprocess
 import sys
 
 from protected_run import child, evidence_file, execute, interrupt, lease_limit, review_digest
+from protected_stage import CATALOG_FREE_ADDRESSES
 from scenario import BUDGET_AMOUNT_USD, BUDGET_THRESHOLDS, ROOT, RUNS, digest, read, run_lock, write_once
 
 STAGE = "catalog-free"
@@ -62,7 +63,8 @@ def provision(binding, journal, budget_digest, *, invoke=child, approve=review_d
     scope = (*run_scope, "--stage", STAGE)
     plan = invoke("protected_stage.py", "plan", *scope, timeout=lease_limit(binding, 600))
     checksum = plan.get("plan_sha256", "")
-    if (plan.get("stage") != STAGE or plan.get("creates") != ["azapi_resource.catalog"]
+    creates = plan.get("creates", [])
+    if (plan.get("stage") != STAGE or len(creates) != 1 or creates[0] not in CATALOG_FREE_ADDRESSES
             or plan.get("estimated_usd") != "0" or not re.fullmatch(r"[a-f0-9]{64}", checksum)):
         raise ValueError("catalog plan must contain one reviewed Free-tier resource")
     write_once(journal / "catalog-plan.json", plan)

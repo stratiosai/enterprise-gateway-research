@@ -15,7 +15,7 @@ class CatalogRunTest(unittest.TestCase):
         self.run = "eg-123456789abc"
         self.binding = {"run": self.run, "expires_at": (datetime.now(timezone.utc) + timedelta(minutes=40)).isoformat()}
         self.quote = {"budget_amount": 100, "thresholds_percent": [25, 50, 100], "recipient_verified": True, "currency": "USD"}
-        self.stage = {"stage": "catalog-free", "estimated_usd": "0", "creates": ["azapi_resource.catalog"]}
+        self.stage = {"stage": "catalog-free", "estimated_usd": "0", "creates": ["module.catalog.azapi_resource.catalog"]}
         self.plan = self.stage | {"plan_sha256": "b" * 64}
         self.applied = self.stage | {"sha256": "b" * 64}
         self.cleanup = {"group_absent": True, "state_empty": True}

@@ -49,26 +49,19 @@ data "azurerm_resource_group" "run" {
   }
 }
 
-resource "azapi_resource" "catalog" {
-  type                      = "Microsoft.ApiCenter/services@2024-03-01"
-  parent_id                 = data.azurerm_resource_group.run.id
-  name                      = "${var.run}-inventory"
-  location                  = data.azurerm_resource_group.run.location
-  tags                      = data.azurerm_resource_group.run.tags
-  schema_validation_enabled = false
-  body = {
-    sku        = { name = "Free" }
-    properties = {}
-  }
-  response_export_values = ["sku.name"]
-  lifecycle {
-    postcondition {
-      condition     = try(self.output.sku.name, "") == "Free"
-      error_message = "API Center failed to report the expected Free SKU. Remove this disposable catalog."
-    }
-  }
+module "catalog" {
+  source            = "../../modules/api-center"
+  resource_group_id = data.azurerm_resource_group.run.id
+  name              = "${var.run}-inventory"
+  location          = data.azurerm_resource_group.run.location
+  tags              = data.azurerm_resource_group.run.tags
+}
+
+moved {
+  from = azapi_resource.catalog
+  to   = module.catalog.azapi_resource.catalog
 }
 
 output "catalog" {
-  value = { id = azapi_resource.catalog.id, plan = azapi_resource.catalog.output.sku.name }
+  value = module.catalog.catalog
 }

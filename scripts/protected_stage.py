@@ -76,6 +76,7 @@ FOUNDATION_CREATES = {
     "azurerm_log_analytics_workspace.lab", "azurerm_application_insights.lab",
     "azurerm_api_management_logger.lab", "azurerm_monitor_diagnostic_setting.gateway",
 }
+CATALOG_FREE_ADDRESSES = {"azapi_resource.catalog", "module.catalog.azapi_resource.catalog"}
 CATALOG_ROUTE_CREATES = {
     "azurerm_api_management_backend.catalog[0]", "azapi_resource.catalog[0]",
     "azurerm_api_management_api_policy.catalog[0]", "azurerm_api_management_api_diagnostic.catalog[0]",
@@ -457,7 +458,8 @@ def review(plan, stage, manifest, parameters):
                         or configurations[0]["public_ip_address_id"]):
                     raise ValueError("the network runner must have one private NIC in the approved client subnet")
         if stage == "catalog-free" and (
-            attrs["type"] != "Microsoft.ApiCenter/services@2024-03-01"
+            item["address"] not in CATALOG_FREE_ADDRESSES
+            or attrs["type"] != "Microsoft.ApiCenter/services@2024-03-01"
             or attrs["name"] != manifest["run"] + "-inventory"
             or attrs["parent_id"].lower() != rg_scope(manifest).lower()
             or attrs["body"]["sku"]["name"] != "Free"
@@ -837,10 +839,13 @@ def plan_stage(directory, manifest, stage, supplied):
         ignored = shutil.ignore_patterns(
             ".terraform", "*.tfstate*", "*.tfplan", "*.tfvars*", "*override.tf*",
         )
-        if source == STAGES["network-foundation"]:
-            edge_module = "infra/modules/edge"
-            if not (directory / edge_module).exists():
-                shutil.copytree(ROOT / edge_module, directory / edge_module, ignore=ignored)
+        source_modules = {
+            STAGES["network-foundation"]: "infra/modules/edge",
+            STAGES["catalog-free"]: "infra/modules/api-center",
+        }
+        module = source_modules.get(source)
+        if module and not (directory / module).exists():
+            shutil.copytree(ROOT / module, directory / module, ignore=ignored)
         shutil.copytree(ROOT / source, directory / source, ignore=ignored)
     params_file = directory / f"{stage}.inputs.json"
     params = stage_inputs(directory, manifest, stage, supplied)
