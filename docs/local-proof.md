@@ -147,6 +147,18 @@ Azure CLI wrapped the serial log in an escaped byte representation. The updated 
 
 Terraform finished teardown at 19:21:23 UTC. Independent Azure readback confirmed the group and soft-deleted gateway were absent. Both Terraform states were empty. No tagged disposable groups or resources remained in either approved subscription. At 19:21 UTC, the campaign reported **$1.03 posted before tax** and **$0 in active deployment estimates**. The new trial had no posted cost row yet.
 
+## Plan-first runner safety and recovery
+
+Run these no-apply checks from the repository root with the service dependencies installed.
+
+```sh
+python3 -m unittest discover -s tests -p test_scenario.py -v
+python3 -m unittest discover -s tests -p test_lab_cost.py -v
+python3 -m unittest discover -s tests -p test_protected_run.py -v
+```
+
+The 21 tests verify refusal of an expired lease, mismatched tenant or subscription, replacement, over-budget estimate and changed review. They also verify stage plan approval, evidence preservation before cleanup, interrupted evidence-only recovery and refusal to accept an unverified teardown. The disposable Standard v2 run returned empty state and an absent Azure resource group. The M01 paused run recovered after Azure released the gateway's provisioning lock. Those live cleanup receipts and the staged failure-path cleanup establish the reusable lifecycle. M01.07 still requires a successful joined protected-read run with its own verified teardown.
+
 ## Live protected-read identity preflight
 
 Run `eg-76a9f3992d76` used the approved lab tenant and Post Proof Development subscription. Azure verified actual-spend notifications at $25, $50, and $100. The isolated subject script created two enabled Member accounts with zero assigned licenses. Terraform applied three dedicated app registrations and the associated run-owned service principals and grants. A read-only Graph check independently confirmed two user-role assignments at each resource API and two per-principal grants at each hop. Both users had the same delegated Catalog permission in configuration. Microsoft Entra's signing-key endpoint was reachable with TLS verification.
