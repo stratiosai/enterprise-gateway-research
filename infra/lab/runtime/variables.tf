@@ -30,6 +30,7 @@ variable "workload" {
     catalog_app_id         = string
     records_app_id         = string
     public_client_id       = string
+    hosted_client_id       = optional(string)
     gateway_client_id      = string
     gateway_principal_id   = string
     subject_a              = string

@@ -35,3 +35,12 @@ variable "catalog_origin" {
     error_message = "Use the HTTPS origin of the run-owned Catalog container app."
   }
 }
+
+variable "hosted_client_id" {
+  type    = string
+  default = null
+  validation {
+    condition     = var.hosted_client_id == null || can(regex("^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$", var.hosted_client_id))
+    error_message = "Use the approved confidential client application ID."
+  }
+}

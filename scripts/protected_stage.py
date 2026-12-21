@@ -614,7 +614,7 @@ def stage_inputs(directory, manifest, stage, supplied):
     fields = ROOT_FIELDS[stage]
     optional = ({"security_operator_id"} if stage in {"runtime", "federation-runtime"}
                 else {"vm_size"} if stage == "network-client"
-                else {"app_only_certificate_pem"} if stage == "identity" else set())
+                else {"app_only_certificate_pem", "hosted_client"} if stage == "identity" else set())
     if not fields <= set(supplied) <= fields | optional:
         raise ValueError(f"{stage} accepts exactly {sorted(ROOT_FIELDS[stage])}")
     common = {"run": manifest["run"], "tenant_id": manifest["tenant_id"]}
@@ -651,6 +651,13 @@ def stage_inputs(directory, manifest, stage, supplied):
             }
         elif "app_only_certificate_pem" in supplied:
             raise ValueError("app-only control requires a fresh identity root")
+        if (directory / STAGES[stage] / "hosted.tf").is_file():
+            hosted = supplied.get("hosted_client", False)
+            if type(hosted) is not bool:
+                raise ValueError("hosted_client must be a boolean")
+            parameters["hosted_client"] = hosted
+        elif "hosted_client" in supplied:
+            raise ValueError("hosted_client requires a fresh identity root")
         return parameters
     common |= {"subscription_id": manifest["subscription_id"], "expires_at": manifest["expires_at"]}
     if stage in {"catalog-free", "sentinel-fixture"}:
@@ -734,13 +741,17 @@ def stage_inputs(directory, manifest, stage, supplied):
             "digest": artifact["digest"], "audience": identity["catalog_app_id"], "clients": client_ids,
             **{key: gateway[key] for key in ("gateway_client_id", "gateway_principal_id")},
         }}
-    identity = outputs(directory, "identity")["protected_route"]
+    identity_outputs = outputs(directory, "identity")
+    identity = identity_outputs["protected_route"]
+    hosted = identity_outputs.get("hosted_client")
     if stage in ("gateway", "publish-gateway"):
         origin = outputs(directory, "publish-runtime")["catalog_origin"] if stage == "publish-gateway" else None
         params = common | {"publisher_email": manifest["contact_email"], "catalog_origin": origin} | {
             key: identity[key] for key in ("catalog_app_id", "catalog_principal_id",
                                           "catalog_gateway_role_id", "public_client_id")
         }
+        if hosted:
+            params["hosted_client_id"] = guid(hosted["client_id"])
         if (directory / STAGES[stage] / "federation.tf").is_file():
             params["federation"] = None
         if (directory / STAGES[stage] / "agent365.tf").is_file():
@@ -753,7 +764,8 @@ def stage_inputs(directory, manifest, stage, supplied):
         raise ValueError("the security operator must initialize suspension state before publishing")
     subjects = read(directory / "identity.inputs.json")["subjects"]
     gateway = outputs(directory, "gateway")["catalog"]
-    return runtime | {"workload": supplied | {
+    hosted_config = {"hosted_client_id": guid(hosted["client_id"])} if hosted else {}
+    return runtime | {"workload": supplied | hosted_config | {
         "subject_a": subjects["A"], "subject_b": subjects["B"],
         **{key: identity[key] for key in ("catalog_app_id", "records_app_id", "public_client_id")},
         **{key: gateway[key] for key in ("gateway_client_id", "gateway_principal_id")},
@@ -921,7 +933,7 @@ def terraform_state(work):
 
 
 def application_names(manifest, *, federation):
-    suffixes = ("federation-api", *CLIENTS) if federation else ("catalog", "records", "public", "app-only")
+    suffixes = ("federation-api", *CLIENTS) if federation else ("catalog", "records", "public", "app-only", "hosted")
     return {manifest["run"] + "-" + suffix for suffix in suffixes}
 
 

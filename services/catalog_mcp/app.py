@@ -89,7 +89,9 @@ def create_app(verify, read_record, *, verify_gateway, allowed_origin=None, reso
         except SigningKeysUnavailable:
             return send(start, "503 Service Unavailable")
         try:
-            subject, token = verify(environ.get("HTTP_AUTHORIZATION", ""))
+            verified = verify(environ.get("HTTP_AUTHORIZATION", ""))
+            subject, token = verified[:2]
+            oauth_client = verified[2] if len(verified) == 3 else caller_client
         except Unauthorized:
             return send(start, "401 Unauthorized", challenge=challenge)
         except Forbidden:
@@ -119,7 +121,7 @@ def create_app(verify, read_record, *, verify_gateway, allowed_origin=None, reso
         if suspended is not None:
             tool = TOOL["name"] if name == "tools/call" and isinstance(params, dict) and params.get("name") == TOOL["name"] else None
             try:
-                if suspended(subject, tool, oauth_client=caller_client):
+                if suspended(subject, tool, oauth_client=oauth_client):
                     LOG.info(json.dumps({"gateway_request": gateway_request, "outcome": "deny_suspended"}))
                     return send(start, "403 Forbidden", {"error": "suspended"})
             except (AzureError, KeyError, TypeError, ValueError, AttributeError):
@@ -222,7 +224,11 @@ def from_environment():
     records = app_id(os.environ["RECORDS_APP_ID"])
     if len({catalog, public, records}) != 3:
         raise ValueError("use distinct Catalog, Records and public client registrations")
-    tokens = DelegatedTokens(tenant, catalog, public, "Catalog.Invoke")
+    hosted = os.getenv("HOSTED_CLIENT_ID", "-")
+    hosted = None if hosted == "-" else app_id(hosted)
+    if hosted in {catalog, records, public}:
+        raise ValueError("use a distinct confidential hosted client registration")
+    tokens = DelegatedTokens(tenant, catalog, public, "Catalog.Invoke", hosted_caller=hosted)
     client = msal.ConfidentialClientApplication(
         catalog, authority=f"https://login.microsoftonline.com/{tenant}",
         client_credential=os.environ["CATALOG_CLIENT_SECRET"], timeout=8,
@@ -235,7 +241,6 @@ def from_environment():
     if endpoint := os.getenv("SUSPENSION_TABLE_ENDPOINT"):
         from services.shared.suspension import managed_check
         suspended = managed_check(endpoint, os.environ["LAB_RUN"], app_id(os.environ["SUSPENSION_CLIENT_ID"]))
-    return create_app(tokens.verify, backend.read, verify_gateway=gateway.verify,
+    return create_app(tokens.verify_with_client, backend.read, verify_gateway=gateway.verify,
                       allowed_origin=os.getenv("CATALOG_ALLOWED_ORIGIN"),
-                      resource_metadata=os.getenv("CATALOG_RESOURCE_METADATA"), suspended=suspended,
-                      caller_client=public)
+                      resource_metadata=os.getenv("CATALOG_RESOURCE_METADATA"), suspended=suspended)

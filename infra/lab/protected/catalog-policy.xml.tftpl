@@ -3,7 +3,12 @@
     <validate-azure-ad-token id="mcp-verify-caller" tenant-id="${tenant_id}" header-name="Authorization"
         failed-validation-httpcode="401" failed-validation-error-message="Unauthorized"
         output-token-variable-name="caller">
-      <client-application-ids><application-id>${public_client_id}</application-id></client-application-ids>
+      <client-application-ids>
+        <application-id>${public_client_id}</application-id>
+        %{ if hosted_client_id != null ~}
+        <application-id>${hosted_client_id}</application-id>
+        %{ endif ~}
+      </client-application-ids>
       <audiences><audience>${catalog_app_id}</audience></audiences>
       <required-claims>
         <claim name="ver" match="all"><value>2.0</value></claim>

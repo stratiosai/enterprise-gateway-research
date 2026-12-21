@@ -54,6 +54,7 @@ module "catalog" {
   environment = merge(local.common_environment, try(local.suspension_environment.catalog, {}), {
     RECORDS_ORIGIN       = "https://${module.records[0].fqdn}"
     PUBLIC_CLIENT_ID     = var.workload.public_client_id
+    HOSTED_CLIENT_ID     = coalesce(var.workload.hosted_client_id, "-")
     GATEWAY_CLIENT_ID    = var.workload.gateway_client_id
     GATEWAY_PRINCIPAL_ID = var.workload.gateway_principal_id
   })

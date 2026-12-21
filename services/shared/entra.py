@@ -68,23 +68,29 @@ class AccessTokens:
 
 
 class DelegatedTokens(AccessTokens):
-    def __init__(self, tenant, audience, caller, scope, *, role=None):
+    def __init__(self, tenant, audience, caller, scope, *, role=None, hosted_caller=None):
         super().__init__(tenant, audience)
-        self.caller = app_id(caller)
+        self.callers = {app_id(caller)}
+        if hosted_caller is not None:
+            self.callers.add(app_id(hosted_caller))
         self.scope = scope
         self.role = role
 
     def verify(self, authorization):
+        oid, token, _ = self.verify_with_client(authorization)
+        return oid, token
+
+    def verify_with_client(self, authorization):
         oid, claims, token = self.validated_claims(authorization)
         scopes = claims.get("scp")
-        if (claims.get("idtyp") not in (None, "user") or claims["azp"] != self.caller
+        if (claims.get("idtyp") not in (None, "user") or claims["azp"] not in self.callers
                 or not isinstance(scopes, str) or self.scope not in scopes.split()):
             raise Forbidden("delegated permission is required")
         if self.role is not None:
             roles = claims.get("roles")
             if not isinstance(roles, list) or self.role not in roles:
                 raise Forbidden("the delegated caller role is required")
-        return oid, token
+        return oid, token, claims["azp"]
 
 
 class GatewayTokens(AccessTokens):

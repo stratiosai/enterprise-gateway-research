@@ -176,6 +176,7 @@ locals {
     filesha256("${path.module}/catalog-policy.xml.tftpl"),
     filesha256(local.mcp_lifecycle_template),
     local.mcp_lifecycle_events,
+    var.hosted_client_id,
   ])), 0, 16)
 }
 
@@ -188,6 +189,7 @@ resource "azurerm_api_management_api_policy" "catalog" {
     tenant_id         = var.tenant_id
     catalog_app_id    = var.catalog_app_id
     public_client_id  = var.public_client_id
+    hosted_client_id  = var.hosted_client_id
     gateway_client_id = azurerm_user_assigned_identity.gateway.client_id
     gateway_name      = azurerm_api_management.lab.name
     policy_revision   = local.catalog_policy_revision
