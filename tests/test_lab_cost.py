@@ -1,13 +1,18 @@
 import copy
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from hashlib import sha256
 import json
 from pathlib import Path
+import shutil
+import subprocess
 import sys
+from tempfile import TemporaryDirectory
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import lab_cost
+from review_lab_cost import FILENAME, review
 
 
 class CostPreflightTest(unittest.TestCase):
@@ -52,3 +57,49 @@ class CostPreflightTest(unittest.TestCase):
                 proof["estimate_usd"] = "0"
             with self.subTest(changed=changed), self.assertRaises(ValueError):
                 self.verify(proof)
+
+    @unittest.skipUnless(shutil.which("ssh-keygen"), "OpenSSH is required for cost approval")
+    def test_signed_review_rejects_changed_binding_signature_and_expired_lease(self):
+        run = "eg-123456789abc"
+        expiry = self.now + timedelta(hours=7)
+        binding = {
+            "run": run, "tenant_id": "test-tenant", "subscription_id": "test-subscription",
+            "region": "eastus", "expires_at": expiry.isoformat(),
+        }
+        with TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            key = directory / "reviewer"
+            subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key],
+                           check=True, capture_output=True)
+            public_key = " ".join(key.with_suffix(".pub").read_text().split()[:2])
+            trust = {"signers": {"lab-reviewer": {"role": "reviewer", "public_key": public_key}}}
+            inputs = {
+                "binding": json.dumps(binding),
+                "cost-estimate": json.dumps(self.proof),
+            }
+            inputs["cost-binding"] = json.dumps({
+                "estimate_sha256": sha256(inputs["cost-estimate"].encode()).hexdigest(),
+                "profile": self.profile, "ceiling_usd": "5", "reserved_usd": "1.03",
+            })
+            for name, payload in inputs.items():
+                path = directory / f"{name}.json"
+                path.write_text(payload)
+                path.chmod(0o600)
+
+            review(directory, run, trust, self.now, "lab-reviewer", key)
+            self.assertTrue(review(directory, run, trust, self.now)["verified"])
+            with self.assertRaisesRegex(ValueError, "unexpired lease"):
+                review(directory, run, trust, expiry)
+
+            binding_path = directory / "binding.json"
+            binding_path.write_text(json.dumps(binding | {"subscription_id": "another-subscription"}))
+            with self.assertRaisesRegex(ValueError, "does not match"):
+                review(directory, run, trust, self.now)
+            binding_path.write_text(inputs["binding"])
+
+            packet_path = directory / FILENAME
+            packet = json.loads(packet_path.read_text())
+            packet["manifest"]["ceiling_usd"] = "6"
+            packet_path.write_text(json.dumps(packet))
+            with self.assertRaisesRegex(ValueError, "invalid reviewer signature"):
+                review(directory, run, trust, self.now)

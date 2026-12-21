@@ -65,18 +65,18 @@ def signature_path(receipt, role):
     return receipt.with_suffix(f".{role}.sig")
 
 
-def verify_signature(data, message, role, trust, signature):
+def verify_signature(data, message, role, trust, signature, *, namespace=NAMESPACE):
     principal = data[role]
     trusted_key = trust["signers"][principal]["public_key"]
     with TemporaryDirectory() as temp:
         folder = Path(temp)
         allowed = folder / "allowed_signers"
-        allowed.write_text(f'{principal} namespaces="{NAMESPACE}" {trusted_key}\n')
+        allowed.write_text(f'{principal} namespaces="{namespace}" {trusted_key}\n')
         sigfile = folder / "signature"
         sigfile.write_bytes(signature)
         result = subprocess.run(
             ["ssh-keygen", "-Y", "verify", "-f", str(allowed), "-I", principal,
-             "-n", NAMESPACE, "-s", str(sigfile)],
+             "-n", namespace, "-s", str(sigfile)],
             input=message, capture_output=True, timeout=20, check=False,
         )
     if result.returncode:
@@ -92,6 +92,16 @@ def verify_receipt(data, message, receipt, trust):
         verify_signature(data, message, role, trust, bounded_file(path, 16_000))
 
 
+def sign_message(message, signing_key, *, namespace=NAMESPACE):
+    result = subprocess.run(
+        ["ssh-keygen", "-Y", "sign", "-f", str(signing_key), "-n", namespace],
+        input=message, stdout=subprocess.PIPE, timeout=90, check=False,
+    )
+    if result.returncode:
+        raise ValueError("OpenSSH could not sign the review")
+    return result.stdout
+
+
 def sign_receipt(data, message, receipt, role, signing_key, trust):
     validate_signers(data, trust)
     if role == "reviewer":
@@ -99,14 +109,9 @@ def sign_receipt(data, message, receipt, role, signing_key, trust):
     output = signature_path(receipt, role)
     if output.exists() or output.is_symlink():
         raise ValueError(f"{role} signature already exists")
-    result = subprocess.run(
-        ["ssh-keygen", "-Y", "sign", "-f", str(signing_key), "-n", NAMESPACE],
-        input=message, stdout=subprocess.PIPE, timeout=90, check=False,
-    )
-    if result.returncode:
-        raise ValueError(f"OpenSSH could not sign the {role} receipt")
-    verify_signature(data, message, role, trust, result.stdout)
+    signature = sign_message(message, signing_key)
+    verify_signature(data, message, role, trust, signature)
     descriptor = os.open(output, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(descriptor, "wb") as file:
-        file.write(result.stdout)
+        file.write(signature)
     return output

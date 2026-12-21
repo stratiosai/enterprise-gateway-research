@@ -46,3 +46,17 @@ python3 scripts/lab_cost.py estimate --profile apim-basic-v2-agent365 --region e
 ```
 
 The full estimate validates the paid request and archive lines and includes the reviewed license increment. The Azure-only quote cannot pass the complete profile estimate. The live stage still needs its own reviewed deployment plan, reviewed run estimate, $25, $50, and $100 actual-spend notifications, entitlement confirmation and teardown receipts.
+
+## Sign the lab cost review before workload apply
+
+After `bind-cost`, use the independently pinned lab signer registry and its approved reviewer key. The [registry format](acceptance-review.md) allows existing lab reviewer entries to be reused. Cost approval uses its own signature namespace. The signing key and the resulting private packet stay outside Git.
+
+```sh
+python3 scripts/review_lab_cost.py sign --run "$RUN" \
+  --trust "$LAB_REVIEWER_REGISTRY" --trust-sha256 "$LAB_REVIEWER_REGISTRY_SHA256" \
+  --reviewer "$LAB_REVIEWER" --signing-key "$LAB_REVIEWER_KEY"
+python3 scripts/review_lab_cost.py verify --run "$RUN" \
+  --trust "$LAB_REVIEWER_REGISTRY" --trust-sha256 "$LAB_REVIEWER_REGISTRY_SHA256"
+```
+
+The immutable packet is stored in `.local/scenarios/<run>/cost-review.json`. Verification checks the exact tenant, subscription, profile, region, estimate, ceiling and expiry. It rejects changes to the run binding, reservation or estimate and refuses an expired lease. The operator runs this verification before the staged workload plan review. The stage runner separately checks the binding and the saved Terraform plan digest. A cost signature authorizes review of the priced lease. The workload review still checks the planned Azure operations.
