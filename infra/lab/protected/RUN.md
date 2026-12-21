@@ -9,7 +9,7 @@ python3 scripts/scenario.py protected-read --profile apim-developer-mcp --run "$
   --identity-inputs "$IDENTITY_INPUTS" --runtime-inputs "$RUNTIME_INPUTS"
 ```
 
-Give the operator the approved image publisher and table evidence-reader grants for this disposable run. Inspect each Terraform plan in its private directory and enter the matching digest at the stage prompt. The runner prepares runtime artifacts, verifies Catalog health, prompts for the A and B browser sign-ins, exports Records decisions, links them to the gateway and Catalog events, and writes evidence hashes before teardown. The private journal is under `.local/scenarios/<run>/protected-read/`. This is a one-shot execution per run. Use the teardown command below to recover after a host failure. A stopped or failed test can retain valuable partial evidence in `evidence/<run>/`.
+Give the operator the approved image publisher and table evidence-reader grants for this disposable run. Inspect each Terraform plan in its private directory and enter the matching digest at the stage prompt. The runner prepares runtime artifacts, verifies Catalog health, and waits for the published route to return a 401 challenge with a gateway request ID to an anonymous readiness call. It then prompts for the A and B browser sign-ins, exports Records decisions, links them to the gateway and Catalog events, and writes evidence hashes before teardown. The private journal is under `.local/scenarios/<run>/protected-read/`. This is a one-shot execution per run. Use the teardown command below to recover after a host failure. A stopped or failed test can retain valuable partial evidence in `evidence/<run>/`.
 
 For separately operated credentials or staged inspection, use the direct commands below.
 

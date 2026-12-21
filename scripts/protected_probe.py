@@ -210,6 +210,30 @@ def wait_for_catalog(direct, expires_at):
     raise ValueError("Catalog runtime did not become ready within the probe window")
 
 
+def wait_for_gateway(endpoint, expires_at, *, send=request, pause=time.sleep):
+    """Allow the reviewed route time to become live without sending a user token."""
+    last_status = None
+    for attempt in range(12):
+        if (expires_at - utc()).total_seconds() <= 20:
+            break
+        try:
+            last_status, request_id, _, _, _, _ = send(endpoint, None, "initialize", {
+                "protocolVersion": VERSION, "capabilities": {},
+                "clientInfo": {"name": "protected-read-readiness", "version": "1"},
+            }, timeout=5)
+        except (OSError, http.client.HTTPException):
+            last_status = None
+        if last_status == 401 and request_id:
+            return last_status
+        if last_status is not None and 200 <= last_status < 300:
+            raise ValueError(f"Catalog gateway unexpectedly accepted anonymous initialization (HTTP {last_status})")
+        if attempt < 11:
+            pause(5)
+    if last_status is None:
+        raise ValueError("Catalog gateway did not respond within the probe window")
+    raise ValueError(f"Catalog gateway did not return a bound authorization challenge (HTTP {last_status})")
+
+
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
@@ -241,7 +265,11 @@ def main():
             evidence = ROOT / "evidence" / args.run / ("protected-" + args.attempt)
             evidence.mkdir(parents=True, mode=0o700)
             phase = "catalog_readiness"
-            wait_for_catalog(direct, lab_cost.timestamp(binding["expires_at"]))
+            expiry = lab_cost.timestamp(binding["expires_at"])
+            wait_for_catalog(direct, expiry)
+            phase = "gateway_readiness"
+            status = wait_for_gateway(gateway, expiry)
+            write_once(evidence / "gateway-readiness.json", {"run": args.run, "status": status, "utc": utc().isoformat()})
             write_once(evidence / "signin.json", {"run": args.run, "started": utc().isoformat()})
             print("Sign in to Entra as approved lab subject A.", file=sys.stderr, flush=True)
             phase = "subject_a_sign_in"
@@ -302,7 +330,9 @@ def main():
             IndexError, subprocess.SubprocessError, http.client.HTTPException, AzureError) as error:
         failure = {"run": args.run, "phase": phase, "error_type": type(error).__name__, "utc": utc().isoformat()}
         match = re.fullmatch(r"Catalog (?:protocol negotiation failed|did not acknowledge initialization|"
-                             r"returned an unexpected tool inventory) \(HTTP ([1-5][0-9]{2})\)", str(error))
+                             r"returned an unexpected tool inventory|gateway unexpectedly accepted anonymous "
+                             r"initialization|gateway did not return a bound authorization challenge) "
+                             r"\(HTTP ([1-5][0-9]{2})\)", str(error))
         if match:
             failure["http_status"] = int(match[1])
         if evidence is not None and evidence.is_dir():

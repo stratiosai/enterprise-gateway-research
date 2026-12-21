@@ -17,6 +17,26 @@ import protected_suspension
 import protected_probe
 
 
+class GatewayReadinessTest(unittest.TestCase):
+    def test_waits_for_bound_challenge_and_refuses_anonymous_success(self):
+        from datetime import timedelta
+        from unittest.mock import Mock
+
+        endpoint = "https://gateway.example.invalid/catalog/mcp"
+        expiry = protected_probe.utc() + timedelta(minutes=2)
+        send = Mock(side_effect=[
+            (404, None, {}, False, None, None),
+            (401, None, {}, False, None, None),
+            (401, "fixture-gateway-request", {}, False, None, None),
+        ])
+        self.assertEqual(protected_probe.wait_for_gateway(endpoint, expiry, send=send, pause=lambda _: None), 401)
+        self.assertTrue(all(call.args[1] is None for call in send.call_args_list))
+        send = Mock(return_value=(200, None, {}, False, None, None))
+        with self.assertRaisesRegex(ValueError, "accepted anonymous initialization"):
+            protected_probe.wait_for_gateway(endpoint, expiry, send=send, pause=lambda _: None)
+        send.assert_called_once()
+
+
 class ProtectedEvidenceTest(unittest.TestCase):
     def setUp(self):
         self.prepare_sources("eg-123456789abc")
