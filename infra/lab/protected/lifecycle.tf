@@ -1,5 +1,9 @@
 locals {
   mcp_lifecycle_template = "${path.module}/lifecycle-policy.xml.tftpl"
+  # Build the logging value at runtime. A literal ARM ID in policy XML is parsed as a resource reference.
+  telemetry_gateway_id_expression = join(" + \"/\" + ", [
+    for segment in split("/", lower(azurerm_api_management.lab.id)) : jsonencode(segment)
+  ])
   mcp_lifecycle_events = {
     caller_denied = { stage = "decision", forwarding = "not_attempted", outcome = "ineligible_caller", status = 403 }
     method_denied = { stage = "decision", forwarding = "not_attempted", outcome = "method_not_allowed", status = 405 }
@@ -18,10 +22,10 @@ locals {
     route => {
       for alias, event in local.mcp_lifecycle_events :
       alias => templatefile(local.mcp_lifecycle_template, merge(event, {
-        run_id          = var.run
-        gateway_id      = lower(azurerm_api_management.lab.id)
-        policy_revision = revision == null ? "" : revision
-        route           = route
+        run_id                = var.run
+        gateway_id_expression = local.telemetry_gateway_id_expression
+        policy_revision       = revision == null ? "" : revision
+        route                 = route
       }))
     }
   }

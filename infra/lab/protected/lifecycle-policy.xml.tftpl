@@ -3,7 +3,7 @@
   <metadata name="audit" value='@{
     var audit = new JObject();
     audit["runId"] = "${run_id}";
-    audit["gatewayResourceId"] = "${gateway_id}";
+    audit["gatewayResourceId"] = ${gateway_id_expression};
     audit["requestId"] = context.RequestId.ToString();
     audit["policyVersion"] = "${policy_revision}";
     audit["route"] = "${route}";

@@ -46,7 +46,7 @@
       audit["runId"] = "${run_id}";
       audit["requestId"] = context.RequestId.ToString();
       audit["clientCaseRef"] = (string)context.Variables["federation-case-ref"];
-      audit["gatewayResourceId"] = "${gateway_id}";
+      audit["gatewayResourceId"] = ${gateway_id_expression};
       audit["gatewaySub"] = "${subscription_id}";
       audit["tid"] = caller.Claims.GetValueOrDefault("tid", "");
       audit["userOid"] = caller.Claims.GetValueOrDefault("oid", "");
@@ -191,7 +191,7 @@
         var audit = new JObject();
         audit["runId"] = "${run_id}";
         audit["requestId"] = context.RequestId.ToString();
-        audit["gatewayResourceId"] = "${gateway_id}";
+        audit["gatewayResourceId"] = ${gateway_id_expression};
         audit["gatewaySub"] = "${subscription_id}";
         audit["routeTenant"] = "${tenant_id}";
         audit["policyVersion"] = "${policy_revision}";

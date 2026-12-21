@@ -103,17 +103,17 @@ resource "azurerm_api_management_api_policy" "federation" {
   api_management_name = azurerm_api_management.lab.name
   resource_group_name = data.azurerm_resource_group.run.name
   xml_content = templatefile(local.federation_template, {
-    tenant_id         = var.tenant_id
-    run_id            = var.run
-    subscription_id   = var.subscription_id
-    audience          = var.catalog_app_id
-    client_ids        = sort(tolist(var.federation.client_ids))
-    gateway_client_id = azurerm_user_assigned_identity.gateway.client_id
-    gateway_id        = lower(azurerm_api_management.lab.id)
-    policy_revision   = local.federation_revision
-    lifecycle         = local.mcp_lifecycle.federation
-    lookup_json_cs    = replace(jsonencode(local.federation_lookup), "\"", "\\\"")
-    search_json_cs    = replace(jsonencode(local.federation_search), "\"", "\\\"")
+    tenant_id             = var.tenant_id
+    run_id                = var.run
+    subscription_id       = var.subscription_id
+    audience              = var.catalog_app_id
+    client_ids            = sort(tolist(var.federation.client_ids))
+    gateway_client_id     = azurerm_user_assigned_identity.gateway.client_id
+    gateway_id_expression = local.telemetry_gateway_id_expression
+    policy_revision       = local.federation_revision
+    lifecycle             = local.mcp_lifecycle.federation
+    lookup_json_cs        = replace(jsonencode(local.federation_lookup), "\"", "\\\"")
+    search_json_cs        = replace(jsonencode(local.federation_search), "\"", "\\\"")
   })
   depends_on = [azuread_app_role_assignment.forward, azurerm_api_management_api_diagnostic.federation]
 }
