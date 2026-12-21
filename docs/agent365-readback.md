@@ -39,7 +39,7 @@ a365 --version
 
 The independent Graph readback reported an entitlement assignment and resolved the managed CLI, Observability and Tooling Gateway service principals. The catalog read still returned a permission denial. Save approved tenant and application scope before running setup or consent. The CLI version check made no tenant changes. [Microsoft installation requirements](https://learn.microsoft.com/en-us/microsoft-agent-365/developer/agent-365-cli)
 
-The December 21 refresh again found an Agent 365 entitlement assignment and resolved the managed CLI, Observability and Tooling Gateway service principals. The project-local CLI reported version `3.0.6+00b4a6bd0f`. The Graph catalog request was denied. The browser session for the lab account also received a Microsoft 365 admin access denial. This leaves catalog authorization, actual test-user entitlement, registration and fresh telemetry unverified. Keep the Agent 365 and audit gates open until the tenant service owner can supply scoped readback.
+The December 21 refresh again found an Agent 365 entitlement assignment and resolved the managed CLI, Observability and Tooling Gateway service principals. The project-local CLI reported version `3.0.6+00b4a6bd0f`. The Graph catalog request was denied. The browser session for the lab account also received a Microsoft 365 admin access denial. The blueprint CLI dry run also requested its own interactive sign-in before producing a plan. This leaves catalog authorization, actual test-user entitlement, registration and fresh telemetry unverified. Keep the Agent 365 and audit gates open until the tenant service owner can supply scoped readback.
 
 ## Match a delegated agent call to APIM
 
