@@ -17,6 +17,9 @@ from services.shared.entra import (
 from services.shared.tracing import TRACE_CONTEXT, incoming_context, span
 
 VERSION = "2025-06-18"
+STATELESS_VERSION = "2026-07-28"
+PROTOCOL_META = "io.modelcontextprotocol/protocolVersion"
+SERVER_INFO = {"name": "records-lab", "version": "1"}
 TOOL = {
     "name": "read_record",
     "description": "Read the synthetic record R using the caller's delegated rights.",
@@ -102,14 +105,19 @@ def create_app(verify, read_record, *, verify_gateway, allowed_origin=None, reso
             return send(start, "405 Method Not Allowed", allow="POST")
         if environ.get("CONTENT_TYPE", "").split(";", 1)[0].strip().lower() != "application/json":
             return send(start, "415 Unsupported Media Type")
-        if environ.get("HTTP_MCP_PROTOCOL_VERSION", VERSION) != VERSION:
-            return send(start, "400 Bad Request")
         try:
             message = parse(environ)
         except (ValueError, RecursionError):
             return send(start, "400 Bad Request")
         name, request_id = message["method"], message.get("id")
         params = message.get("params", {})
+        metadata = params.get("_meta", {}) if isinstance(params, dict) else {}
+        body_version = metadata.get(PROTOCOL_META) if isinstance(metadata, dict) else None
+        header_version = environ.get("HTTP_MCP_PROTOCOL_VERSION")
+        version = body_version or header_version or VERSION
+        if version not in (VERSION, STATELESS_VERSION) or (header_version and body_version and header_version != body_version):
+            return send(start, "400 Bad Request")
+        modern = version == STATELESS_VERSION
         try:
             gateway_request = str(UUID(environ.get("HTTP_X_MCP_REQUEST_ID", "")))
         except ValueError:
@@ -131,11 +139,20 @@ def create_app(verify, read_record, *, verify_gateway, allowed_origin=None, reso
             if name == "notifications/initialized" and isinstance(params, dict):
                 return send(start, "202 Accepted")
             return send(start, "400 Bad Request")
+        if name == "server/discover":
+            return rpc(start, request_id, result={
+                "resultType": "complete", "supportedVersions": [STATELESS_VERSION, VERSION],
+                "capabilities": {"tools": {}}, "ttlMs": 0, "cacheScope": "private",
+                "_meta": {"io.modelcontextprotocol/serverInfo": SERVER_INFO},
+            })
         if name == "initialize" and isinstance(params, dict) and isinstance(params.get("protocolVersion"), str):
             return rpc(start, request_id, result={"protocolVersion": VERSION, "capabilities": {"tools": {}},
-                                                 "serverInfo": {"name": "records-lab", "version": "1"}})
+                                                 "serverInfo": SERVER_INFO})
         if name == "tools/list":
-            return rpc(start, request_id, result={"tools": [TOOL]})
+            listing = {"tools": [TOOL]}
+            if modern:
+                listing.update(resultType="complete", ttlMs=0, cacheScope="private")
+            return rpc(start, request_id, result=listing)
         if name != "tools/call":
             return rpc(start, request_id, error={"code": -32601, "message": "Method not found"})
         if (not isinstance(params, dict) or params.get("name") != TOOL["name"]
@@ -162,6 +179,8 @@ def create_app(verify, read_record, *, verify_gateway, allowed_origin=None, reso
         LOG.info(json.dumps({"gateway_request": gateway_request, "catalog_call": call_id,
                              "record_request": backend_id, "outcome": outcome, "attempt_ref": attempt_ref}))
         result["_meta"] = {"labCallId": call_id}
+        if modern:
+            result["resultType"] = "complete"
         return rpc(start, request_id, result=result)
 
     return application

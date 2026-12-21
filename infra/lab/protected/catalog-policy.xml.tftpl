@@ -46,7 +46,7 @@
         var message = JObject.Parse(raw);
         if ((string)message["jsonrpc"] != "2.0") { return "invalid_request"; }
         var method = (string)message["method"];
-        if (method == "initialize" || method == "notifications/initialized" || method == "tools/list") { return "allow"; }
+        if (method == "server/discover" || method == "initialize" || method == "notifications/initialized" || method == "tools/list") { return "allow"; }
         if (method != "tools/call") { return "unknown_method"; }
         var parameters = message["params"] as JObject;
         if (parameters == null || (string)parameters["name"] != "read_record") { return "unapproved_tool"; }

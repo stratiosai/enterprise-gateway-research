@@ -7,7 +7,7 @@ from uuid import uuid4
 from wsgiref.util import setup_testing_defaults
 from wsgiref.validate import validator
 
-from services.catalog_mcp.app import VERSION, RecordsClient, create_app
+from services.catalog_mcp.app import PROTOCOL_META, STATELESS_VERSION, VERSION, RecordsClient, create_app
 from services.records.app import create_app as create_records
 from services.shared.entra import Unauthorized
 
@@ -52,6 +52,25 @@ class CatalogTest(unittest.TestCase):
         self.assertEqual(call["id"], 3)
         self.assertEqual(json.loads(call["result"]["content"][0]["text"])["id"], "R")
         self.assertEqual(self.read_record.call_args.args[0], "catalog-audience-token")
+
+    def test_stateless_discovery_and_call_keep_authorization(self):
+        modern = {PROTOCOL_META: STATELESS_VERSION, "io.modelcontextprotocol/clientCapabilities": {}}
+        headers = {"HTTP_MCP_PROTOCOL_VERSION": STATELESS_VERSION}
+        response, discover = self.request({"id": 1, "method": "server/discover"}, **headers)
+        self.assertEqual(response["status"], "200 OK")
+        self.assertEqual(discover["result"]["supportedVersions"], [STATELESS_VERSION, VERSION])
+        self.assertEqual(discover["result"]["cacheScope"], "private")
+        _, tools = self.request({"id": 2, "method": "tools/list", "params": {"_meta": modern}}, **headers)
+        self.assertEqual(tools["result"]["resultType"], "complete")
+        self.read_record.assert_not_called()
+        request = {"id": 3, "method": "tools/call", "params": {
+            "_meta": modern, "name": "read_record", "arguments": {"record_id": "R"}}}
+        _, call = self.request(request, **headers)
+        self.assertEqual(call["result"]["resultType"], "complete")
+        self.assertEqual(self.read_record.call_count, 1)
+        self.verify.side_effect = Unauthorized()
+        self.assertEqual(self.request(request, **headers)[0]["status"], "401 Unauthorized")
+        self.assertEqual(self.read_record.call_count, 1)
 
     def test_invalid_tool_origin_and_token_never_reach_records(self):
         payload = {"id": 1, "method": "tools/call", "params": {"name": "unapproved", "arguments": {}}}
