@@ -106,22 +106,34 @@ resource "azurerm_role_assignment" "read_secret" {
   skip_service_principal_aad_check = true
 }
 
-resource "azurerm_storage_account" "audit" {
-  name                            = "eg${local.suffix}audit"
-  resource_group_name             = local.group.name
-  location                        = local.group.location
-  account_tier                    = "Standard"
-  account_replication_type        = "LRS"
-  min_tls_version                 = "TLS1_2"
-  shared_access_key_enabled       = false
-  allow_nested_items_to_be_public = false
-  tags                            = local.tags
+# Keep provisioning and refresh on ARM. The workloads use Entra on the Table data plane.
+resource "azapi_resource" "audit" {
+  type      = "Microsoft.Storage/storageAccounts@2023-05-01"
+  name      = "eg${local.suffix}audit"
+  parent_id = local.group.id
+  location  = local.group.location
+  tags      = local.tags
+  body = {
+    kind = "StorageV2"
+    sku  = { name = "Standard_LRS" }
+    properties = {
+      allowBlobPublicAccess    = false
+      allowSharedKeyAccess     = false
+      minimumTlsVersion        = "TLS1_2"
+      supportsHttpsTrafficOnly = true
+    }
+  }
+  response_export_values = ["properties.primaryEndpoints.table"]
+}
+
+locals {
+  audit_table_endpoint = azapi_resource.audit.output.properties.primaryEndpoints.table
 }
 
 resource "azapi_resource" "decisions" {
   type      = "Microsoft.Storage/storageAccounts/tableServices/tables@2023-05-01"
   name      = "decisions"
-  parent_id = "${azurerm_storage_account.audit.id}/tableServices/default"
+  parent_id = "${azapi_resource.audit.id}/tableServices/default"
   body      = { properties = {} }
 }
 
@@ -143,7 +155,7 @@ resource "azapi_resource" "suspensions" {
   count     = var.security_operator_id == null ? 0 : 1
   type      = "Microsoft.Storage/storageAccounts/tableServices/tables@2023-05-01"
   name      = "suspensions"
-  parent_id = "${azurerm_storage_account.audit.id}/tableServices/default"
+  parent_id = "${azapi_resource.audit.id}/tableServices/default"
   body      = { properties = {} }
 }
 
@@ -194,7 +206,7 @@ output "bootstrap" {
   value = {
     registry = azurerm_container_registry.run.login_server
     vault    = azurerm_key_vault.secrets.name
-    table    = "${azurerm_storage_account.audit.primary_table_endpoint}decisions"
+    table    = "${local.audit_table_endpoint}decisions"
   }
 }
 

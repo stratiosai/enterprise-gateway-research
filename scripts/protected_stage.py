@@ -46,7 +46,7 @@ TYPES = {
                 "azurerm_api_management_policy", "azurerm_log_analytics_workspace",
                 "azurerm_application_insights", "azurerm_api_management_logger", "azurerm_monitor_diagnostic_setting"},
     "runtime": {"azurerm_container_registry", "azurerm_user_assigned_identity", "azurerm_role_assignment",
-                "azurerm_key_vault", "azurerm_storage_account", "azapi_resource", "azurerm_container_app_environment"},
+                "azurerm_key_vault", "azapi_resource", "azurerm_container_app_environment"},
     "publish-runtime": {"azurerm_container_app", "azurerm_role_assignment"},
     "publish-gateway": {"azurerm_api_management_backend", "azapi_resource", "azurerm_api_management_api_policy",
                         "azurerm_api_management_api_diagnostic"},
@@ -441,6 +441,19 @@ def review(plan, stage, manifest, parameters):
             raise ValueError("the isolated inventory must be a Free API Center")
         if stage == "sentinel-fixture":
             sentinel_fixture.validate_create(manifest, item)
+        if stage in {"runtime", "federation-runtime"} and item["address"] == "azapi_resource.audit":
+            properties = attrs["body"]["properties"]
+            if (attrs["type"] != "Microsoft.Storage/storageAccounts@2023-05-01"
+                    or attrs["name"] != "eg" + manifest["run"][3:] + "audit"
+                    or attrs["parent_id"].lower() != rg_scope(manifest).lower()
+                    or attrs["tags"] != run_tags(manifest)
+                    or attrs["body"]["kind"] != "StorageV2"
+                    or attrs["body"]["sku"]["name"] != "Standard_LRS"
+                    or properties["allowSharedKeyAccess"] is not False
+                    or properties["allowBlobPublicAccess"] is not False
+                    or properties["supportsHttpsTrafficOnly"] is not True
+                    or properties["minimumTlsVersion"] != "TLS1_2"):
+                raise ValueError("the audit account must be a scoped HTTPS-only, key-disabled storage account")
         if item["type"] == "azuread_service_principal_delegated_permission_grant":
             subjects = parameters["actors"] if stage == "federation-identity" else parameters["subjects"]
             if attrs["user_object_id"] not in subjects.values():
@@ -480,6 +493,8 @@ def review(plan, stage, manifest, parameters):
         expected = FOUNDATION_CREATES | {"azuread_app_role_assignment.forward[0]"} if stage == "gateway" else AGENT365_ROUTE_CREATES
         if set(added) != expected:
             raise ValueError("Agent 365 stage differs from the reviewed isolated resources")
+    if stage in {"runtime", "federation-runtime"} and not {"azapi_resource.audit", "azapi_resource.decisions"} <= set(added):
+        raise ValueError("the runtime needs the reviewed ARM audit account and decisions table")
     if stage == "identity":
         expected_controls = APP_ONLY_RESOURCES if parameters.get("app_only_control") else set()
         if APP_ONLY_RESOURCES.intersection(added) != expected_controls:
@@ -896,7 +911,13 @@ def review_removal(plan, manifest, stage, identity_ids, *, federation=False):
     for row in rows:
         kind = row["type"]
         before = row["change"]["before"]
-        if kind not in allowed:
+        legacy_audit = (
+            stage == "runtime" and kind == "azurerm_storage_account"
+            and row["address"] == "azurerm_storage_account.audit"
+            and before["id"].lower() == rg_scope(manifest).lower() + "/providers/microsoft.storage/storageaccounts/eg"
+            + manifest["run"][3:] + "audit"
+        )
+        if kind not in allowed and not legacy_audit:
             raise ValueError(f"cleanup refuses unexpected resource type {kind}")
         if kind == "random_uuid":
             continue

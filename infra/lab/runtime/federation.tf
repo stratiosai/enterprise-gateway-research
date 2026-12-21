@@ -44,7 +44,7 @@ resource "azapi_resource" "federation_calls" {
   count     = var.federation == null ? 0 : 1
   type      = "Microsoft.Storage/storageAccounts/tableServices/tables@2023-05-01"
   name      = "federationcalls"
-  parent_id = "${azurerm_storage_account.audit.id}/tableServices/default"
+  parent_id = "${azapi_resource.audit.id}/tableServices/default"
   body      = { properties = {} }
 }
 
@@ -93,10 +93,10 @@ module "federation" {
       GATEWAY_CLIENT_ID         = var.federation.gateway_client_id
       GATEWAY_PRINCIPAL_ID      = var.federation.gateway_principal_id
       LEDGER_CLIENT_ID          = azurerm_user_assigned_identity.federation[0].client_id
-      FEDERATION_TABLE_ENDPOINT = azurerm_storage_account.audit.primary_table_endpoint
+      FEDERATION_TABLE_ENDPOINT = local.audit_table_endpoint
       }, var.security_operator_id == null ? {} : {
       LAB_RUN                   = var.run
-      SUSPENSION_TABLE_ENDPOINT = azurerm_storage_account.audit.primary_table_endpoint
+      SUSPENSION_TABLE_ENDPOINT = local.audit_table_endpoint
     }
   )
   depends_on = [
@@ -110,6 +110,6 @@ output "federation_backend" {
   value = var.federation == null ? null : {
     origin         = "https://${module.federation[0].fqdn}"
     table_id       = azapi_resource.federation_calls[0].id
-    table_endpoint = azurerm_storage_account.audit.primary_table_endpoint
+    table_endpoint = local.audit_table_endpoint
   }
 }

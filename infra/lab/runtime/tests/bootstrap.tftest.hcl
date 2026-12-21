@@ -6,6 +6,7 @@ mock_provider "azurerm" {
   }
   mock_data "azurerm_resource_group" {
     defaults = {
+      id       = "/subscriptions/cccccccc-cccc-cccc-cccc-cccccccccccc/resourceGroups/rg-eg-123456789abc"
       location = "eastus"
       tags = {
         purpose    = "enterprise-gateway-disposable-lab"
@@ -34,7 +35,12 @@ run "workload_is_disabled_until_publish" {
       length(module.catalog) == 0 && length(module.records) == 0 &&
       azurerm_container_registry.run.sku == "Basic" &&
       !azurerm_container_registry.run.admin_enabled &&
-      !azurerm_storage_account.audit.shared_access_key_enabled &&
+      azapi_resource.audit.type == "Microsoft.Storage/storageAccounts@2023-05-01" &&
+      azapi_resource.audit.body.sku.name == "Standard_LRS" &&
+      !azapi_resource.audit.body.properties.allowSharedKeyAccess &&
+      !azapi_resource.audit.body.properties.allowBlobPublicAccess &&
+      azapi_resource.audit.body.properties.supportsHttpsTrafficOnly &&
+      azapi_resource.audit.body.properties.minimumTlsVersion == "TLS1_2" &&
       length(azurerm_user_assigned_identity.service) == 2
     )
     error_message = "Use an identity-only registry and data account. Workload apps require an approved image."

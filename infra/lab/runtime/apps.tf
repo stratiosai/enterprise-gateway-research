@@ -7,7 +7,7 @@ locals {
   suspension_environment = var.security_operator_id == null ? {} : {
     for name in local.consumers : name => {
       LAB_RUN                   = var.run
-      SUSPENSION_TABLE_ENDPOINT = azurerm_storage_account.audit.primary_table_endpoint
+      SUSPENSION_TABLE_ENDPOINT = local.audit_table_endpoint
       SUSPENSION_CLIENT_ID      = azurerm_user_assigned_identity.service[name].client_id
     }
   }
@@ -30,7 +30,7 @@ module "records" {
   environment = merge(local.common_environment, try(local.suspension_environment.records, {}), {
     RECORDS_SUBJECT_A            = var.workload.subject_a
     RECORDS_SUBJECT_B            = var.workload.subject_b
-    RECORDS_AUDIT_TABLE_ENDPOINT = azurerm_storage_account.audit.primary_table_endpoint
+    RECORDS_AUDIT_TABLE_ENDPOINT = local.audit_table_endpoint
     RECORDS_AUDIT_CLIENT_ID      = azurerm_user_assigned_identity.service["records"].client_id
     LAB_RUN                      = var.run
   })
