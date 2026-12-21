@@ -88,6 +88,12 @@ The fixture wrote and read back the three custom metadata values for owner, supp
 
 The preceding run `eg-428cd9e08421` exposed a response-shape issue. Azure omitted `state` in both individual and list readbacks but returned `isDefault`. The verifier now checks every such deployment as potentially advertised, including nondefault ones. The corrected live rerun passed both version and withdrawal checks. Both Terraform states were empty after teardown at 03:25:14 and 03:27:15 UTC, respectively. Independent Azure reads confirmed both resource groups were absent.
 
+## Live reusable API Center module
+
+The guarded East US run `eg-e0b9f1e7e016` applied the new module at the Free SKU. API Center normalized an ISO timestamp tag to local date text and Terraform wanted an update. The run cleaned up without applying the drift. The disposable wrapper now preserves the normalized timestamp inside a text value with a `utc:` prefix.
+
+Run `eg-39d6241dad69` applied one module-managed Free center. The separate live repeat plan exited zero with no changes. The fixture verified two synthetic deployment versions, their exact version references and both withdrawals. The unrelated control stayed present until its own cleanup. Azure and Terraform verified resource group absence and empty state at 16:54 UTC. Actual APIM route publication and portal-reader authorization were outside the fixture. [Reusable module](../infra/modules/api-center/README.md)
+
 ## Live catalog scenario orchestration
 
 Run `eg-8317f6976242` exercised the new `scenario.py catalog-deployment` entry point in Post Proof Development, East US. The runner applied the reviewed budget foundation, checked USD $25 and $50 actual-spend alerts, paused at the catalog plan review, and applied the reviewed Free tier only. It stored private SHA-256 hashes of all six evidence checkpoints. An independent file read verified every hash and file mode. Automated teardown recorded empty Terraform state and an absent resource group at 03:32:24 UTC. A separate Azure CLI read confirmed the group was absent. This run exercises the synthetic catalog lifecycle. The actual APIM source, portal discovery with a scoped reader and protected invocation remain separate gates.
