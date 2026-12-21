@@ -212,11 +212,13 @@ class ProtectedRunTest(unittest.TestCase):
             invoke.assert_not_called()
 
     def test_refuses_probe_from_another_attempt_before_collecting(self):
-        invoke = Mock(return_value={"all_expected_responses": True, "evidence": "different-attempt"})
+        invoke = Mock(side_effect=[{"run": self.binding["run"], "metadata_only": True},
+                                   {"all_expected_responses": True, "evidence": "different-attempt"}])
         with self.assertRaisesRegex(ValueError, "this protected attempt"):
             protected_run.run_replay(self.binding, "f" * 32, invoke=invoke,
                                      verify_file=lambda root, path: root / path)
-        invoke.assert_called_once()
+        self.assertEqual([call.args[0] for call in invoke.call_args_list],
+                         ["protected_gateway_diagnostics.py", "protected_probe.py"])
 
     def test_expired_run_sends_no_calls(self):
         binding = self.binding | {"expires_at": protected_run.utc().isoformat()}

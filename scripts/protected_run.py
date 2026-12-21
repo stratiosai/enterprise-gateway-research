@@ -34,10 +34,12 @@ def child(script, *args, timeout):
     return result
 
 
-def check_local_commands(*, resume=False):
+def check_local_commands(*, resume=False, synthetic_subjects=False):
     names = ("export_records.py", "protected_evidence.py")
     if not resume:
-        names = ("protected_artifacts.py", "protected_probe.py", *names)
+        names = ("protected_artifacts.py", "protected_gateway_diagnostics.py", "protected_probe.py", *names)
+    if synthetic_subjects:
+        names = (*names, "protected_subjects.py")
     for name in names:
         result = subprocess.run([sys.executable, str(ROOT / "scripts" / name), "--help"], cwd=ROOT,
                                 capture_output=True, text=True, timeout=20, check=False)
@@ -114,6 +116,9 @@ def run_replay(binding, attempt, *, invoke=child, verify_file=evidence_file, app
     root = ROOT / "evidence" / run
     expected_probe = root / f"protected-{attempt}" / "probe.json"
 
+    diagnostics = invoke("protected_gateway_diagnostics.py", "--run", run, timeout=lease_limit(binding, 120))
+    if diagnostics["run"] != run or diagnostics["metadata_only"] is not True:
+        raise ValueError("the lab gateway failed metadata-only diagnostic readback")
     options = ("--app-only-key", str(app_only_key.absolute())) if app_only_key else ()
     probe = invoke("protected_probe.py", "--run", run, "--attempt", attempt, *options,
                    timeout=lease_limit(binding, 1000))
@@ -153,7 +158,7 @@ def collect_replay(binding, attempt, *, invoke=child, verify_file=evidence_file)
         checkpoint_once(inputs, {"run": run, "attempt": attempt, "case_sha256": case_hashes,
                                  "records": str(records_path.relative_to(root)), "records_sha256": digest(records_path)})
     joined = invoke("protected_evidence.py", "--run", run, "--probe", str(probe_path), "--records",
-                    str(records_path), timeout=lease_limit(binding, 360))
+                    str(records_path), "--poll-interval", "55", timeout=lease_limit(binding, 600))
     linked_path = verify_file(root, Path(joined["evidence"]) / "linked.json")
     links = read(linked_path)
     if (linked_path.parent.parent != folder or joined["links"] != len(cases)
@@ -262,7 +267,8 @@ def main(argv):
         binding = read(directory / "binding.json")
         if binding["run"] != args.run:
             raise ValueError("run binding mismatch")
-        if (directory / "subjects" / "intent.json").is_file():
+        synthetic_subjects = (directory / "subjects" / "intent.json").is_file()
+        if synthetic_subjects:
             from protected_stage import federation_boundary
             federation_boundary(binding)
         reservation = directory / "cost-binding.json"
@@ -286,7 +292,7 @@ def main(argv):
             if not (directory / "budget.json").is_file() or not (directory / "cost-binding.json").is_file():
                 raise ValueError("apply the reviewed budget and bind the estimate before deployment")
             provision = lambda: deploy(binding, directory, args.identity_inputs, args.runtime_inputs)
-        check_local_commands(resume=args.resume_evidence)
+        check_local_commands(resume=args.resume_evidence, synthetic_subjects=synthetic_subjects)
         with run_lock(journal):
             if (directory / "cleanup.json").exists() or (journal / "teardown-started.json").exists():
                 raise ValueError("cleanup started. Verify its receipts or rerun the scoped cleanup")

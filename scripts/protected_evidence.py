@@ -226,13 +226,13 @@ def policy_scope(directory, manifest):
     return authority
 
 
-def collect(args, manifest, probe, records, authority):
+def collect(args, manifest, probe, records, authority, *, poll_interval=25):
     def reconcile(data):
         links = match(probe, data["apim"], data["policy"], data["catalog"], records, authority)
         return attach_application_spans(links, data["application_spans"], manifest["run"])
 
     return collect_sources(args, manifest, probe, queries(probe, manifest, authority["environment_label"]),
-                           reconcile, poll_interval=25)
+                           reconcile, poll_interval=poll_interval)
 
 
 def collect_sources(args, manifest, probe, query_set, reconcile, *, poll_interval=15):
@@ -280,6 +280,7 @@ def main():
     parser.add_argument("--probe", type=Path, required=True)
     parser.add_argument("--records", type=Path, required=True)
     parser.add_argument("--attempts", type=int, choices=range(1, 9), metavar="1..8", default=8)
+    parser.add_argument("--poll-interval", type=int, choices=range(15, 61), metavar="15..60", default=25)
     args = parser.parse_args()
     if not re.fullmatch(r"eg-[0-9a-f]{12}", args.run):
         parser.error("invalid run")
@@ -303,7 +304,7 @@ def main():
         records = [row for row in evidence["events"]
                    if start - skew <= lab_cost.timestamp(row["utc"]) <= end + skew]
         authority = policy_scope(run_directory, manifest)
-        links = collect(args, manifest, probe, records, authority)
+        links = collect(args, manifest, probe, records, authority, poll_interval=args.poll_interval)
         write_once(args.output / "linked.json", {
             "run": args.run, "links": links, "subscription_id": manifest["subscription_id"],
             "authority": authority, "probe_sha256": digest(args.probe), "records_sha256": digest(args.records),

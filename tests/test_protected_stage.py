@@ -32,6 +32,24 @@ class ProtectedStageTest(unittest.TestCase):
     def verify(self, data=None):
         return protected_stage.review(data or self.plan, "gateway", self.manifest, self.parameters)
 
+    def test_public_client_only_plans_bind_nullable_hosted_client_fields(self):
+        manifest = self.manifest | {"subscription_id": "subscription", "tenant_id": "tenant",
+                                    "contact_email": "lab@example.com", "expires_at": "expiry"}
+        route = {key: key for key in ("catalog_app_id", "catalog_principal_id", "catalog_gateway_role_id",
+                                      "public_client_id", "records_app_id")}
+        gateway = {"catalog": {key: key for key in ("gateway_client_id", "gateway_principal_id")}}
+        publisher = {key: key for key in ("digest", "audit_secret_version", "catalog_secret_version")}
+        with TemporaryDirectory() as temp:
+            directory = Path(temp)
+            with (patch.object(protected_stage, "outputs",
+                               side_effect=[{"protected_route": route}, {"protected_route": route}, gateway]),
+                  patch.object(protected_stage, "protected_profile", return_value="apim-developer-mcp"),
+                  patch.object(protected_stage, "read", side_effect=[{}, {"subjects": {"A": "a", "B": "b"}}])):
+                direct_gateway = protected_stage.stage_inputs(directory, manifest, "gateway", {})
+                direct_runtime = protected_stage.stage_inputs(directory, manifest, "publish-runtime", publisher)
+        self.assertIsNone(direct_gateway["hosted_client_id"])
+        self.assertIsNone(direct_runtime["workload"]["hosted_client_id"])
+
     def test_unrecorded_developer_waits_and_deletes_only_empty_reviewed_service(self):
         import json
 

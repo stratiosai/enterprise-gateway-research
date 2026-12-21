@@ -691,7 +691,7 @@ def stage_inputs(directory, manifest, stage, supplied):
     if stage == FOUNDATION_STAGE:
         params = common | {"publisher_email": manifest["contact_email"], "catalog_app_id": None,
                          "catalog_principal_id": None, "catalog_gateway_role_id": None,
-                         "public_client_id": None, "catalog_origin": None, "federation": None}
+                         "public_client_id": None, "hosted_client_id": None, "catalog_origin": None, "federation": None}
         if (directory / STAGES[stage] / "agent365.tf").is_file():
             params["agent365_server_control"] = False
         return params
@@ -718,7 +718,7 @@ def stage_inputs(directory, manifest, stage, supplied):
                 "catalog_app_id", "catalog_principal_id", "catalog_gateway_role_id",
             )} | {
                 "publisher_email": manifest["contact_email"], "catalog_origin": None, "federation": federation,
-                "public_client_id": identity["clients"]["codex-desktop"]["client_id"],
+                "public_client_id": identity["clients"]["codex-desktop"]["client_id"], "hosted_client_id": None,
             }
             if (directory / STAGES[stage] / "agent365.tf").is_file():
                 params["agent365_server_control"] = False
@@ -750,8 +750,7 @@ def stage_inputs(directory, manifest, stage, supplied):
             key: identity[key] for key in ("catalog_app_id", "catalog_principal_id",
                                           "catalog_gateway_role_id", "public_client_id")
         }
-        if hosted:
-            params["hosted_client_id"] = guid(hosted["client_id"])
+        params["hosted_client_id"] = guid(hosted["client_id"]) if hosted else None
         if (directory / STAGES[stage] / "federation.tf").is_file():
             params["federation"] = None
         if (directory / STAGES[stage] / "agent365.tf").is_file():
@@ -764,7 +763,7 @@ def stage_inputs(directory, manifest, stage, supplied):
         raise ValueError("the security operator must initialize suspension state before publishing")
     subjects = read(directory / "identity.inputs.json")["subjects"]
     gateway = outputs(directory, "gateway")["catalog"]
-    hosted_config = {"hosted_client_id": guid(hosted["client_id"])} if hosted else {}
+    hosted_config = {"hosted_client_id": guid(hosted["client_id"]) if hosted else None}
     return runtime | {"workload": supplied | hosted_config | {
         "subject_a": subjects["A"], "subject_b": subjects["B"],
         **{key: identity[key] for key in ("catalog_app_id", "records_app_id", "public_client_id")},
