@@ -134,21 +134,23 @@ class ProtectedStageTest(unittest.TestCase):
         gateway = protected_stage.rg_scope(manifest) + "/providers/Microsoft.ApiManagement/service/" + manifest["run"] + "-apim"
         route = self.change("azapi_resource", {
             "name": "catalog", "parent_id": gateway, "body": {"properties": {
-                "path": "catalog", "type": "mcp", "protocols": ["https"], "serviceUrl": origin,
+                "path": "catalog", "type": "mcp", "protocols": ["https"], "backendId": "catalog",
                 "subscriptionRequired": False,
-                "mcpProperties": {"transportType": "streamable", "endpoints": [{"name": "message", "uriTemplate": "/mcp"}]},
+                "mcpProperties": {"endpoints": {"mcp": {"uriTemplate": "/mcp"}}},
             }},
         }) | {"address": "azapi_resource.catalog[0]"}
         expected = protected_stage.CATALOG_ROUTE_CREATES
-        controls = [self.change(address.split(".", 1)[0], {}) | {"address": address}
-                    for address in expected - {route["address"]}]
+        backend = "azurerm_api_management_backend.catalog[0]"
+        controls = [self.change(address.split(".", 1)[0], {
+            "name": "catalog", "api_management_name": manifest["run"] + "-apim", "url": origin,
+        } if address == backend else {}) | {"address": address} for address in expected - {route["address"]}]
         plan = {"variables": {k: {"value": v} for k, v in params.items()}, "resource_changes": [route, *controls]}
         self.assertEqual(set(protected_stage.review(plan, "publish-gateway", manifest, params)), expected)
         props = route["change"]["after"]["body"]["properties"]
-        props["mcpProperties"]["transportType"] = "sse"
+        props["mcpProperties"]["endpoints"] = [{"name": "message", "uriTemplate": "/mcp"}]
         with self.assertRaisesRegex(ValueError, "Catalog passthrough origin"):
             protected_stage.review(plan, "publish-gateway", manifest, params)
-        props["mcpProperties"]["transportType"] = "streamable"
+        props["mcpProperties"]["endpoints"] = {"mcp": {"uriTemplate": "/mcp"}}
         route["change"]["after"]["parent_id"] += "-other"
         with self.assertRaisesRegex(ValueError, "Catalog passthrough origin"):
             protected_stage.review(plan, "publish-gateway", manifest, params)

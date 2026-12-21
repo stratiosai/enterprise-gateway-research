@@ -400,13 +400,18 @@ def review(plan, stage, manifest, parameters):
         }:
             path = "catalog" if item["address"] == "azapi_resource.catalog[0]" else "agent365-control"
             props = attrs["body"]["properties"]
-            mcp = {"transportType": "streamable", "endpoints": [{"name": "message", "uriTemplate": "/mcp"}]}
+            mcp = {"endpoints": {"mcp": {"uriTemplate": "/mcp"}}}
             gateway = rg_scope(manifest) + "/providers/Microsoft.ApiManagement/service/" + manifest["run"] + "-apim"
             if (attrs["parent_id"].lower() != gateway.lower()
                     or attrs["name"] != path or props["path"] != path or props["type"] != "mcp"
-                    or props["protocols"] != ["https"] or props.get("serviceUrl") != parameters["catalog_origin"]
+                    or props["protocols"] != ["https"] or props.get("backendId") != "catalog"
                     or props["subscriptionRequired"] is not False or props["mcpProperties"] != mcp):
                 raise ValueError("protected MCP routes must use the reviewed Catalog passthrough origin")
+        if stage == "publish-gateway" and item["address"] == "azurerm_api_management_backend.catalog[0]" and (
+            attrs["name"] != "catalog" or attrs["api_management_name"] != manifest["run"] + "-apim"
+            or attrs["url"] != parameters["catalog_origin"]
+        ):
+            raise ValueError("Catalog backend must match the run-owned HTTPS origin")
         if stage in NETWORK_STAGES:
             scope = rg_scope(manifest).lower()
             if item["address"] == "azapi_resource.gateway" and (

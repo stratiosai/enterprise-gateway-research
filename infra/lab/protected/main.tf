@@ -162,12 +162,10 @@ resource "azapi_resource" "catalog" {
       path                 = "catalog"
       displayName          = "Disposable protected catalog"
       protocols            = ["https"]
-      serviceUrl           = azurerm_api_management_backend.catalog[0].url
+      backendId            = azurerm_api_management_backend.catalog[0].name
       subscriptionRequired = false
-      mcpProperties = {
-        transportType = "streamable"
-        endpoints     = [{ name = "message", uriTemplate = "/mcp" }]
-      }
+      # The deployed ARM contract deserializes endpoints as a dictionary.
+      mcpProperties = { endpoints = { mcp = { uriTemplate = "/mcp" } } }
     }
   }
   depends_on = [azurerm_api_management_policy.foundation]

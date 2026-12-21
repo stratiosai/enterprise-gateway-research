@@ -82,10 +82,9 @@ run "attach_catalog" {
   assert {
     condition = (
       length(azapi_resource.catalog) == 1 &&
-      azapi_resource.catalog[0].body.properties.serviceUrl == var.catalog_origin &&
-      azapi_resource.catalog[0].body.properties.mcpProperties.transportType == "streamable" &&
-      one(azapi_resource.catalog[0].body.properties.mcpProperties.endpoints).name == "message" &&
-      one(azapi_resource.catalog[0].body.properties.mcpProperties.endpoints).uriTemplate == "/mcp" &&
+      azurerm_api_management_backend.catalog[0].url == var.catalog_origin &&
+      azapi_resource.catalog[0].body.properties.backendId == "catalog" &&
+      azapi_resource.catalog[0].body.properties.mcpProperties.endpoints.mcp.uriTemplate == "/mcp" &&
       length(azurerm_api_management_api_policy.catalog) == 1 &&
       strcontains(azurerm_api_management_api_policy.catalog[0].xml_content, "subject == Guid.Empty") &&
       strcontains(azurerm_api_management_api_policy.catalog[0].xml_content, "mcp.lifecycle") &&
@@ -244,7 +243,7 @@ run "agent365_publishes_an_independently_addressable_protected_control" {
       azurerm_api_management.lab.sku_name == "BasicV2_1" &&
       azapi_resource.catalog[0].body.properties.path == "catalog" &&
       azapi_resource.agent365_control[0].body.properties.path == "agent365-control" &&
-      azapi_resource.agent365_control[0].body.properties.serviceUrl == azapi_resource.catalog[0].body.properties.serviceUrl &&
+      azapi_resource.agent365_control[0].body.properties.backendId == azapi_resource.catalog[0].body.properties.backendId &&
       strcontains(azurerm_api_management_api_policy.agent365_control[0].xml_content, "validate-azure-ad-token") &&
       strcontains(azurerm_api_management_api_policy.agent365_control[0].xml_content, "agent365-control")
     )

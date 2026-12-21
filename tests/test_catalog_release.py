@@ -86,21 +86,6 @@ class CatalogReleaseTest(unittest.TestCase):
         self.assertEqual(set(self.read), set(self.azure))
         self.assertNotIn("policies><inbound", str(result))
 
-    def test_streamable_passthrough_requires_the_reviewed_backend_origin(self):
-        api = self.azure[self.apim]["properties"]
-        api.pop("backendId")
-        origin = "https://catalog.private.example.com"
-        api.update(serviceUrl=origin, mcpProperties={
-            "transportType": "streamable", "endpoints": [{"name": "message", "uriTemplate": "/mcp"}],
-        })
-        backend = self.apim.rsplit("/apis/", 1)[0] + "/backends/catalog"
-        self.azure[backend] = {"id": backend, "properties": {"url": origin}}
-        self.assertEqual(len(verify(self.manifest, self.plan, self.release, self.fetch)["verified"]), 1)
-        self.assertIn(backend, self.read)
-        self.azure[backend]["properties"]["url"] = "https://wrong.private.example.com"
-        with self.assertRaisesRegex(ValueError, "origin differs"):
-            verify(self.manifest, self.plan, self.release, self.fetch)
-
     def test_accepts_live_projection_without_state_but_counts_nondefault_deployments(self):
         deployment, = self.azure[self.deployments]["value"]
         props = deployment["properties"]

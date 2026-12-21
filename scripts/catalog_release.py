@@ -92,24 +92,10 @@ def verify_source(scope, reviewed, fetch):
     # Both spellings appear in the ARM contract. If both are returned they must agree.
     kinds = {props[key].lower() for key in ("type", "apiType") if props.get(key)}
     if (kinds != {"mcp"} or props.get("isCurrent") is not True or props.get("isOnline") is not True
-            or props.get("protocols") != ["https"] or props.get("apiRevision") != reviewed["apim_revision"]):
-        raise ValueError("APIM source revision, HTTPS, status or MCP type differs")
-    mcp = props["mcpProperties"]
-    endpoints = mcp["endpoints"]
-    if isinstance(endpoints, list):
-        if mcp.get("transportType") != "streamable" or len(endpoints) != 1 or endpoints[0].get("name") != "message":
-            raise ValueError("APIM source is missing its single streamable MCP endpoint")
-        uri = endpoints[0]["uriTemplate"]
-        backend_id = source.rsplit("/apis/", 1)[0] + "/backends/" + reviewed["backend_id"]
-        backend = arm_get(scope, backend_id, APIM_API, fetch)
-        origin = urlsplit(props.get("serviceUrl", ""))
-        if (origin.scheme != "https" or not origin.hostname or origin.username or origin.password
-                or origin.query or origin.fragment or props["serviceUrl"] != backend.get("url")):
-            raise ValueError("APIM source origin differs from the reviewed HTTPS backend")
-    else:
-        if props.get("backendId") != reviewed["backend_id"]:
-            raise ValueError("APIM source backend differs from the reviewed backend")
-        uri = endpoints["mcp"]["uriTemplate"]
+            or props.get("protocols") != ["https"] or props.get("apiRevision") != reviewed["apim_revision"]
+            or props.get("backendId") != reviewed["backend_id"]):
+        raise ValueError("APIM source revision, HTTPS, status, backend or MCP type differs")
+    uri = props["mcpProperties"]["endpoints"]["mcp"]["uriTemplate"]
     public_path = "/" + props["path"].strip("/") + "/" + uri.strip("/")
     if not uri.startswith("/") or urlsplit(reviewed["endpoint"]).path != public_path:
         raise ValueError("APIM MCP path differs from the approved advertised route")
