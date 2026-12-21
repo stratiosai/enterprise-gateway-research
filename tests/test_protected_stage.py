@@ -32,6 +32,49 @@ class ProtectedStageTest(unittest.TestCase):
     def verify(self, data=None):
         return protected_stage.review(data or self.plan, "gateway", self.manifest, self.parameters)
 
+    def test_unrecorded_developer_waits_and_deletes_only_empty_reviewed_service(self):
+        import json
+
+        manifest = self.manifest | {"subscription_id": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+                                    "expires_at": "2026-12-21T20:00:00Z"}
+        name = manifest["run"] + "-apim"
+        scope = protected_stage.rg_scope(manifest)
+        tags = protected_stage.run_tags(manifest)
+        service = {"id": scope + "/providers/Microsoft.ApiManagement/service/" + name,
+                   "tags": tags, "sku": {"name": "Developer", "capacity": 1},
+                   "provisioningState": "Activating"}
+        group = {"id": scope, "tags": tags}
+        plan = deepcopy(self.plan)
+        plan["resource_changes"][0]["address"] = "azurerm_api_management.lab"
+        plan["resource_changes"][0]["change"]["after"]["name"] = name
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            work = root / protected_stage.STAGES["gateway"]
+            work.mkdir(parents=True)
+            saved = work / "gateway.tfplan"
+            saved.write_text("approved plan")
+            (root / "gateway.started.json").write_text(json.dumps({"sha256": protected_stage.digest(saved)}))
+            (root / "gateway.inputs.json").write_text(json.dumps(self.parameters))
+            with patch("protected_stage.group_exists", return_value=True), \
+                    patch("protected_stage.terraform_json", return_value=plan), \
+                    patch("protected_stage.az", side_effect=[
+                        [service], group, [service | {"provisioningState": "Succeeded"}], [], [],
+                    ]), patch("protected_stage.command") as delete:
+                self.assertTrue(protected_stage.recover_unrecorded_developer(root, manifest, "gateway", {},
+                                                                           pause=lambda _: None, attempts=4))
+                delete.assert_called_once_with("az", "apim", "delete", "--subscription", manifest["subscription_id"],
+                                               "--resource-group", "rg-" + manifest["run"], "--name", name, "--yes",
+                                               "--no-wait", "--only-show-errors", "--output", "none")
+            with patch("protected_stage.group_exists", return_value=True), \
+                    patch("protected_stage.terraform_json", return_value=plan), \
+                    patch("protected_stage.az", side_effect=[
+                        [service | {"provisioningState": "Succeeded"}], group, [{"name": "catalog"}],
+                    ]), patch("protected_stage.command") as delete:
+                with self.assertRaisesRegex(ValueError, "refuses a published API"):
+                    protected_stage.recover_unrecorded_developer(root, manifest, "gateway", {},
+                                                                 pause=lambda _: None, attempts=1)
+                delete.assert_not_called()
+
     def test_one_developer_gateway_review(self):
         self.assertEqual(len(self.verify()), 3)
 

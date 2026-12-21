@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import time
 from datetime import timedelta
 from decimal import Decimal
 from ipaddress import ip_network
@@ -1056,6 +1057,60 @@ def cleanup_network(directory, manifest):
     return result
 
 
+def recover_unrecorded_developer(directory, manifest, stage, state, *, pause=time.sleep, attempts=105):
+    """Remove an empty Developer service created during an interrupted apply."""
+    started = directory / f"{stage}.started.json"
+    published = directory / "publish-gateway.started.json"
+    if (stage not in {"gateway", FOUNDATION_STAGE} or not started.exists() or published.exists()
+            or (directory / f"{stage}.applied.json").exists()
+            or "azurerm_api_management.lab" in state or not group_exists(manifest)):
+        return False
+
+    group = "rg-" + manifest["run"]
+    name = manifest["run"] + "-apim"
+    expected_id = f"{rg_scope(manifest)}/providers/Microsoft.ApiManagement/service/{name}".lower()
+    services = az(manifest, "apim", "list", "--resource-group", group)
+    if not services:
+        return False
+    work = directory / STAGES[stage]
+    planfile = work / f"{stage}.tfplan"
+    if digest(planfile) != read(started)["sha256"]:
+        raise ValueError("orphan gateway recovery refuses an unreviewed saved plan")
+    parameters = read(directory / f"{stage}.inputs.json")
+    reviewed = terraform_json(work, "show", "-json", planfile.name)
+    review(reviewed, stage, manifest, parameters)
+    rows = [row for row in reviewed["resource_changes"] if row["address"] == "azurerm_api_management.lab"]
+    if len(rows) != 1 or rows[0]["change"]["actions"] != ["create"]:
+        raise ValueError("orphan gateway was not created by the saved plan")
+    footprint = rows[0]["change"]["after"]
+    if footprint["sku_name"] != "Developer_1" or footprint["name"] != name:
+        raise ValueError("orphan recovery only handles the reviewed single-unit Developer gateway")
+    group_scope = az(manifest, "group", "show", "--name", group)
+    if group_scope["id"].lower() != rg_scope(manifest).lower() or group_scope["tags"] != run_tags(manifest):
+        raise ValueError("orphan recovery refuses a resource group outside the run")
+
+    deletion_requested = False
+    for attempt in range(attempts):
+        if not services:
+            return True
+        if (len(services) != 1 or services[0]["id"].lower() != expected_id
+                or services[0]["tags"] != run_tags(manifest)
+                or services[0]["sku"] != {"name": "Developer", "capacity": 1}):
+            raise ValueError("orphan recovery refuses a gateway outside the reviewed run")
+        state_name = services[0]["provisioningState"]
+        if not deletion_requested and state_name in {"Succeeded", "Failed", "Canceled"}:
+            if az(manifest, "apim", "api", "list", "--resource-group", group, "--service-name", name):
+                raise ValueError("orphan gateway recovery refuses a published API")
+            command("az", "apim", "delete", "--subscription", manifest["subscription_id"],
+                    "--resource-group", group, "--name", name, "--yes", "--no-wait",
+                    "--only-show-errors", "--output", "none")
+            deletion_requested = True
+        if attempt + 1 < attempts:
+            pause(20)
+            services = az(manifest, "apim", "list", "--resource-group", group)
+    raise ValueError("unrecorded Developer gateway did not finish deleting within the recovery window")
+
+
 def cleanup_stages(directory, manifest):
     verify_account(manifest, az(manifest, "account", "show"))
     if (directory / "network-foundation.inputs.json").is_file():
@@ -1067,6 +1122,8 @@ def cleanup_stages(directory, manifest):
         gateway_stage = FOUNDATION_STAGE
     identity = terraform_state(directory / STAGES[identity_stage])
     gateway = terraform_state(directory / STAGES[gateway_stage])
+    if recover_unrecorded_developer(directory, manifest, gateway_stage, gateway):
+        gateway = terraform_state(directory / STAGES[gateway_stage])
     identity_ids = {"apps": set(), "objects": set(), "principals": set(), "gateway": set(), "actors": set(),
                     "app_only_objects": set()}
     if federation:

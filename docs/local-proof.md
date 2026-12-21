@@ -163,7 +163,7 @@ python3 -m unittest discover -s tests -p test_lab_cost.py -v
 python3 -m unittest discover -s tests -p test_protected_run.py -v
 ```
 
-The 21 tests verify refusal of an expired lease, mismatched tenant or subscription, replacement, over-budget estimate and changed review. They also verify stage plan approval, evidence preservation before cleanup, interrupted evidence-only recovery and refusal to accept an unverified teardown. The disposable Standard v2 run returned empty state and an absent Azure resource group. The M01 paused run recovered after Azure released the gateway's provisioning lock. Those live cleanup receipts and the staged failure-path cleanup establish the reusable lifecycle. M01.07 still requires a successful joined protected-read run with its own verified teardown.
+The 21 tests verify refusal of an expired lease, mismatched tenant or subscription, replacement, over-budget estimate and changed review. They also verify stage plan approval, evidence preservation before cleanup, interrupted evidence-only recovery and refusal to accept an unverified teardown. The disposable Standard v2 run returned empty state and an absent Azure resource group. The M01 paused run recovered after Azure released the gateway's provisioning lock. Those live cleanup receipts and the staged failure-path cleanup establish the reusable lifecycle. The recovery path now has a regression test for an empty Developer service left outside Terraform state. It checks the saved plan digest, leased group and service tags, waits through Azure provisioning and refuses deletion when an API is present. M01.07 still requires a successful joined protected-read run with its own verified teardown.
 
 ## Live protected-read identity preflight
 
