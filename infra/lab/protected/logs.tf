@@ -55,6 +55,10 @@ resource "azurerm_monitor_diagnostic_setting" "gateway" {
   enabled_log {
     category = "GatewayLogs"
   }
+
+  enabled_log {
+    category = "GatewayMCPLogs"
+  }
 }
 
 output "workspace_id" { value = azurerm_log_analytics_workspace.lab.id }

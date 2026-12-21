@@ -192,7 +192,8 @@ run "foundation_rehearsal_has_no_directory_assignment_or_route" {
       length(azuread_app_role_assignment.forward) == 0 &&
       length(azapi_resource.catalog) == 0 && length(azapi_resource.federation) == 0 &&
       azurerm_api_management.lab.sku_name == "Developer_1" &&
-      azurerm_monitor_diagnostic_setting.gateway.log_analytics_destination_type == "Dedicated"
+      azurerm_monitor_diagnostic_setting.gateway.log_analytics_destination_type == "Dedicated" &&
+      toset([for log in azurerm_monitor_diagnostic_setting.gateway.enabled_log : log.category]) == toset(["GatewayLogs", "GatewayMCPLogs"])
     )
     error_message = "An unbound lab foundation must have only APIM, its identity and diagnostics."
   }

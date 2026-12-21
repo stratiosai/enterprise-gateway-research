@@ -57,9 +57,10 @@ def inspect_live(manifest):
                     for row in api_inventory), "a protected lab route was published prematurely")
     diagnostic = fetch(f"{ARM}{gateway}/providers/microsoft.insights/diagnosticSettings/protected-read?api-version=2021-05-01-preview")
     settings = diagnostic["properties"]
+    enabled_categories = {row["category"] for row in settings["logs"] if row.get("enabled")}
     require(diagnostic["id"].lower() == gateway + "/providers/microsoft.insights/diagnosticsettings/protected-read"
             and settings["workspaceId"].lower() == workspace and settings["logAnalyticsDestinationType"] == "Dedicated"
-            and {row["category"] for row in settings["logs"] if row.get("enabled")} == {"GatewayLogs"},
+            and enabled_categories == {"GatewayLogs", "GatewayMCPLogs"},
             "APIM diagnostics do not match the run-owned workspace and resource log category")
     insights = fetch(f"{ARM}{component}?api-version=2020-02-02")
     require(insights["id"].lower() == component and insights["properties"]["WorkspaceResourceId"].lower() == workspace,
@@ -68,7 +69,8 @@ def inspect_live(manifest):
     require(code in {403, 404}, "unpublished MCP path was reachable without authorization")
     return {"scope": "lab", "region": manifest["region"], "sku": "Developer", "units": 1,
             "resource": "azure_api_management", "provisioning": "Succeeded", "workspace_linked": True,
-            "default_deny": True, "published_mcp_routes": 0, "unpublished_path_status": code}
+            "default_deny": True, "enabled_resource_log_categories": sorted(enabled_categories),
+            "published_mcp_routes": 0, "unpublished_path_status": code}
 
 
 def run_proof(args):

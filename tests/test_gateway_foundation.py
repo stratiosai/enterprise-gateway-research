@@ -32,7 +32,7 @@ class GatewayFoundationTest(TestCase):
             self.gateway + "/apis": {"value": []},
             logger: {"id": logger, "properties": {
                 "workspaceId": workspace, "logAnalyticsDestinationType": "Dedicated",
-                "logs": [{"category": "GatewayLogs", "enabled": True}],
+                "logs": [{"category": name, "enabled": True} for name in ("GatewayLogs", "GatewayMCPLogs")],
             }},
             component: {"id": component, "properties": {"WorkspaceResourceId": workspace}},
         }
@@ -47,6 +47,7 @@ class GatewayFoundationTest(TestCase):
             self.assertEqual(observation["unpublished_path_status"], 404)
             self.assertEqual(observation["units"], 1)
             self.assertEqual(observation["published_mcp_routes"], 0)
+            self.assertEqual(observation["enabled_resource_log_categories"], ["GatewayLogs", "GatewayMCPLogs"])
             connection.assert_called_once_with("https://eg-123456789abc-apim.azure-api.net/hf-lab/mcp")
 
     def test_refuses_higher_cost_sku_and_premature_route(self):
