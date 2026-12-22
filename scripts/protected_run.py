@@ -171,7 +171,7 @@ def collect_replay(binding, attempt, *, invoke=child, verify_file=evidence_file)
 
 
 def execute(binding, journal, *, provision=None, replay=run_replay, invoke=child, resume=False, export=None,
-            approved_plan_sha256=None):
+            approved_plan_sha256=None, resume_collect=None):
     run = binding["run"]
     started = journal / "started.json"
     cleanup_started = journal / "teardown-started.json"
@@ -218,7 +218,8 @@ def execute(binding, journal, *, provision=None, replay=run_replay, invoke=child
         else:
             if provision and not resume:
                 provision()
-            evidence = collect_replay(binding, attempt, invoke=invoke) if resume else replay(binding, attempt)
+            collector = resume_collect or collect_replay
+            evidence = collector(binding, attempt, invoke=invoke) if resume else replay(binding, attempt)
             checkpoint_once(index, {"run": run, "attempt": attempt, "sha256": evidence})
         if export:
             delivery = journal / "durable-export.json"
@@ -336,12 +337,7 @@ def main(argv):
             if not args.resume_evidence and (journal / "started.json").exists():
                 raise ValueError("run already cleaned or attempted. Inspect evidence and use cleanup to recover")
             if args.resume_evidence:
-                plan = workload_plan.approved_plan(directory, "protected-read")
-                if (read(directory / "binding.json") != binding
-                        or any(plan[field] != binding[field]
-                               for field in ("tenant_id", "subscription_id", "region", "expires_at"))
-                        or plan["profile"] != PROFILE):
-                    raise ValueError("evidence resume differs from the original workload binding")
+                plan = workload_plan.resume_plan(directory, "protected-read", binding, PROFILE)
                 export_checkpoint = journal / "export-approval.json"
                 if export_checkpoint.exists() or export_checkpoint.is_symlink():
                     saved_export = read(evidence_file(journal, export_checkpoint))

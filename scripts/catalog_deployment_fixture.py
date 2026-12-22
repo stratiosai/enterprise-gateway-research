@@ -10,7 +10,7 @@ from catalog import API, ARM, inventory, pages
 from catalog_fixture import asset_path, request
 from catalog_release import document_hash, verify_catalog
 from protected_stage import cloud_preflight
-from scenario import ROOT, RUNS, az, lab_cost, read, run_lock, utc, write_once
+from scenario import ROOT, RUNS, az, checkpoint_once, lab_cost, read, run_lock, utc
 
 ASSET = "remote-lab-fixture"
 ENVIRONMENT = "fixture-testing"
@@ -115,6 +115,7 @@ def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run", required=True)
+    parser.add_argument("--attempt", default=uuid4().hex)
     args = parser.parse_args()
     if not re.fullmatch(r"eg-[0-9a-f]{12}", args.run):
         parser.error("invalid run alias")
@@ -132,12 +133,12 @@ def main():
             if center["id"].lower() != root.lower() or center.get("sku", {}).get("name") != "Free":
                 raise ValueError("unexpected scope or SKU")
             marker = directory / "catalog-deployment-fixture.started.json"
-            evidence = ROOT / "evidence" / args.run / ("catalog-deployment-" + uuid4().hex)
-            write_once(marker, {"run": args.run, "utc": utc().isoformat(), "evidence": str(evidence.relative_to(ROOT))})
+            evidence = ROOT / "evidence" / args.run / ("catalog-deployment-" + args.attempt)
+            checkpoint_once(marker, {"run": args.run, "utc": utc().isoformat(), "evidence": str(evidence.relative_to(ROOT))})
             evidence.mkdir(parents=True, mode=0o700)
 
             def checkpoint(step, fields):
-                write_once(evidence / f"{step}.json", {"run": args.run, "utc": utc().isoformat()} | fields)
+                checkpoint_once(evidence / f"{step}.json", {"run": args.run, "utc": utc().isoformat()} | fields)
 
             rehearsal(manifest, checkpoint)
             print(json.dumps({"run": args.run, "evidence": str(evidence.relative_to(ROOT)), "versions_verified": 2}))

@@ -15,7 +15,7 @@ import xml.etree.ElementTree as ET
 
 from federation import guid, require, timestamp
 from protected_stage import ALTERNATE_NETWORK_VM, federation_boundary, network_vm_size
-from scenario import RUNS, command, read, rg_scope, run_tags, utc, verify_account, write_once
+from scenario import RUNS, command, read, rg_scope, run_tags, utc, verify_account, checkpoint_once
 from tenant_preflight import ARM, ReadFailure, call
 
 SCOPED_PROBE = "/network-proof/probe"
@@ -283,7 +283,7 @@ def main():
             result = {"control": lambda: control(manifest, target), "private": lambda: private(target),
                       "private-vm": lambda: private_vm(manifest, target, directory, args.attempts),
                       "public": lambda: public(target)}[args.plane]()
-        write_once(args.out, {"run": args.run, "utc": utc().isoformat(), "plane": "private" if args.plane == "private-vm" else args.plane,
+        checkpoint_once(args.out, {"run": args.run, "utc": utc().isoformat(), "plane": "private" if args.plane == "private-vm" else args.plane,
                               "bindings_sha256": output_hash, "observed": result})
         if args.json:
             print(json.dumps({"run": args.run, "receipt": str(args.out)}))

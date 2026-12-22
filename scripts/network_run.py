@@ -14,7 +14,8 @@ from protected_stage import (
     NETWORK_PROFILE, NETWORK_STAGES, federation_boundary, outputs, verify_network_client,
     verify_network_client_cost,
 )
-from scenario import ROOT, RUNS, digest, read, run_lock, write_once
+from scenario import ROOT, RUNS, checkpoint_once, digest, lab_cost, read, run_lock, utc, write_once
+from workload_evidence import network_observations, private
 import workload_plan
 
 
@@ -44,7 +45,7 @@ def replay(binding, attempt, *, invoke=child, read_outputs=outputs):
     folder = root / f"network-{attempt}"
     folder.mkdir(parents=True, mode=0o700)
     snapshot = folder / "bindings.json"
-    write_once(snapshot, read_outputs(RUNS / run, "network-client")["network_proof"])
+    checkpoint_once(snapshot, read_outputs(RUNS / run, "network-client")["network_proof"])
     shared = ("--run", run, "--outputs", str(snapshot))
     for plane in ("control", "private-vm", "public", "verify"):
         output = folder / f"{plane.removesuffix('-vm')}.json"
@@ -56,16 +57,51 @@ def replay(binding, attempt, *, invoke=child, read_outputs=outputs):
             for path in (snapshot, *(folder / f"{name}.json" for name in ("control", "private", "public", "verify")))}
 
 
+def collect_saved(binding, attempt, *, invoke=None):
+    run = binding["run"]
+    root = ROOT / "evidence" / run
+    folder = root / f"network-{attempt}"
+    starting = private(RUNS / run / "network-private" / "started.json")
+    if starting["run"] != run or starting["attempt"] != attempt:
+        raise ValueError("network receipts belong to a different attempt")
+    names = ("bindings", "control", "private", "public", "verify")
+    sources, hashes = {}, {}
+    for name in names:
+        candidate = folder / f"{name}.json"
+        if name != "verify" or candidate.exists() or candidate.is_symlink():
+            path = evidence_file(root, candidate)
+            key = str(path.relative_to(root))
+            sources[key], hashes[key] = private(path), digest(path)
+    now = utc()
+    observed, reconstructed = network_observations(
+        binding, run, folder, sources, hashes, lab_cost.timestamp(starting["started_utc"]), now,
+        recovering=True)
+    key = f"{folder.name}/verify.json"
+    if key not in hashes:
+        path = folder / "verify.json"
+        checkpoint_once(path, {"run": run, "plane": "verify", "utc": now.isoformat(), "observed": observed,
+                               "bindings_sha256": hashes[f"{folder.name}/bindings.json"],
+                               "reconstructed_from_saved_observations": reconstructed})
+        hashes[key] = digest(path)
+    return hashes
+
+
 def main(argv):
     os.umask(0o077)
     parser = argparse.ArgumentParser(prog="scenario.py network-private", description=__doc__)
     parser.add_argument("--run", required=True)
-    parser.add_argument("--foundation-inputs", required=True, type=Path)
-    parser.add_argument("--client-inputs", required=True, type=Path)
+    parser.add_argument("--foundation-inputs", type=Path)
+    parser.add_argument("--client-inputs", type=Path)
+    parser.add_argument("--resume-evidence", action="store_true", help="collect saved observations and tear down")
     workload_plan.arguments(parser)
     args = parser.parse_args(argv)
     if not re.fullmatch(r"eg-[0-9a-f]{12}", args.run):
         parser.error("invalid run alias")
+    if args.resume_evidence and (args.apply or args.plan_sha256 or args.residual_cost_owner
+                                 or args.foundation_inputs or args.client_inputs):
+        parser.error("evidence resume does not accept workload inputs or approval")
+    if not args.resume_evidence and not (args.foundation_inputs and args.client_inputs):
+        parser.error("provide both network input files")
     if args.apply and not sys.stdin.isatty():
         parser.error("use a terminal to review every network plan")
     directory = RUNS / args.run
@@ -76,6 +112,13 @@ def main(argv):
         if binding["run"] != args.run:
             raise ValueError("run binding mismatch")
         federation_boundary(binding)
+        if args.resume_evidence:
+            with run_lock(journal):
+                plan = workload_plan.resume_plan(directory, "network-private", binding, NETWORK_PROFILE)
+                result = execute(binding, journal, resume=True, resume_collect=collect_saved,
+                                 approved_plan_sha256=plan["plan_sha256"])
+            print(json.dumps(result | workload_plan.closeout(plan, journal)))
+            return 0
         for path in (args.foundation_inputs, args.client_inputs):
             if not path.is_file() or path.stat().st_mode & 0o077:
                 raise ValueError("network inputs must be private files")
@@ -105,7 +148,8 @@ def main(argv):
                 verify_network_client(binding, read(client))
                 deploy(binding, journal, foundation, client)
 
-            result = execute(binding, journal, provision=provision, replay=replay)
+            result = execute(binding, journal, provision=provision, replay=replay,
+                             approved_plan_sha256=plan["plan_sha256"])
         print(json.dumps(result | workload_plan.closeout(plan, journal)))
         return 0
     except KeyboardInterrupt:

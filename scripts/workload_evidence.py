@@ -37,7 +37,7 @@ def catalog(directory, folder, sources, started_at, closed_at):
             "actual_apim_route": False, "portal_reader_verified": False}
 
 
-def network(directory, folder, sources, hashes, started_at, closed_at, *, recovering=False):
+def network_observations(manifest, run, folder, sources, hashes, started_at, closed_at, *, recovering=False):
     from verify_network_lab import binding, reconcile
 
     names = ("bindings", "control", "private", "public")
@@ -52,22 +52,28 @@ def network(directory, folder, sources, hashes, started_at, closed_at, *, recove
     if has_summary and not isinstance(summary, dict):
         raise ValueError("saved network verdict must be a verification receipt")
     rows = {name: sources[f"{folder.name}/{name}.json"] for name in names}
-    manifest = private(directory / "binding.json")
-    if manifest["run"] != directory.name:
+    if manifest["run"] != run:
         raise ValueError("network run binding differs from its directory")
     snapshot_sha = hashes[f"{folder.name}/bindings.json"]
     if not all(started_at <= lab_cost.timestamp(rows[name]["utc"]) <= closed_at for name in names[1:]):
         raise ValueError("network receipts fall outside the original run")
     result = reconcile(manifest, snapshot_sha, binding(manifest, rows["bindings"]),
                        {name: rows[name] for name in ("control", "private", "public")})
-    if summary is not None and (summary["run"] != directory.name or summary["plane"] != "verify"
+    if summary is not None and (summary["run"] != run or summary["plane"] != "verify"
             or summary["bindings_sha256"] != snapshot_sha or summary["observed"] != result
             or not max(lab_cost.timestamp(rows[name]["utc"]) for name in names[1:])
             <= lab_cost.timestamp(summary["utc"]) <= closed_at):
         raise ValueError("network verification differs from the saved source observations")
+    return result, not has_summary or summary.get("reconstructed_from_saved_observations") is True
+
+
+def network(directory, folder, sources, hashes, started_at, closed_at, *, recovering=False):
+    manifest = private(directory / "binding.json")
+    result, reconstructed = network_observations(
+        manifest, directory.name, folder, sources, hashes, started_at, closed_at, recovering=recovering)
     return {"private_http": result["private"]["status"], "public_http": result["public"]["status"],
             "private_endpoints": result["control"]["approved_private_endpoints"],
-            "verification_reconstructed_offline": not has_summary}
+            "verification_reconstructed_offline": reconstructed}
 
 
 def review(run, scenario, index_sha, teardown_sha, *, source_index=None):
@@ -114,7 +120,9 @@ def review(run, scenario, index_sha, teardown_sha, *, source_index=None):
             raise ValueError("evidence index mixes different fixture attempts")
         folder = root / folders.pop()
         if scenario == "catalog-deployment":
-            if not re.fullmatch(r"catalog-deployment-[a-f0-9]{32}", folder.name):
+            if (not re.fullmatch(r"catalog-deployment-[a-f0-9]{32}", folder.name)
+                    or (started.get("workload_plan_sha256")
+                        and folder.name != f"catalog-deployment-{started['attempt']}")):
                 raise ValueError("invalid catalog fixture attempt")
             detail = catalog(directory, folder, sources, started_at, closed_at)
         else:

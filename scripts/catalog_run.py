@@ -10,7 +10,8 @@ import sys
 
 from protected_run import child, evidence_file, execute, interrupt, lease_limit, review_digest
 from protected_stage import CATALOG_FREE_ADDRESSES
-from scenario import BUDGET_AMOUNT_USD, BUDGET_THRESHOLDS, ROOT, RUNS, digest, read, run_lock, write_once
+from scenario import BUDGET_AMOUNT_USD, BUDGET_THRESHOLDS, ROOT, RUNS, digest, lab_cost, read, run_lock, utc, write_once
+from workload_evidence import catalog, private
 import workload_plan
 
 STAGE = "catalog-free"
@@ -27,13 +28,15 @@ CHECKPOINTS = {
 }
 
 
-def version_receipts(binding, *, invoke=child, resolve=evidence_file):
+def version_receipts(binding, attempt=None, *, invoke=child, resolve=evidence_file):
     run = binding["run"]
-    result = invoke("catalog_deployment_fixture.py", "--run", run, timeout=lease_limit(binding, 480))
+    options = ("--attempt", attempt) if attempt is not None else ()
+    result = invoke("catalog_deployment_fixture.py", "--run", run, *options, timeout=lease_limit(binding, 480))
     root = ROOT / "evidence" / run
     folder = ROOT / result["evidence"]
     if (result["run"] != run or result["versions_verified"] != 2 or folder.parent != root
-            or not re.fullmatch(r"catalog-deployment-[a-f0-9]{32}", folder.name)):
+            or not re.fullmatch(r"catalog-deployment-[a-f0-9]{32}", folder.name)
+            or (attempt is not None and folder.name != f"catalog-deployment-{attempt}")):
         raise ValueError("fixture returned an unexpected evidence directory")
     evidence = {}
     for name, required in CHECKPOINTS.items():
@@ -43,6 +46,20 @@ def version_receipts(binding, *, invoke=child, resolve=evidence_file):
             raise ValueError(f"incomplete catalog checkpoint {name}")
         evidence[str(path.relative_to(root))] = digest(path)
     return evidence
+
+
+def collect_saved(binding, attempt, *, invoke=None):
+    run = binding["run"]
+    directory = RUNS / run
+    root = ROOT / "evidence" / run
+    folder = root / f"catalog-deployment-{attempt}"
+    starting = private(directory / "catalog-deployment" / "started.json")
+    if starting["run"] != run or starting["attempt"] != attempt:
+        raise ValueError("catalog receipts belong to a different attempt")
+    files = {f"{folder.name}/{name}": evidence_file(root, folder / name) for name in CHECKPOINTS}
+    catalog(directory, folder, {key: private(path) for key, path in files.items()},
+            lab_cost.timestamp(starting["started_utc"]), utc())
+    return {key: digest(path) for key, path in files.items()}
 
 
 def budget_is_verified(budget):
@@ -84,12 +101,16 @@ def main(argv):
     parser = argparse.ArgumentParser(prog="scenario.py catalog-deployment", description=__doc__)
     parser.add_argument("--run", required=True)
     parser.add_argument("--budget-plan-sha256", help="Reviewed budget plan digest if the budget has yet to be applied")
+    parser.add_argument("--resume-evidence", action="store_true", help="collect saved checkpoints and tear down")
     workload_plan.arguments(parser)
     args = parser.parse_args(argv)
     if not re.fullmatch(r"eg-[0-9a-f]{12}", args.run):
         parser.error("invalid run alias")
     if args.budget_plan_sha256 is not None and not re.fullmatch(r"[a-f0-9]{64}", args.budget_plan_sha256):
         parser.error("invalid budget plan digest")
+    if args.resume_evidence and (args.apply or args.plan_sha256 or args.residual_cost_owner
+                                 or args.budget_plan_sha256):
+        parser.error("evidence resume does not accept workload or budget approval")
     if args.apply and not sys.stdin.isatty():
         parser.error("use a terminal to review the catalog plan")
     directory = RUNS / args.run
@@ -100,6 +121,14 @@ def main(argv):
         if binding["run"] != args.run:
             raise ValueError("run binding mismatch")
         lease_limit(binding, 1)
+        if args.resume_evidence:
+            with run_lock(journal):
+                plan = workload_plan.resume_plan(directory, "catalog-deployment", binding, "api-center-free")
+                result = execute(binding, journal, resume=True, resume_collect=collect_saved,
+                                 approved_plan_sha256=plan["plan_sha256"])
+            print(json.dumps({"run": result["run"], "catalog_evidence_files": result["linked_evidence"],
+                              "teardown_verified": result["teardown_verified"]} | workload_plan.closeout(plan, journal)))
+            return 0
         budget_exists = (directory / "budget.json").is_file()
         if budget_exists == (args.budget_plan_sha256 is not None):
             raise ValueError("supply a reviewed digest only when the budget has yet to be applied")
@@ -122,7 +151,7 @@ def main(argv):
             workload_plan.record(journal, plan)
             result = execute(binding, journal,
                              provision=lambda: provision(binding, journal, args.budget_plan_sha256),
-                             replay=lambda bound, _attempt: version_receipts(bound))
+                             replay=version_receipts, approved_plan_sha256=plan["plan_sha256"])
         print(json.dumps({"run": result["run"], "catalog_evidence_files": result["linked_evidence"],
                           "teardown_verified": result["teardown_verified"]} | workload_plan.closeout(plan, journal)))
         return 0

@@ -125,6 +125,18 @@ def approved_plan(directory, scenario):
     return plan
 
 
+def resume_plan(directory, scenario, binding, profile):
+    journal = directory / scenario
+    if any(path.exists() or path.is_symlink() for path in
+           (directory / "cleanup.json", journal / "teardown-started.json", journal / "recovery-started.json")):
+        raise ValueError("cleanup started. Verify its receipts or rerun scoped cleanup")
+    plan = approved_plan(directory, scenario)
+    if (read(directory / "binding.json") != binding or plan["profile"] != profile
+            or any(plan[field] != binding[field] for field in ("tenant_id", "subscription_id", "region", "expires_at"))):
+        raise ValueError("evidence resume differs from the original workload binding")
+    return plan
+
+
 def report(directory, scenario, cost_receipt=None):
     journal = directory / scenario
     plan = approved_plan(directory, scenario)

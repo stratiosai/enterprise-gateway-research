@@ -316,3 +316,12 @@ The command refuses a replacement index when the original is present. It rehashe
 This path verified private copies of the saved protected-read and Free API Center runs, covering 19 and six sources respectively. A synthetic network packet yielded the expected private 200 and public 403 after its final verifier file was removed. The same test refused recovery when the private observation was removed. The original archives were preserved. The review replayed no requests and made no Azure calls.
 
 For a protected-read run interrupted before teardown, the live collection recovery command is `python3 scripts/scenario.py protected-read --run "$RUN" --resume-evidence`. It uses the attempt saved before replay, verifies the original workload approval and target binding, requires an active lease, and uses the saved probe. It can query Azure records and diagnostics and will invoke scoped teardown after the collection attempt. If the journal predates the approval binding or the lease has expired, use the scoped cleanup procedure for an open lab and review any surviving evidence offline after closeout. The guarded resume was exercised with local fixtures and mocked cloud calls.
+
+Private-network and Free API Center support the same collection-and-teardown workflow for new attempts with an approved workload digest in `started.json`.
+
+```sh
+python3 scripts/scenario.py network-private --run "$RUN" --resume-evidence
+python3 scripts/scenario.py catalog-deployment --run "$RUN" --resume-evidence
+```
+
+Run only the command for the original workload and use its still-active lease. Network resume validates the original binding and three observed network results. It can regenerate the final verifier receipt if collection stopped before that receipt was written. API Center resume requires the fixture marker and all six checkpoints from the same catalog attempt, including both version withdrawals. Neither collector runs another network probe or changes API Center publication. The compound runner invokes scoped Azure teardown after the collection attempt, even if a source is missing. Use `workload-evidence` to review a closed run without Azure. Both collectors were verified locally with saved fixtures. The live interrupted-run test remains open.

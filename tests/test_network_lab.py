@@ -13,6 +13,7 @@ spec = importlib.util.spec_from_file_location("network_guest_probe", ROOT / "inf
 guest = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(guest)
 
+import network_run
 from network_run import deploy
 from protected_stage import (
     ALTERNATE_NETWORK_VM, EDGE_PROFILE, EDGE_STAGE, NETWORK_PROFILE, NETWORK_STAGES, edge_feature_preflight,
@@ -180,6 +181,20 @@ class NetworkLabTest(TestCase):
                 recovered.write_text(json.dumps(partial))
                 with self.assertRaisesRegex(ValueError, "all three original observations"):
                     recover()
+
+                with (patch.object(network_run, "ROOT", root), patch.object(network_run, "RUNS", runs),
+                      patch.object(network_run, "utc", return_value=datetime.fromisoformat(cleanup["utc"]))):
+                    observer = Mock(side_effect=AssertionError("a probe would have been repeated"))
+                    self.assertEqual(len(network_run.collect_saved(self.manifest, attempt, invoke=observer)), 5)
+                    saved = json.loads(result.read_text())
+                    self.assertEqual(saved["observed"], observations)
+                    self.assertTrue(saved["reconstructed_from_saved_observations"])
+                    reindex()
+                    self.assertTrue(review()["observed"]["verification_reconstructed_offline"])
+                    (folder / "private.json").unlink()
+                    with self.assertRaisesRegex(ValueError, "inside the private run"):
+                        network_run.collect_saved(self.manifest, attempt, invoke=observer)
+                    observer.assert_not_called()
 
     def test_vm_receipt_requires_same_nonce_and_fresh_run(self):
         now = datetime.now(timezone.utc)
