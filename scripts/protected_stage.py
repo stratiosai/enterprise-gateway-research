@@ -1,6 +1,7 @@
 """Review and apply a cost-gated stage of a disposable gateway run."""
 import argparse
 import json
+from hashlib import sha256
 import os
 from pathlib import Path
 import re
@@ -14,8 +15,9 @@ from ipaddress import ip_network
 import lab_cost
 from federation import CLIENTS
 import sentinel_fixture
+from receipt_signatures import bounded_file, unique_json
 from scenario import (
-    ROOT, RUNS, az, budget_scope, command, digest, group_exists, guid, read, rg_scope,
+    ROOT, RUNS, az, budget_scope, checkpoint_once, command, digest, group_exists, guid, read, rg_scope,
     provider_override, run_lock, run_tags, utc, verify_account, verify_budget, write_once,
 )
 
@@ -1194,6 +1196,36 @@ def cleanup_stages(directory, manifest):
     result["workload_stages_deleted"] = completed
     return result
 
+def stage_cleanup_receipt(directory, result=None):
+    """Pin scoped cleanup before the stage subprocess hands its result to the caller."""
+    marker = directory / "stage-cleanup.json"
+    binding = bounded_file(directory / "binding.json", 2 * 1024 * 1024, private=True)
+    foundation = bounded_file(directory / "cleanup.json", 2 * 1024 * 1024, private=True)
+    scope = {"run": directory.name, "binding_sha256": sha256(binding).hexdigest(),
+             "foundation_sha256": sha256(foundation).hexdigest()}
+    saved_foundation = unique_json(foundation)
+    if any(saved_foundation.get(key) is not True for key in ("group_absent", "state_empty")):
+        raise ValueError("foundation cleanup did not verify group absence and empty state")
+    create = result is not None and not (marker.exists() or marker.is_symlink())
+    if create:
+        if any(result.get(key) is not True for key in ("group_absent", "state_empty")):
+            raise ValueError("scoped cleanup did not verify group absence and empty state")
+        saved = scope | {"verified_utc": result["utc"], "workload_stages_deleted": result["workload_stages_deleted"]}
+    else:
+        saved = unique_json(bounded_file(marker, 2 * 1024 * 1024, private=True))
+    stages = saved["workload_stages_deleted"]
+    allowed = {"catalog-free", "sentinel-fixture", "detach", "runtime", "gateway", "identity", "network"}
+    if (any(saved[key] != value for key, value in scope.items())
+            or not lab_cost.timestamp(saved_foundation["utc"]) <= lab_cost.timestamp(saved["verified_utc"]) <= utc()
+            or not isinstance(stages, list) or len(stages) != len(set(stages)) or bool(set(stages) - allowed)):
+        raise ValueError("scoped teardown receipt differs from the bound run or foundation")
+    if create:
+        checkpoint_once(marker, saved)
+    return {"group_absent": True, "state_empty": True, "utc": saved_foundation["utc"],
+            "workload_stages_deleted": stages, "scoped_verified_utc": saved["verified_utc"],
+            "scoped_receipt_sha256": digest(marker)}
+
+
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
@@ -1228,7 +1260,7 @@ def main():
                 bind_cost(directory, manifest, args.estimate, args.ceiling_usd, args.profile)
                 result = {"cost_binding_created": True}
             elif args.action == "cleanup":
-                result = cleanup_stages(directory, manifest)
+                result = stage_cleanup_receipt(directory, cleanup_stages(directory, manifest))
             elif args.action == "release-unused-cost":
                 federation_boundary(manifest)
                 result = release_unused_cost(directory, manifest)

@@ -138,6 +138,52 @@ class WorkloadPlanTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "recovery has started"):
             workload_plan.record(journal, plan)
 
+    def test_local_recovery_requires_scoped_and_directory_cleanup_without_cloud_calls(self):
+        scenario = "protected-read"
+        journal = self.run / scenario
+        journal.mkdir(mode=0o700)
+        with patch.object(workload_plan, "cost_check", return_value="4.80"):
+            plan = workload_plan.build(self.run, self.binding, scenario, protected_run.PROFILE, ("replay",), OWNER, {})
+        workload_plan.record(journal, plan)
+        save(journal / "started.json", {"run": RUN, "attempt": "a" * 32, "started_utc": utc().isoformat()})
+        foundation = self.run / "cleanup.json"
+        teardown = {"state_empty": True, "group_absent": True, "utc": utc().isoformat()}
+        save(foundation, teardown)
+
+        def no_cloud(*args, **kwargs):
+            self.fail("local closeout must not call Azure or directory cleanup")
+
+        def recover():
+            return workload_plan.recover(self.run, scenario, invoke=no_cloud, local_only=True)
+
+        with self.assertRaises(FileNotFoundError):
+            recover()
+        self.assertFalse((journal / "teardown.json").exists())
+        stage_result = teardown | {"workload_stages_deleted": ["runtime", "gateway", "identity"]}
+        scoped = workload_plan.stage_cleanup_receipt(self.run, stage_result)
+        subjects = self.run / "subjects"
+        subjects.mkdir(mode=0o700)
+        save(subjects / "intent.json", {"run": RUN})
+        with self.assertRaises(FileNotFoundError):
+            recover()
+        self.assertFalse((journal / "teardown.json").exists())
+        save(subjects / "cleanup.json", {"run": RUN, "active_subjects_remaining": 0,
+                                          "local_credential_files_removed": True})
+        save(foundation, teardown | {"utc": utc().isoformat()})
+        with self.assertRaisesRegex(ValueError, "differs from the bound run or foundation"):
+            recover()
+        self.assertFalse((journal / "teardown.json").exists())
+        save(foundation, teardown)
+        closeout = recover()
+        self.assertTrue(closeout["teardown_verified"])
+        self.assertFalse(closeout["evidence_index_present"])
+        self.assertEqual(json.loads((journal / "teardown.json").read_text()), scoped)
+        self.assertEqual(recover(), closeout)
+        self.assertFalse((journal / "recovery-started.json").exists())
+        (self.run / "stage-cleanup.json").unlink()
+        with self.assertRaises(FileNotFoundError):
+            recover()
+
     def test_staged_inputs_use_the_pinned_private_bytes(self):
         journal = self.run / "catalog-deployment"
         journal.mkdir(mode=0o700)

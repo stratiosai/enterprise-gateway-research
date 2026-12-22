@@ -9,8 +9,8 @@ import re
 import subprocess
 from tempfile import NamedTemporaryFile
 
-from protected_stage import cost_check
-from receipt_signatures import bounded_file
+from protected_stage import cost_check, stage_cleanup_receipt
+from receipt_signatures import bounded_file, unique_json
 from scenario import BUDGET_AMOUNT_USD, BUDGET_THRESHOLDS, RUNS, checkpoint_once, guid, lab_cost, read, run_lock, utc
 
 SCENARIOS = ("protected-read", "network-private", "catalog-deployment")
@@ -137,6 +137,18 @@ def resume_plan(directory, scenario, binding, profile):
     return plan
 
 
+def verify_subject_cleanup(directory):
+    subjects = directory / "subjects"
+    intent = subjects / "intent.json"
+    if intent.exists() or intent.is_symlink():
+        payload = unique_json(bounded_file(subjects / "cleanup.json", 2 * 1024 * 1024, private=True))
+        removed = payload["active_subjects_remaining"]
+        if (payload["run"] != directory.name or type(removed) is not int or removed != 0
+                or payload["local_credential_files_removed"] is not True
+                or any(subjects.glob("credential-*.json"))):
+            raise ValueError("disposable subject cleanup is incomplete")
+
+
 def report(directory, scenario, cost_receipt=None):
     journal = directory / scenario
     plan = approved_plan(directory, scenario)
@@ -145,11 +157,12 @@ def report(directory, scenario, cost_receipt=None):
     if (teardown["group_absent"] is not True or teardown["state_empty"] is not True
             or any(cleanup.get(key) != teardown[key] for key in ("group_absent", "state_empty", "utc"))):
         raise ValueError("no matching verified workload and foundation teardown")
-    subjects = directory / "subjects"
-    if (subjects / "intent.json").exists() and read(subjects / "cleanup.json")["active_subjects_remaining"] != 0:
-        raise ValueError("disposable subject cleanup is incomplete")
+    if "scoped_receipt_sha256" in teardown and teardown != stage_cleanup_receipt(directory):
+        raise ValueError("workload teardown differs from its scoped cleanup receipt")
+    verify_subject_cleanup(directory)
     result = closeout(plan, journal) | {"run": plan["run"], "teardown_verified": True,
-                                       "teardown_utc": teardown["utc"], "cost_observed_at": None}
+                                       "teardown_utc": teardown["utc"], "cost_observed_at": None,
+                                       "evidence_index_present": (journal / "evidence.json").is_file()}
     if cost_receipt is not None:
         bill = read(cost_receipt)
         line = bill["runs"][plan["run"]]
@@ -162,23 +175,33 @@ def report(directory, scenario, cost_receipt=None):
     return result
 
 
-def recover(directory, scenario, *, invoke):
+def recover(directory, scenario, *, invoke=None, local_only=False):
     journal = directory / scenario
     with run_lock(journal):
         plan = approved_plan(directory, scenario)
         marker = journal / "recovery-started.json"
-        if not marker.exists():
+        if not local_only and not marker.exists():
             checkpoint_once(marker, {"run": plan["run"], "utc": utc().isoformat()})
+        if local_only:
+            verify_subject_cleanup(directory)
         saved = journal / "teardown.json"
-        if not saved.exists():
-            result = invoke("protected_stage.py", "cleanup", "--run", plan["run"], timeout=2400)
+        if not (saved.exists() or saved.is_symlink()):
+            scoped = directory / "stage-cleanup.json"
+            if local_only or scoped.exists() or scoped.is_symlink():
+                result = stage_cleanup_receipt(directory)
+            else:
+                result = invoke("protected_stage.py", "cleanup", "--run", plan["run"], timeout=2400)
             foundation = read(directory / "cleanup.json")
+            started = journal / "started.json"
             if (result["group_absent"] is not True or result["state_empty"] is not True
-                    or foundation["group_absent"] is not True or foundation["state_empty"] is not True):
-                raise ValueError("recovery did not verify empty state and resource-group absence")
-            checkpoint_once(saved, result | {"utc": foundation["utc"]})
+                    or foundation["group_absent"] is not True or foundation["state_empty"] is not True
+                    or result["utc"] != foundation["utc"]
+                    or (started.is_file() and lab_cost.timestamp(foundation["utc"])
+                        < lab_cost.timestamp(read(started)["started_utc"]))):
+                raise ValueError("recovery did not verify teardown for this attempt")
+            checkpoint_once(saved, result)
         subjects = directory / "subjects"
-        if (subjects / "intent.json").exists() and not (subjects / "cleanup.json").exists():
+        if not local_only and (subjects / "intent.json").exists() and not (subjects / "cleanup.json").exists():
             removed = invoke("protected_subjects.py", "cleanup", "--run", plan["run"], timeout=180)
             if removed["run"] != plan["run"] or removed["active_subjects_remaining"] != 0:
                 raise ValueError("recovery did not verify synthetic account cleanup")
@@ -190,7 +213,9 @@ def main(argv, *, cleanup=False):
     parser = argparse.ArgumentParser(prog=f"scenario.py {action}")
     parser.add_argument("--run", required=True)
     parser.add_argument("--scenario", required=True, choices=SCENARIOS)
-    if not cleanup:
+    if cleanup:
+        parser.add_argument("--local-only", action="store_true", help="restore closeout from verified local cleanup receipts")
+    else:
         parser.add_argument("--cost-receipt", type=Path, help="saved campaign_cost.py report when available")
     args = parser.parse_args(argv)
     if not re.fullmatch(r"eg-[0-9a-f]{12}", args.run):
@@ -198,7 +223,7 @@ def main(argv, *, cleanup=False):
     try:
         if cleanup:
             from protected_run import child
-            result = recover(RUNS / args.run, args.scenario, invoke=child)
+            result = recover(RUNS / args.run, args.scenario, invoke=child, local_only=args.local_only)
         else:
             result = report(RUNS / args.run, args.scenario, args.cost_receipt)
         print(json.dumps(result))

@@ -259,7 +259,7 @@ def cleanup(work, directory, manifest, *, settling_ids=frozenset(), settling_att
         raise ValueError("teardown is incomplete; preserve the private state for recovery")
     receipt = {"group_absent": True, "state_empty": True, "utc": utc().isoformat()}
     if not (directory / "cleanup.json").exists():
-        write_once(directory / "cleanup.json", receipt)
+        checkpoint_once(directory / "cleanup.json", receipt)
     return receipt
 
 
