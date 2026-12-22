@@ -311,6 +311,15 @@ def main():
     if sys.argv[1:2] == ["write-lifecycle"]:
         from write_lifecycle import main as write_lifecycle
         return write_lifecycle(sys.argv[2:])
+    if sys.argv[1:2] == ["governance"]:
+        from governance_replay import main as governance
+        return governance(sys.argv[2:])
+    if sys.argv[1:2] == ["revocation"]:
+        from revocation_replay import main as revocation
+        return revocation(sys.argv[2:])
+    if sys.argv[1:2] == ["agent-audit"]:
+        from agent_audit_review import main as agent_audit
+        return agent_audit(sys.argv[2:])
     if sys.argv[1:2] == ["cleanup-inventory"]:
         from cleanup_inventory import main as cleanup_inventory
         return cleanup_inventory(sys.argv[2:])

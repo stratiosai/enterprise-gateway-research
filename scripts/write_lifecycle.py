@@ -1,35 +1,20 @@
 """Run the synthetic write and offboarding proof on local services."""
 
-import argparse
-from datetime import timedelta
 from hashlib import sha256
-import json
-from pathlib import Path
-import re
-import signal
-from tempfile import TemporaryDirectory
 
 from lifecycle import audit
+import local_scenario
 from receipt_signatures import bounded_file, unique_json
-from scenario import ROOT, checkpoint_once, digest, lab_cost, run_lock, utc
-from workload_plan import verify_approval
+from scenario import ROOT, lab_cost
 
 FIXTURE = ROOT / "examples" / "lifecycle-inventory.json"
 FINDINGS = {"orphaned_routes": 1, "stale_grants": 2, "stale_group_links": 1}
 
 
 def plan(run, expires_at, inventory):
-    now = utc()
-    expiry = lab_cost.timestamp(expires_at)
-    if not re.fullmatch(r"eg-[0-9a-f]{12}", run) or not now < expiry <= now + timedelta(hours=8):
-        raise ValueError("use a run alias and a UTC expiry within eight hours")
-    body = {"run": run, "scenario": "write-lifecycle", "profile": "local", "expires_at": expiry.isoformat(),
-            "estimated_usd": "0", "cost_ceiling_usd": "0", "cloud_evidence": False,
-            "inventory_sha256": sha256(inventory).hexdigest(),
-            "stages": ["approved-write", "offboarding-replay", "synthetic-inventory"]}
-    checksum = sha256(json.dumps(body, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-    return body | {"plan_sha256": checksum}
-
+    return local_scenario.plan(run, expires_at, "write-lifecycle",
+                               ("approved-write", "offboarding-replay", "synthetic-inventory"),
+                               inventory_sha256=sha256(inventory).hexdigest())
 
 def reconcile_inventory(inventory):
     document = unique_json(inventory)
@@ -52,62 +37,28 @@ def reconcile_inventory(inventory):
     return {"before": before, "after": after, "preserved_grants": ["control-grant"], "cloud_evidence": False}
 
 
-def execute(folder, approved, inventory):
-    from lifecycle_replay import replay as replay_offboarding
-    from write_replay import replay as replay_write
+NAMES = ("write.json", "offboarding.json", "inventory.json")
 
-    if (folder / "plan.json").exists():
-        raise ValueError("local workload was already attempted. Use a fresh run alias")
-    checkpoint_once(folder / "plan.json", approved)
-    work = None
-    try:
-        with TemporaryDirectory(prefix="gateway-write-lifecycle-") as path:
-            work = Path(path)
-            checkpoints = (
-                ("write.json", lambda: replay_write(work / "approvals.sqlite3")),
-                ("offboarding.json", lambda: replay_offboarding(work)),
-                ("inventory.json", lambda: reconcile_inventory(inventory)),
-            )
-            for name, run_step in checkpoints:
-                if lab_cost.timestamp(approved["expires_at"]) <= utc():
-                    raise ValueError("local workload lease expired before the next step")
-                checkpoint_once(folder / name, run_step())
-    finally:
-        cleanup = {"scratch_removed": work is None or not work.exists(), "azure_resources_created": 0}
-        checkpoint_once(folder / "cleanup.json", cleanup)
-    receipt = {"run": approved["run"], "cloud_evidence": False, "azure_resources_created": 0,
-               "scratch_removed": cleanup["scratch_removed"], "actual_cost_usd": "0",
-               "sha256": {name: digest(folder / name) for name, _ in checkpoints}}
-    if not receipt["scratch_removed"]:
-        raise ValueError("local scratch stores remain")
-    checkpoint_once(folder / "complete.json", receipt)
-    return receipt
+
+def checkpoints(inventory):
+    def write(work):
+        from write_replay import replay
+        return replay(work / "approvals.sqlite3")
+
+    def offboarding(work):
+        from lifecycle_replay import replay
+        return replay(work)
+
+    return tuple(zip(NAMES, (write, offboarding, lambda _: reconcile_inventory(inventory)), strict=True))
+
+
+def execute(folder, approved, inventory):
+    return local_scenario.execute(folder, approved, checkpoints(inventory))
 
 
 def main(argv):
-    from protected_run import interrupt
-
-    parser = argparse.ArgumentParser(prog="scenario.py write-lifecycle", description=__doc__)
-    parser.add_argument("--run", required=True)
-    parser.add_argument("--expires-at", required=True)
-    parser.add_argument("--apply", action="store_true")
-    parser.add_argument("--plan-sha256")
-    args = parser.parse_args(argv)
-    previous = signal.signal(signal.SIGTERM, interrupt)
-    try:
+    def prepare(args):
         inventory = bounded_file(FIXTURE, 4_000_000)
-        approved = plan(args.run, args.expires_at, inventory)
-        verify_approval(args, approved)
-        if not args.apply:
-            print(json.dumps(approved))
-            return 0
-        folder = ROOT / "evidence" / f"local-write-lifecycle-{args.run}"
-        with run_lock(folder):
-            print(json.dumps(execute(folder, approved, inventory)))
-        return 0
-    except KeyboardInterrupt:
-        return 130
-    except (OSError, ValueError, TypeError, RuntimeError, KeyError, AttributeError) as error:
-        parser.exit(2, f"Local write and lifecycle proof stopped: {error}\n")
-    finally:
-        signal.signal(signal.SIGTERM, previous)
+        return plan(args.run, args.expires_at, inventory), checkpoints(inventory)
+
+    return local_scenario.main(argv, scenario="write-lifecycle", names=NAMES, prepare=prepare)

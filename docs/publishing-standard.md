@@ -108,3 +108,18 @@ The same command sequence can be used in a GitLab validation job. Revalidate the
 Apply the offline `check` command to each proposed child policy XML. The team profile requires one empty, leading `<base />` in each of the inbound, backend, outbound and on-error sections. APIM uses that placement to apply the parent controls before the team's policies. The check rejects a missing, reordered, nested or duplicated element. The guarded publisher repeats the check when comparing the team's proposal with its last reviewed policy and the current APIM readback. A security-owned whole-server block retains its leading position. [APIM policy scopes and inheritance](https://learn.microsoft.com/en-us/azure/api-management/api-management-howto-policies) · [Policy publication and rollback](suspension.md#protect-a-gateway-owned-block-during-publication)
 
 During a live review, calculate the effective policy at the operation that carries traffic. Confirm which parent scopes apply to the actual caller and subscription type, then capture a denied request and an authorized request against that effective policy. Route-level inheritance and runtime authorization each have their own evidence gate. [View effective APIM policy](https://learn.microsoft.com/en-us/azure/api-management/set-edit-policies)
+## Run the offline governance scenario
+
+Use a fresh `eg-<12 lowercase hex digits>` alias and a UTC expiry within eight hours. Install the [publishing dependencies](../scripts/requirements-publishing.txt) before running the scenario. The first command prints the offline plan. Apply the same plan by supplying its reviewed digest. Verify the saved packet without replaying the scenario.
+
+```sh
+python3 scripts/scenario.py governance --run "$RUN" --expires-at "$EXPIRES_AT"
+python3 scripts/scenario.py governance --run "$RUN" --expires-at "$EXPIRES_AT" \
+  --apply --plan-sha256 "$REVIEWED_WORKLOAD_SHA"
+python3 scripts/scenario.py governance --run "$RUN" --verify-evidence \
+  --plan-sha256 "$REVIEWED_WORKLOAD_SHA"
+```
+
+Run `eg-04f3b1d3787f` used the existing manifest, policy, discovery and API Center verifiers. The fixture refused a cross-team backend, expanded callers, missing inheritance, unrecognized policy drift, an unapproved tool and a changed tool schema. Synthetic APIM and API Center observations matched revisions 1 and 2 and the rollback to revision 1. The catalog check detected the stale advertised route and verified its removal while retaining the control asset.
+
+The run saved four verified evidence files under `evidence/local-governance-<run>/` and removed its scratch directory. It used no Azure resources. Live team permissions, API Center reader access, protected invocation, and actual source and catalog rollout remain separate acceptance work.

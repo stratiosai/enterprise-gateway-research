@@ -35,6 +35,8 @@ Run `eg-0ab8f2f12d56` committed one write despite a lost response and concurrent
 
 The local journal retains the plan, three hashed source receipts and verified scratch cleanup under `evidence/local-write-lifecycle-<run>/`. An invalid plan digest was refused before the journal was created, and a repeat with the completed alias was refused. The run used no Azure resources. Live approval issuance, directory changes and fresh cloud session checks remain open.
 
+Rehash the completed packet without opening its local listeners again with `python3 scripts/scenario.py write-lifecycle --run "$RUN" --verify-evidence --plan-sha256 "$REVIEWED_WORKLOAD_SHA"`.
+
 ## Collect the operator inventory
 
 1. Start with the approved route contract, ownership register and identity grant approvals. Include each route, expected owner, delegated approval expiry, entitlement sponsor, client, principal and permission. Use stable IDs from the approved systems.

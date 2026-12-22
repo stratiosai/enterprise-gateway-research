@@ -2,11 +2,15 @@ from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import sys
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
 from uuid import uuid4
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from agent_audit import audit_projection, reconcile
+from agent_audit_review import prepare
+from scenario import checkpoint_once, utc
 
 
 class AgentAuditTests(unittest.TestCase):
@@ -37,6 +41,27 @@ class AgentAuditTests(unittest.TestCase):
 
     def links(self, dependencies=()):
         return reconcile(self.binding, [self.gateway], self.audit, dependencies)["links"]
+
+    def test_offline_review_pins_sources_and_preserves_contextual_gap(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            paths = {name: root / f"{name}.json" for name in ("binding", "gateway", "audit")}
+            gateway = self.gateway | {"http_parent_id": None}
+            for name, data in {"binding": self.binding, "gateway": {"gateway": [gateway]},
+                               "audit": self.audit}.items():
+                checkpoint_once(paths[name], data)
+            args = SimpleNamespace(run="eg-778899aabbcc", expires_at=(utc() + timedelta(minutes=10)).isoformat(),
+                                   dependencies=None, **paths)
+            plan, ((_, review),) = prepare(args)
+            result = review(root)
+            self.assertEqual(result["source_sha256"], plan["source_sha256"])
+            self.assertEqual(result["counts"], {"contextual": 1})
+            self.assertEqual(result["matched_denials"], 0)
+            self.assertFalse(result["technical_join_complete"])
+            paths["audit"].write_text("[]")
+            changed, _ = prepare(args)
+            self.assertNotEqual(changed["plan_sha256"], plan["plan_sha256"])
+            self.assertEqual(review(root), result)
 
     def dependency_chain(self):
         resource = (f"/subscriptions/{uuid4()}/resourceGroups/rg-lab"

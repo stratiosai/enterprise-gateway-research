@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import catalog_run
+import local_scenario
 import network_run
 import protected_run
 from scenario import utc
@@ -30,7 +31,7 @@ class WorkloadPlanTest(unittest.TestCase):
     def setUp(self):
         folder = TemporaryDirectory()
         self.addCleanup(folder.cleanup)
-        self.root = Path(folder.name)
+        self.root = Path(folder.name).resolve()
         self.run = self.root / RUN
         self.run.mkdir(mode=0o700)
         self.binding = {
@@ -168,3 +169,22 @@ class WorkloadPlanTest(unittest.TestCase):
         self.assertFalse((journal / "complete.json").exists())
         self.assertTrue(json.loads((journal / "cleanup.json").read_text())["scratch_removed"])
         self.assertEqual(json.loads((journal / "plan.json").read_text()), approved)
+
+    def test_local_evidence_rehash_refuses_tampering_and_links(self):
+        journal = self.root / "local-governance"
+        journal.mkdir(mode=0o700)
+        approved = local_scenario.plan(RUN, self.binding["expires_at"], "governance", ("fixture",))
+        local_scenario.execute(journal, approved, (("fixture.json", lambda _: {"allowed": True}),))
+
+        def verify():
+            return local_scenario.verify(journal, RUN, "governance", approved["plan_sha256"], ("fixture.json",))
+
+        self.assertTrue(verify()["evidence_verified"])
+        evidence = journal / "fixture.json"
+        save(evidence, {"allowed": False})
+        with self.assertRaisesRegex(ValueError, "differs from the completed receipt"):
+            verify()
+        evidence.unlink()
+        evidence.symlink_to(self.inputs)
+        with self.assertRaises(OSError):
+            verify()

@@ -96,3 +96,19 @@ python3 scripts/guard_policy.py hold-check --run "$RUN" --api-id "$API_ID" --out
 ```
 
 Local tests cover stale ETags, block preservation on a retried release, unknown drift refusal, same-session enforcement, and client and server scoping across Catalog and the federation fixture. Live Agent 365 integration, actual APIM ETags, storage role propagation, identity grant removal and timed two-gateway enforcement remain open.
+
+## Run the offline revocation scenario
+
+Use a fresh `eg-<12 lowercase hex digits>` alias and a UTC expiry within eight hours. Install the service dependencies, then review the local plan before applying it.
+
+```sh
+python3 scripts/scenario.py revocation --run "$RUN" --expires-at "$EXPIRES_AT"
+python3 scripts/scenario.py revocation --run "$RUN" --expires-at "$EXPIRES_AT" \
+  --apply --plan-sha256 "$REVIEWED_WORKLOAD_SHA"
+python3 scripts/scenario.py revocation --run "$RUN" --verify-evidence \
+  --plan-sha256 "$REVIEWED_WORKLOAD_SHA"
+```
+
+In run `eg-1d418407fa84`, the synthetic gateway refused the stale publisher plan after a block changed its revision. A refreshed publication and a rollback both preserved the gateway block and the backend hold. The unrelated backend check stayed clear. The fixture release restored the affected backend decision. The saved snapshots and conditional publication receipts also passed the policy-race verifier offline.
+
+The run used no Azure resources. The synthetic backend check resolves suspension state locally. Live Agent 365 policy writes, the authorized operator handoffs, both gateway paths, and timed request enforcement still require live evidence.

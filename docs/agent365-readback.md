@@ -184,3 +184,17 @@ python3 scripts/tooling_gateway.py verify --binding "$PRIVATE_BYO_BINDING" \
 ```
 
 Microsoft's documented hunting example identifies Tooling Gateway execution with `ExecuteToolByGateway`. The query helps find candidates. If the two source exports do not expose a common native request ID or exact trace and span, leave correlation open. A tool name, nearby timestamp or shared trace by itself cannot establish traversal. Remove only the owned test registration through the owner workflow and close any remote endpoint and credential separately. [Defender Tooling Gateway activity and registration removal](https://learn.microsoft.com/en-us/microsoft-agent-365/admin/manage-byo-mcp-server#monitor-and-observe-mcp-server-activity)
+
+## Run the offline agent audit review
+
+Keep the approved binding and projected APIM, audit and optional dependency inputs in private files. Supply a fresh review alias so multiple review attempts can reference the original source run without modifying it. The offline plan binds each source digest. No collection or tenant operation runs.
+
+```sh
+python3 scripts/scenario.py agent-audit --run "$REVIEW_RUN" --expires-at "$EXPIRES_AT" \
+  --binding "$AUDIT_BINDING" --gateway "$APIM_PROJECTION" --audit "$AUDIT_PROJECTION" \
+  --dependencies "$DEPENDENCY_PROJECTION"
+```
+
+Omit `--dependencies` when the approved packet lacks that projection. Repeat with `--apply --plan-sha256 "$REVIEWED_WORKLOAD_SHA"` to reconcile the saved inputs, then run `agent-audit --run "$REVIEW_RUN" --verify-evidence --plan-sha256 "$REVIEWED_WORKLOAD_SHA"` to rehash the resulting receipt without replay. Retain the approved source files separately so another operator can reconstruct the result.
+
+Synthetic review `eg-358d4910de87` matched one allow and one denial. A third request shared the trace ID but lacked a parent span and remained contextual. The receipt retains the gap and reports the technical join as incomplete. The review used no Azure resources. Real Agent 365 and Purview source collection, restricted-reader validation and independent source attestation remain open.
