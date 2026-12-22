@@ -124,6 +124,16 @@ class ProtectedEvidenceTest(unittest.TestCase):
                     sources["gateway_logs"][2]["sent_backend"] = True
                 protected_evidence.match(self.probe, **sources)
 
+    def test_rejects_unmatched_rows_from_each_required_request_source(self):
+        keys = {"gateway_logs": "rid", "traces": "rid", "catalog_logs": "gateway_request",
+                "records": "request_id"}
+        for source, key in keys.items():
+            with self.subTest(source=source):
+                payload = copy.deepcopy(self.sources)
+                payload[source].append(payload[source][0] | {key: str(uuid4())})
+                with self.assertRaisesRegex(ValueError, "unmatched"):
+                    protected_evidence.match(self.probe, **payload)
+
     def test_span_join_is_exact_and_preserves_status_only_cases(self):
         traces = self.sources["traces"]
         traces[1]["operation"] = traces[0]["operation"]

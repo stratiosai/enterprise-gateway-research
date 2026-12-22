@@ -205,6 +205,7 @@ Start at the first unchecked, executable task below. Build and demonstrate the s
   - [x] Add collection-only resume and scoped scratch cleanup to the seven local scenario lanes. Rehearse a real local recovery scenario interrupted at closeout and refuse altered or incomplete receipts without restarting the scenario. [Local recovery and cleanup](docs/local-proof.md#resume-a-local-scenario-after-interruption)
   - [x] Reverify the seven saved local lanes and all three saved compound workloads in one offline pass. For the original Azure private-network run, verify its five indexed receipts and their original binding and control files. [Original network review](docs/local-proof.md#review-the-original-live-private-network-evidence)
   - [x] Add plan-first test-only replay for fully staged protected-read, private-network and Free API Center runs. Verify locally that it binds the original stage receipts and inputs, rejects missing or changed stages, and passes no deployment callback. [Test a staged workload](#test-an-already-staged-workload)
+  - [x] Report named assertions and outstanding checks for each reviewed compound archive. Reject unmatched protected-read rows in every required request source and reverify the original 26-file reviewer packet. [Workload evidence review](#review-a-workload-plan-and-read-its-closeout)
   - [ ] Verify the three guarded resume commands and the scoped teardown checkpoint against interrupted live collection after deployment is authorized. Keep the owning milestone's Azure runtime, tenant and independent review gates open.
 
 **Done when** A retrieves the expected synthetic value, B can use the same tool but cannot retrieve it, a forbidden tool yields zero upstream invocations and every decision has a trusted issuer, principal and record outcome or verified stopping point. Keep this case as the regression test for every milestone.
@@ -476,6 +477,8 @@ python3 scripts/scenario.py workload-evidence --run "$RUN" --scenario protected-
 ```
 
 Select `catalog-deployment` or `network-private` for the other compound workloads. The saved protected-read replay reverified all 19 sources and eight cases. The saved Free API Center rehearsal reverified six sources and both synthetic withdrawals. Review of the original live private-network archive reverified five files, two private endpoints, the private 200 and the public 403. A partial archive remains incomplete.
+
+The evidence report names the assertions verified in that archive and the checks that still need evidence. Protected-read reports each case's HTTP result, authorization outcome and forwarding decision, along with verified row counts. The reconciler refuses an unmatched gateway, policy, Catalog, Records or application-span row. The saved original packet verified eight cases and zero unmatched required rows. The private-network and catalog reports mark their unexercised routes and clients as open.
 
 If the original journal index is absent, supply an operator-reviewed private `--source-index` with its expected digest. Recovery can rebuild a private-network verdict when the fixture's final verification file is missing and its binding snapshot and all three original observations are available. [Interrupted evidence review](docs/local-proof.md#review-an-archive-after-an-interrupted-index-write)
 

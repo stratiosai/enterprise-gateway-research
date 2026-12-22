@@ -135,8 +135,15 @@ def match(probe, gateway_logs, traces, catalog_logs, records, authority):
                 attribution = policy_span(exact(traces, "rid", rid, label), authority, "B", http, span_ids, label)
             result.append({"case": label, "gateway": rid, "outcome": expected, "backend_response": False}
                           | attribution)
-    if {uid(row["request_id"]) for row in records} != record_ids or len(records) != len(record_ids):
-        raise ValueError("unmatched Records decisions in the probe time window")
+    expected_sources = (
+        ("gateway", gateway_logs, "rid", {row["gateway"] for row in result if "gateway" in row}),
+        ("policy", traces, "rid", {row["gateway"] for row in result if "http_span_id" in row}),
+        ("Catalog", catalog_logs, "gateway_request", {row["gateway"] for row in result if "records" in row}),
+        ("Records decisions", records, "request_id", record_ids),
+    )
+    for label, rows, key, expected in expected_sources:
+        if len(rows) != len(expected) or {uid(row[key]) for row in rows} != expected:
+            raise ValueError(f"unmatched {label} in the probe time window")
     return result
 
 

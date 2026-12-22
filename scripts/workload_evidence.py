@@ -34,7 +34,12 @@ def catalog(directory, folder, sources, started_at, closed_at):
             raise ValueError(f"catalog checkpoint failed offline review: {name}")
         latest = observed
     return {"versions_verified": 2, "withdrawals_verified": 2,
-            "actual_apim_route": False, "portal_reader_verified": False}
+            "actual_apim_route": False, "portal_reader_verified": False,
+            "assertions": ["owner_and_support_metadata", "fixture_v1_reference_and_wrong_version_refusal",
+                           "fixture_v1_withdrawal_and_unrelated_assets_preserved",
+                           "fixture_v2_reference_and_wrong_version_refusal",
+                           "fixture_v2_withdrawal_and_unrelated_assets_preserved"],
+            "open_checks": ["portal_reader_authorization", "live_apim_invocation", "catalog_only_invocation_denial"]}
 
 
 def network_observations(manifest, run, folder, sources, hashes, started_at, closed_at, *, recovering=False):
@@ -166,6 +171,10 @@ def review(run, scenario, index_sha, teardown_sha, *, source_index=None):
             if "attempt" not in index or folder.name != f"network-{started['attempt']}":
                 raise ValueError("network evidence differs from the original attempt")
             detail = network(directory, folder, sources, hashes, started_at, closed_at, recovering=recovering)
+    if scenario == "network-private":
+        detail |= {"assertions": ["standard_v2_private_gateway_and_backend", "private_dns_and_https_200",
+                                  "public_access_disabled_403"],
+                   "open_checks": ["partner_listener", "approved_public_listener", "streaming_and_reconnect_on_azure"]}
     return {"run": run, "scenario": scenario, "index_sha256": index_sha, "teardown_sha256": teardown_sha,
             "indexed_files_verified": len(hashes), "teardown_verified": True, "observed": detail,
             "index_source": ("original_recovery_journal" if archived_recovery else

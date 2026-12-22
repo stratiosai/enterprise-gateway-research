@@ -147,8 +147,12 @@ class NetworkLabTest(TestCase):
 
             reindex()
             with patch.object(workload_evidence, "ROOT", root), patch.object(workload_evidence, "RUNS", runs):
-                self.assertEqual(review()["observed"], {"private_http": 200, "public_http": 403, "private_endpoints": 2,
-                                                        "verification_reconstructed_offline": False})
+                observed = review()["observed"]
+                self.assertEqual((observed["private_http"], observed["public_http"], observed["private_endpoints"]),
+                                 (200, 403, 2))
+                self.assertFalse(observed["verification_reconstructed_offline"])
+                self.assertIn("public_access_disabled_403", observed["assertions"])
+                self.assertIn("approved_public_listener", observed["open_checks"])
                 with self.assertRaisesRegex(ValueError, "original evidence index is available"):
                     workload_evidence.review(RUN, "network-private", digest(index), digest(journal / "teardown.json"),
                                              source_index=index)

@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 import re
 
-from protected_pair import lane, reviewed
+from protected_pair import CASES_OUTSIDE_THIS_PROOF, lane, reviewed
 from receipt_signatures import bounded_file, unique_json
 from scenario import ROOT, RUNS, checkpoint_once, digest, lab_cost
 
@@ -36,8 +36,11 @@ def review(run, index_sha256, teardown_sha256, *, index_path=None, evidence_root
               "index_sha256": index_sha256, "teardown_sha256": teardown_sha256}
     _, _, summary = lane(target, binding["tenant_id"], identity["subjects"], evidence_root, run_root,
                          index_path=index_path)
+    open_checks = [check for check in CASES_OUTSIDE_THIS_PROOF
+                   if check != "app_only" or not summary["app_only_denial_verified"]]
     return summary | {"indexed_files_verified": len(index["sha256"]),
                       "unapproved_tool_denied_before_forwarding": True,
+                      "open_checks": open_checks + ["independent_operator_attestation"],
                       "independent_operator_attestation": "required"}
 
 

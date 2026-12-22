@@ -112,10 +112,22 @@ def lane(target, tenant, subjects, source_root, run_root, *, index_path=None):
     if fixture := authority.get("app_only"):
         apps.append(guid(fixture["client_id"]))
     overlap = verify_overlap(probe)
+    assertions = {case["case"]: {"http": case["http"], "outcome": case["expected"],
+                                  "attribution": row.get("attribution", "signed_caller_policy_span"
+                                                         if "subject" in row else "direct_backend_response"),
+                                  "backend": "records_decision" if "records" in row
+                                  else "direct_origin_refusal" if row.get("direct_http_denial")
+                                  else "not_forwarded"}
+                  for case, row in zip(known_cases(probe), joined, strict=True)}
     return ids, apps, {"run": run, "cases": len(joined), "overlap_microseconds": overlap,
                        "technical_callers": ["A", "B"], "gateway_scope": "Catalog.Invoke",
                        "record_A": "allow", "record_B": "deny_record_acl", "teardown_verified": True,
-                       "app_only_denial_verified": any(row["case"] == "app_only" for row in joined),
+                       "app_only_denial_verified": "app_only" in assertions,
+                       "assertions": assertions, "unmatched_required_rows": 0,
+                       "required_rows_verified": {name: len(rows) for name, rows in
+                                                  (("apim", data["apim"]), ("policy", data["policy"]),
+                                                   ("catalog", data["catalog"]), ("records", events),
+                                                   ("application_spans", data["application_spans"]))},
                        "index_sha256": target["index_sha256"], "teardown_sha256": target["teardown_sha256"]}
 
 
