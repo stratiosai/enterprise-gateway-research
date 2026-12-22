@@ -160,6 +160,41 @@ def proposal(manifest, registry):
     }
 
 
+def changes(before, after):
+    old, new = set(before), set(after)
+    return {
+        "added": {key: after[key] for key in sorted(new - old)},
+        "changed": {key: {"before": before[key], "after": after[key]}
+                    for key in sorted(old & new) if before[key] != after[key]},
+        "removed": {key: before[key] for key in sorted(old - new)},
+    }
+
+
+def release_diff(previous_manifest, previous, previous_sha, manifest, proposed, reviewed_sha):
+    from catalog_release import promotion_metadata
+
+    if digest(previous) != previous_sha or digest(proposed) != reviewed_sha:
+        raise ValueError("release diff requires both independently reviewed promotion digests")
+    scope = ("service", "owner", "gateway", "environment")
+    if any(previous_manifest[key] != manifest[key] for key in scope):
+        raise ValueError("release diff requires the same service, owner, gateway and environment")
+    if (previous["manifest_sha256"] != digest(previous_manifest) or proposed["manifest_sha256"] != digest(manifest)
+            or any(plan[key] != manifest[key] for plan in (previous, proposed) for key in scope[:-1])):
+        raise ValueError("release diff plan does not match its reviewed manifest")
+    former_routes = {row["name"]: row for row in previous["routes"]}
+    next_routes = {row["name"]: row for row in proposed["routes"]}
+    governed_fields = ("lifecycle", "support_queue", "grant_owner", "suspension_contact", "retirement_days",
+                       "audit", "residency", "budget", "recovery")
+    controls = {key: {"before": previous[key], "after": proposed[key]} for key in governed_fields
+                if previous[key] != proposed[key]}
+    prior_inventory = promotion_metadata(previous)["assets"]
+    intended_inventory = promotion_metadata(proposed)["assets"]
+    return {"scope": {key: manifest[key] for key in scope}, "previous_promotion_sha256": previous_sha,
+            "proposed_promotion_sha256": reviewed_sha, "routes": changes(former_routes, next_routes),
+            "governance_changes": controls, "catalog_changes": changes(prior_inventory, intended_inventory),
+            "catalog_inventory": intended_inventory, "deployment_performed": False}
+
+
 def verify_discovery(plan, route_name, reviewed_digest, observation, released_at, now):
     if digest(plan) != reviewed_digest:
         raise ValueError("promotion does not match the reviewed plan digest")
@@ -182,7 +217,7 @@ def verify_discovery(plan, route_name, reviewed_digest, observation, released_at
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["validate", "plan", "verify-tools"])
+    parser.add_argument("command", choices=["validate", "plan", "diff", "verify-tools"])
     parser.add_argument("manifest", type=Path)
     parser.add_argument("--phase", choices=["design", "promotion"], default="design")
     parser.add_argument("--registry", type=Path)
@@ -191,17 +226,30 @@ def main():
     parser.add_argument("--observation", type=Path)
     parser.add_argument("--reviewed-plan-sha256")
     parser.add_argument("--released-at")
+    parser.add_argument("--previous-manifest", type=Path)
+    parser.add_argument("--previous-registry", type=Path)
+    parser.add_argument("--previous-plan-sha256")
     args = parser.parse_args()
     try:
         manifest = validate_declaration(load(args.manifest))
-        if args.phase == "promotion" or args.command in {"plan", "verify-tools"}:
+        if args.phase == "promotion" or args.command in {"plan", "diff", "verify-tools"}:
             if not args.registry:
                 raise ValueError("promotion requires the separately maintained approved registry")
             result = proposal(manifest, load(args.registry))
         else:
             result = {"manifest_sha256": digest(manifest), "design_valid": True,
                       "open_decisions": manifest["open_decisions"]}
-        if args.command == "verify-tools":
+        if args.command == "diff":
+            if not all((args.previous_manifest, args.previous_registry, args.previous_plan_sha256,
+                        args.reviewed_plan_sha256, args.out)):
+                raise ValueError("diff requires both manifests, both registries, both reviewed digests and output")
+            former = load(args.previous_manifest)
+            previous = proposal(former, load(args.previous_registry))
+            report = release_diff(former, previous, args.previous_plan_sha256,
+                                  manifest, result, args.reviewed_plan_sha256)
+            write_once(args.out, report)
+            print(json.dumps({"diff": str(args.out), "sha256": digest(report), "deployment_performed": False}))
+        elif args.command == "verify-tools":
             if not all((args.route, args.observation, args.reviewed_plan_sha256, args.released_at, args.out)):
                 raise ValueError("verify-tools requires a route, observation, reviewed digest, release time and output")
             payload = bounded_file(args.observation, SIZE_LIMIT)

@@ -56,6 +56,34 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(plan["review_registry_sha256"], publish.digest(self.registry))
         self.assertTrue(all(route["endpoint"].startswith("https://") for route in plan["routes"]))
 
+    def test_release_diff_scopes_both_reviews_and_preserves_catalog_owner(self):
+        before = publish.proposal(self.manifest, self.registry)
+        updated = deepcopy(self.manifest)
+        tool = next(route for route in updated["routes"] if route["kind"] == "mcp")
+        tool["path"] += "/v2"
+        updated["routes"] = [route for route in updated["routes"] if route["kind"] != "web"]
+        updated["budget"]["requests_per_minute"] -= 1
+        after = publish.proposal(updated, self.registry)
+
+        def compare(proposed=after, declared=updated, reviewed_sha=publish.digest(after)):
+            return publish.release_diff(self.manifest, before, publish.digest(before), declared, proposed, reviewed_sha)
+
+        diff = compare()
+        self.assertEqual(set(diff["routes"]["removed"]), {"web"})
+        self.assertEqual(set(diff["routes"]["changed"]), {"tools"})
+        self.assertEqual(set(diff["governance_changes"]), {"budget"})
+        old_new = diff["catalog_changes"]["changed"]["catalog-tools"]
+        self.assertTrue(old_new["after"]["endpoint"].endswith("/v2"))
+        self.assertEqual(old_new["before"]["owner"], old_new["after"]["owner"])
+        self.assertFalse(diff["deployment_performed"])
+        with self.assertRaisesRegex(ValueError, "both independently reviewed"):
+            compare(reviewed_sha="0" * 64)
+
+        moved = updated | {"environment": "test"}
+        cross_environment = publish.proposal(moved, self.registry)
+        with self.assertRaisesRegex(ValueError, "same service, owner, gateway and environment"):
+            compare(proposed=cross_environment, declared=moved, reviewed_sha=publish.digest(cross_environment))
+
     def test_refuses_route_overlap_and_raw_logging(self):
         self.manifest["routes"][1]["host"] = self.manifest["routes"][0]["host"]
         with self.assertRaisesRegex(ValueError, "overlapping"):

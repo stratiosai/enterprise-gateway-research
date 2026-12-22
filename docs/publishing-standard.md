@@ -70,6 +70,21 @@ The plan records hashes of the manifest and the reviewed registry. Platform revi
 
 Local tests cover approved and unresolved declarations, overlapping routes, raw logging controls, permission expansion, tool drift, bounded API Center pagination, and detection of missing and duplicate assets. A live MCP catalog asset remains unverified.
 
+## Compare two reviewed team releases
+
+Generate a promotion plan for each revision and retain the two approved digests. The diff rebuilds both plans from the corresponding manifests and registries, then verifies the digests and the common team, service, gateway and environment.
+
+```sh
+python3 scripts/publish.py diff "$MANIFEST" --registry "$APPROVED_REGISTRY" \
+  --previous-manifest "$PREVIOUS_MANIFEST" --previous-registry "$PREVIOUS_REGISTRY" \
+  --previous-plan-sha256 "$PREVIOUS_PLAN_SHA256" --reviewed-plan-sha256 "$REVIEWED_PLAN_SHA256" \
+  --out "$PRIVATE_RELEASE_DIFF"
+```
+
+The review file lists added, changed and retired routes, changes to governance fields, and the exact intended MCP catalog inventory. It preserves before and after records for each change so the owner can check the previous endpoint, permissions, and rollback target. A removed route is a retirement candidate for operator review. Terraform rendering and live release acceptance remain separate steps.
+
+The offline example detected an MCP path update, the corresponding catalog URL change, a web route retirement candidate, and a lower rate limit. The command refused a changed plan digest and a revision in a different environment.
+
 ## Verify live tool discovery against a reviewed plan
 
 Review the canonical `promotion_sha256` returned by `publish.py plan`. Pin the SHA-256 of each tool's input JSON Schema in `schema_sha256` and use `output_schema_sha256` when the approved tool declares an output schema. The hashes use sorted JSON object keys and compact separators. The tool's declared effect and approval control still come from the reviewed registry. [MCP tool discovery specification](https://github.com/modelcontextprotocol/modelcontextprotocol/blob/main/docs/specification/2025-06-18/server/tools.mdx)
