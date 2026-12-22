@@ -9,14 +9,23 @@ For a run with disposable Entra users, export the approved `LAB_TENANT`, `LAB_PL
 ```sh
 python3 -m venv .local/protected-proof
 .local/protected-proof/bin/python -m pip install -r services/requirements.txt
+.local/protected-proof/bin/python scripts/scenario.py workload-preflight --scenario protected-read
 .local/protected-proof/bin/python scripts/scenario.py protected-read --profile apim-developer-mcp --run "$RUN" \
   --identity-inputs "$IDENTITY_INPUTS" --runtime-inputs "$RUNTIME_INPUTS" \
   --residual-cost-owner "$COST_OWNER"
 ```
 
-The default invocation prints a local workload plan. Review its bound profile, target IDs, estimate, cost ceiling, expiry and input digests. Repeat the same command with `--apply --plan-sha256 "$REVIEWED_WORKLOAD_SHA"` to start the reviewed Terraform and replay stages. The workload approval supplements the separate review of each Terraform plan. The execution receipt records the cost owner and teardown receipt. Use the saved billing report with [workload closeout](../../../plans.md#review-a-workload-plan-and-read-its-closeout) when posted charges become available.
+The default invocation prints a local workload plan. Review its bound profile, target IDs, estimate, cost ceiling, expiry and input digests. Use the reviewed digest to apply. The workload approval supplements the separate review of each Terraform plan.
 
-Give the operator the approved image publisher and table evidence-reader grants for this disposable run. Inspect each Terraform plan in its private directory and enter the matching digest at the stage prompt. The runner prepares runtime artifacts and verifies metadata-only Azure Monitor diagnostics. It verifies Catalog health and waits for the published route to return a 401 challenge with a gateway request ID. It then prompts for the A and B browser sign-ins, exports Records decisions, links them to the gateway and Catalog events, and writes evidence hashes before teardown. The private journal is under `.local/scenarios/<run>/protected-read/`. This is a one-shot execution per run. Use the teardown command below to recover after a host failure. A stopped or failed test can retain valuable partial evidence in `evidence/<run>/`.
+```sh
+.local/protected-proof/bin/python scripts/scenario.py protected-read --profile apim-developer-mcp --run "$RUN" \
+  --identity-inputs "$IDENTITY_INPUTS" --runtime-inputs "$RUNTIME_INPUTS" \
+  --residual-cost-owner "$COST_OWNER" --apply --plan-sha256 "$REVIEWED_WORKLOAD_SHA"
+```
+
+The execution receipt records the cost owner and teardown receipt. Use [combined workload closeout](../../../plans.md#review-a-workload-plan-and-read-its-closeout) to verify the evidence and teardown, and supply the saved billing report when posted charges become available.
+
+Give the operator the approved image publisher and table evidence-reader grants for this disposable run. Inspect each Terraform plan in its private directory and enter the matching digest at the stage prompt. The runner prepares runtime artifacts and verifies metadata-only Azure Monitor diagnostics. It verifies Catalog health and waits for the published route to return a 401 challenge with a gateway request ID. It then prompts for the A and B browser sign-ins, exports Records decisions, links them to the gateway and Catalog events, and writes evidence hashes before teardown. The private journal is under `.local/scenarios/<run>/protected-read/`. This is a one-shot execution per run. Use the [compound recovery commands](README.md#recover-an-interrupted-compound-run) after a host failure. A stopped or failed test can retain valuable partial evidence in `evidence/<run>/`.
 
 For separately operated credentials or staged inspection, use the direct commands below.
 

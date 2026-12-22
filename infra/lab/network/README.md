@@ -56,9 +56,29 @@ python3 scripts/scenario.py network-private --run "$RUN" \
   --residual-cost-owner "$COST_OWNER"
 ```
 
-Review the offline workload plan, then repeat the command with `--apply --plan-sha256 "$REVIEWED_WORKLOAD_SHA"`. Live execution checks the approved target and every generated Terraform stage plan.
+Review the offline workload plan and use its digest for the separate apply command. Live execution checks the approved target and every generated Terraform stage plan.
 
-The scenario pauses to review and approve every saved plan. It compares inside and outside probes against one Terraform output snapshot, records hashes of the source receipts, and runs scoped Terraform teardown even if a plan is declined or a probe fails. Use the staged commands instead when reusing an approved inside host. If teardown is interrupted, recover with the scoped cleanup command below and verify residual resources.
+```sh
+python3 scripts/scenario.py network-private --run "$RUN" \
+  --foundation-inputs "$NETWORK_INPUTS" --client-inputs "$PRIVATE_CLIENT_INPUTS" \
+  --residual-cost-owner "$COST_OWNER" --apply --plan-sha256 "$REVIEWED_WORKLOAD_SHA"
+```
+
+The scenario pauses to review and approve every saved plan. It compares inside and outside probes against one Terraform output snapshot, records hashes of the source receipts, and runs scoped Terraform teardown even if a plan is declined or a probe fails. Use the staged commands when reusing an approved inside host.
+
+If the process stops after saving the binding and the control, private and public observations, resume the original run while its lease is active and before teardown starts. The runner uses the saved receipts to finish collection and invokes scoped teardown.
+
+```sh
+python3 scripts/scenario.py network-private --run "$RUN" --resume-evidence
+```
+
+If teardown has begun or the lease has expired, use workload cleanup for the original approved run.
+
+```sh
+python3 scripts/scenario.py workload-cleanup --run "$RUN" --scenario network-private
+```
+
+Check the [combined closeout](../../../plans.md#review-a-workload-plan-and-read-its-closeout) and any residual resources after recovery.
 
 ## Verification and teardown
 
@@ -78,7 +98,7 @@ Run `python3 scripts/protected_stage.py cleanup --run "$RUN"`. The runner review
 
 ## Run the private employee edge slice
 
-Use a fresh run and an approved inside test host with connectivity and DNS to the private frontend. Confirm the subscription feature is registered, the certificate and its managed identity are available, and the workspace is ready before activating the lease. Use the [private WAF estimate](../../modules/edge/README.md#quote-the-private-waf-slice) and both budget alerts. The orchestrator checks the WAF feature at each plan and apply and refuses to use the direct-network profile for this stage.
+Use a fresh run and an approved inside test host with connectivity and DNS to the private frontend. Confirm the subscription feature is registered, the certificate and its managed identity are available, and the workspace is ready before activating the lease. Use the [private WAF estimate](../../modules/edge/README.md#quote-the-private-waf-slice) and the $25, $50, and $100 actual-spend notifications. The orchestrator checks the WAF feature at each plan and apply and refuses to use the direct-network profile for this stage.
 
 ```sh
 python3 scripts/protected_stage.py bind-cost --run "$RUN" \

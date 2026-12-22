@@ -83,8 +83,28 @@ python3 scripts/scenario.py catalog-deployment --run "$RUN" \
   --budget-plan-sha256 "$REVIEWED_BUDGET_SHA" --residual-cost-owner "$COST_OWNER"
 ```
 
-Review the offline workload plan, then repeat the command with `--apply --plan-sha256 "$REVIEWED_WORKLOAD_SHA"`. The plan includes the budget plan digest and the zero-dollar Free tier estimate.
+Review the offline workload plan and use its digest for the separate apply command. The plan includes the budget plan digest and the zero-dollar Free tier estimate.
+
+```sh
+python3 scripts/scenario.py catalog-deployment --run "$RUN" \
+  --budget-plan-sha256 "$REVIEWED_BUDGET_SHA" --residual-cost-owner "$COST_OWNER" \
+  --apply --plan-sha256 "$REVIEWED_WORKLOAD_SHA"
+```
 
 The scenario applies the reviewed foundation, checks the USD $25, $50, and $100 alert thresholds, then pauses in the terminal for the digest of the generated single-resource Free catalog plan. It verifies both synthetic versions and both withdrawals, hashes all six checkpoints, and tears down the run even if review is declined or the rehearsal fails. An already-applied budget can be reused by omitting `--budget-plan-sha256`. Use only the budget from the same reserved run.
 
-The private `.local/scenarios/<run>/catalog-deployment/` journal contains the budget confirmation, catalog plan and apply receipts, source checkpoint hashes and verified teardown. If the process is killed or teardown cannot be verified, run `python3 scripts/protected_stage.py cleanup --run "$RUN"` after inspecting the run state. A resumed attempt uses a fresh alias so earlier evidence remains intact.
+The private `.local/scenarios/<run>/catalog-deployment/` journal contains the workload approval, budget confirmation, catalog plan and apply receipts, source checkpoint hashes and verified teardown.
+
+If the process stops after both catalog versions and withdrawals have been recorded, resume with the **original** run alias while its lease is active and before teardown starts. Resume reads the six saved receipts and proceeds to scoped teardown. If a receipt is missing, the proof stays open.
+
+```sh
+python3 scripts/scenario.py catalog-deployment --run "$RUN" --resume-evidence
+```
+
+If teardown started or the lease expired, use the scoped cleanup for the approved workload. Use `--local-only` when the scoped Azure teardown receipt already exists and only the compound closeout receipt is missing. A new publication test uses a fresh alias.
+
+```sh
+python3 scripts/scenario.py workload-cleanup --run "$RUN" --scenario catalog-deployment
+```
+
+Verify the approval, evidence and teardown with [combined closeout](../../../plans.md#review-a-workload-plan-and-read-its-closeout). Use `--require-recollected` for the interrupted-collection check.
