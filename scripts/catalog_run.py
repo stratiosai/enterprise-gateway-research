@@ -39,6 +39,8 @@ def version_receipts(binding, attempt=None, *, invoke=child, resolve=evidence_fi
             or not re.fullmatch(r"catalog-deployment-[a-f0-9]{32}", folder.name)
             or (attempt is not None and folder.name != f"catalog-deployment-{attempt}")):
         raise ValueError("fixture returned an unexpected evidence directory")
+    if attempt is not None:
+        return collect_saved(binding, attempt)
     evidence = {}
     for name, required in CHECKPOINTS.items():
         path = resolve(root, folder / name)

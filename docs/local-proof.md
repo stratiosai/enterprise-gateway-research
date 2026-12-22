@@ -320,6 +320,16 @@ python3 scripts/protected_review.py --run "$RUN" \
 
 The packet includes the 19 indexed evidence files and seven journal files. The two binding files include only the fields used to verify the run, tenant, subscription and synthetic subject IDs. The packet includes neither the full lab directory nor its authentication material. The command rehashes the inventory, reconstructs the eight control outcomes, and checks the saved Azure and synthetic account cleanup receipts. The separate operator must still attest to provenance and outcomes.
 
+## Offline Free API Center command chain
+
+```sh
+python3 -m unittest discover -s tests -p test_catalog_workflow.py
+```
+
+The rehearsal runs the actual scenario CLI for plan, apply, evidence review and workload closeout. It uses a local provider for the Azure and Terraform operations and exercises the production catalog lifecycle against that provider. The plan makes no provider calls. Apply verifies the $25, $50 and $100 actual-spend notifications, the separately reviewed Terraform digest, and both synthetic version publications and withdrawals. It confirms that an unrelated catalog entry survives both withdrawals. The evidence review checks six saved files after scoped teardown.
+
+The final test joins a simulated posted charge to the same run, tenant, subscription and teardown, while preserving the separately reviewed zero estimate and cost owner. This rehearsal incurred no Azure charges. Live validation of the revised command chain and the portal reader and API invocation checks remain open.
+
 ## Offline recovery scenario
 
 Review a fresh local run alias and a UTC expiry within eight hours. Repeat the plan command with `--apply --plan-sha256 "$REVIEWED_WORKLOAD_SHA"` to execute it. The evidence mode rehashes the saved results without fault injection or replay.
