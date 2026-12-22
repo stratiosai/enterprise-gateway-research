@@ -436,6 +436,29 @@ class ProtectedEvidenceTest(unittest.TestCase):
             protected_suspension.runtime_links([case], logs, [], authority, self.run)
 
 class DelegationReviewCandidateTest(unittest.TestCase):
+    def test_telemetry_plan_reports_cache_or_capture_without_claiming_a_live_measurement(self):
+        revision = "abc123"
+        diagnostics = {side: [{"body_bytes": 0, "headers_to_log": None}]
+                       for side in ("frontend_request", "frontend_response", "backend_request", "backend_response")}
+        diagnostics["log_client_ip"] = False
+        policy = {"xml_content": '<policies><inbound><metadata name="policy_revision" value="abc123" /></inbound></policies>'}
+        plan = {"resource_changes": [
+            {"mode": "managed", "address": "azurerm_api_management_api_policy.catalog[0]",
+             "change": {"actions": ["create"], "after": policy}},
+            {"mode": "managed", "address": "azurerm_api_management_api_diagnostic.catalog[0]",
+             "change": {"actions": ["create"], "after": diagnostics}},
+        ]}
+        result = protected_review.inspect_saved_telemetry_plan(plan, revision)
+        self.assertEqual(result["catalog_policy_cache_elements"], [])
+        self.assertTrue(result["planned_catalog_body_and_header_capture_disabled"])
+        policy["xml_content"] = policy["xml_content"].replace("</inbound>", "<cache-lookup /></inbound>")
+        diagnostics["backend_response"][0]["body_bytes"] = 512
+        result = protected_review.inspect_saved_telemetry_plan(plan, revision)
+        self.assertEqual(result["catalog_policy_cache_elements"], ["cache-lookup"])
+        self.assertFalse(result["planned_catalog_body_and_header_capture_disabled"])
+        with self.assertRaisesRegex(ValueError, "policy revision"):
+            protected_review.inspect_saved_telemetry_plan(plan, "different")
+
     def test_candidate_requires_equal_discovery_and_leaves_leakage_unmeasured(self):
         run, attempt = "eg-123456789abc", "c" * 32
         with TemporaryDirectory() as temporary:

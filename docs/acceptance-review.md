@@ -32,6 +32,16 @@ python3 scripts/protected_review.py --run "$RUN" --packet "$PRIVATE_PACKET" \
 
 The command checks that A and B discovered the same read tool and binds the observed allow, record refusal and wrong-audience refusal to the existing evidence and Q02 criterion. The recorded response checks establish that denied responses hid the restricted marker. The draft leaves the broader leakage measurement blank for cache and telemetry review. The reviewer checks the source of the wrong-audience control and independently attests to the result. Keep the draft outside the formal acceptance path and prepare the signed receipt only after completing those checks.
 
+An operator with the original local lab journal and Terraform plan can also inspect the saved telemetry controls.
+
+```sh
+python3 scripts/protected_review.py --run "$RUN" \
+  --index-sha256 "$EXPECTED_INDEX_SHA256" --teardown-sha256 "$EXPECTED_TEARDOWN_SHA256" \
+  --q02-leakage-report "$PRIVATE_LEAKAGE_REVIEW"
+```
+
+This reads the saved plan locally, pins it to the gateway apply receipt, and matches its Catalog policy revision to the recorded decisions. It checks explicit cache directives in that policy, the planned body, header and client-IP capture settings, the saved metadata-only readback, and the synthetic restricted marker in the indexed files. It records those observations separately from the Q02 leakage measurement. Inherited policies, runtime caches and telemetry omitted by the saved projections still require evidence. The command makes no Azure calls.
+
 ## Issue the two signatures
 
 Use separate commands from the producer and reviewer environments. The template emits the hash of the current acceptance criterion. Keep that field and supply the approved `producer` and `reviewer` principals. Complete the measurements after the cloud run and store the receipt privately as `evidence/<run>/<scope>/Q06.json`. Store only approved artifacts or approved pointers. Preserve the packet's exact receipt bytes after signing.

@@ -1,10 +1,13 @@
 """Reconstruct one protected-read run from private evidence without cloud access."""
 
 import argparse
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
 import re
+import subprocess
+from xml.etree import ElementTree
 
 from protected_pair import CASES_OUTSIDE_THIS_PROOF, lane, reviewed
 from receipt_signatures import bounded_file, unique_json
@@ -162,6 +165,69 @@ def delegation_candidate(summary, evidence_root, index_path, *, packet_sha=None)
                                 "independent_operator_attestation"]}
 
 
+def inspect_saved_telemetry_plan(plan, revision):
+    managed = {row["address"]: row["change"]["after"] for row in plan["resource_changes"]
+               if row["mode"] == "managed" and row["change"]["actions"] == ["create"]}
+    policy = ElementTree.fromstring(managed["azurerm_api_management_api_policy.catalog[0]"]["xml_content"])
+    revisions = {item.get("value") for item in policy.iter("metadata") if item.get("name") == "policy_revision"}
+    if revisions != {revision}:
+        raise ValueError("saved gateway policy revision differs from the observed protected-read decisions")
+    cache_elements = sorted({item.tag for item in policy.iter() if item.tag.startswith("cache-")})
+    config = managed["azurerm_api_management_api_diagnostic.catalog[0]"]
+    directions = ("frontend_request", "frontend_response", "backend_request", "backend_response")
+    zero_capture = all(len(config[side]) == 1 and config[side][0]["body_bytes"] == 0
+                       and not config[side][0]["headers_to_log"] for side in directions)
+    return {"catalog_policy_cache_elements": cache_elements, "planned_catalog_body_and_header_capture_disabled": zero_capture,
+            "planned_catalog_client_ip_capture_disabled": config["log_client_ip"] is False}
+
+
+def leakage_review(summary):
+    run = summary["run"]
+    directory = RUNS / run
+    journal = directory / "protected-read"
+    index, _ = reviewed(journal / "evidence.json", summary["index_sha256"])
+    root = ROOT / "evidence" / run
+    marker = "synthetic restricted record"
+    hits = []
+    for name, checksum in index["sha256"].items():
+        content, _ = reviewed(safe_file(root, name), checksum)
+        if marker in json.dumps(content, ensure_ascii=False).casefold():
+            hits.append(name)
+    applied = safe_file(directory, "publish-gateway.applied.json")
+    stage = unique_json(bounded_file(applied, 64_000, private=True))
+    saved_plan = safe_file(directory, "infra/lab/protected/publish-gateway.tfplan")
+    plan_sha = digest(saved_plan)
+    if (stage["stage"] != "publish-gateway" or plan_sha != stage["sha256"]
+            or "azurerm_api_management_api_policy.catalog[0]" not in stage["creates"]):
+        raise ValueError("saved Terraform plan differs from the original gateway apply receipt")
+    result = subprocess.run(["terraform", "show", "-json", saved_plan.name], cwd=saved_plan.parent, check=True,
+                            capture_output=True, timeout=30, env={"PATH": os.environ["PATH"], "CHECKPOINT_DISABLE": "1"})
+    plan = unique_json(result.stdout)
+    planned = inspect_saved_telemetry_plan(plan, summary["authorization_policy_revision"])
+    probe_name = f"protected-{index['attempt']}/probe.json"
+    probe, _ = reviewed(safe_file(root, probe_name), index["sha256"][probe_name])
+    readbacks = []
+    for path in directory.glob("azuremonitor-*.json"):
+        raw = bounded_file(safe_file(directory, path.name), 64_000, private=True)
+        observed = unique_json(raw)
+        if (observed["run"] == run and lab_cost.timestamp(stage["utc"]) <= lab_cost.timestamp(observed["utc"])
+                <= lab_cost.timestamp(probe["started"])):
+            readbacks.append((observed["utc"], observed["metadata_only"], sha256(raw).hexdigest()))
+    readback = max(readbacks, key=lambda item: lab_cost.timestamp(item[0])) if readbacks else None
+    return {"run": run, "index_sha256": summary["index_sha256"], "publish_plan_sha256": plan_sha,
+            "policy_revision": summary["authorization_policy_revision"], "indexed_files_scanned": len(index["sha256"]),
+            "files_with_restricted_fixture_marker": sorted(hits), **planned,
+            "diagnostic_readback": {"observed_utc": readback[0], "metadata_only": readback[1], "sha256": readback[2]}
+            if readback else None, "azure_reads_performed": False, "q02_leaks": None}
+
+
+def private_output(path):
+    output = path.absolute()
+    if output.parent.resolve() != output.parent or output.parent.stat().st_mode & 0o077:
+        raise ValueError("review output requires a private output directory")
+    return output
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run", required=True)
@@ -172,11 +238,14 @@ def main():
     mode.add_argument("--packet", type=Path, help="review a private packet from an approved handoff")
     parser.add_argument("--packet-sha256", help="expected digest of the packet inventory")
     parser.add_argument("--q02-candidate", type=Path, help="write a private, inconclusive delegation review draft")
+    parser.add_argument("--q02-leakage-report", type=Path, help="inspect the saved local gateway plan and evidence markers")
     args = parser.parse_args()
     if not re.fullmatch(r"eg-[a-f0-9]{12}", args.run) or bool(args.packet) != bool(args.packet_sha256):
         parser.error("provide a valid run and both packet inputs for a portable review")
     if args.q02_candidate and (args.prepare_packet or args.q02_candidate.name == "Q02.json"):
         parser.error("use a separate draft file with an existing run or review packet")
+    if args.q02_leakage_report and (args.packet or args.prepare_packet or args.q02_leakage_report.name == "Q02.json"):
+        parser.error("use the original local run to produce a separate leakage review report")
     details = args.run, args.index_sha256, args.teardown_sha256
     os.umask(0o077)
     try:
@@ -191,14 +260,17 @@ def main():
             evidence_root = (root if root is not None else ROOT) / "evidence"
             run_root = root / "runs" if root is not None else RUNS
             index = run_root / args.run / "protected-read" / "evidence.json"
-            output = args.q02_candidate.absolute()
-            if output.parent.resolve() != output.parent or output.parent.stat().st_mode & 0o077:
-                raise ValueError("review draft requires a private output directory")
+            output = private_output(args.q02_candidate)
             candidate = delegation_candidate(result, evidence_root, index, packet_sha=args.packet_sha256)
             checkpoint_once(output, candidate)
             result["delegation_candidate"] = str(output)
+        if args.q02_leakage_report:
+            output = private_output(args.q02_leakage_report)
+            checkpoint_once(output, leakage_review(result))
+            result["leakage_report"] = str(output)
         print(json.dumps(result, indent=2))
-    except (OSError, ValueError, TypeError, KeyError, AttributeError) as error:
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, ElementTree.ParseError,
+            subprocess.SubprocessError) as error:
         parser.exit(2, f"Protected evidence review failed: {error}\n")
 
 
