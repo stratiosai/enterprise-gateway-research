@@ -18,6 +18,7 @@ import workload_progress
 
 PROFILE = "apim-developer-mcp"
 DEPLOYMENT_STAGES = ("identity", "gateway", "runtime", "publish-runtime", "publish-gateway")
+REPLAY_INCOMPATIBLE = ("federation-identity", "gateway-foundation", "network-foundation", "catalog-free", "sentinel-fixture")
 
 
 def child(script, *args, timeout):
@@ -141,12 +142,14 @@ def deploy(binding, directory, identity_inputs, runtime_inputs, *, invoke=child,
                timeout=lease_limit(binding, 3650))
 
 
-def run_replay(binding, attempt, *, invoke=child, verify_file=evidence_file, app_only_key=None):
+def run_replay(binding, attempt, *, invoke=child, verify_file=evidence_file, app_only_key=None,
+               staged_diagnostics=False):
     run = binding["run"]
     root = ROOT / "evidence" / run
     expected_probe = root / f"protected-{attempt}" / "probe.json"
 
-    diagnostics = invoke("protected_gateway_diagnostics.py", "--run", run, timeout=lease_limit(binding, 120))
+    options = ("--check-only",) if staged_diagnostics else ()
+    diagnostics = invoke("protected_gateway_diagnostics.py", "--run", run, *options, timeout=lease_limit(binding, 120))
     if diagnostics["run"] != run or diagnostics["metadata_only"] is not True:
         raise ValueError("the lab gateway failed metadata-only diagnostic readback")
     options = ("--app-only-key", str(app_only_key.absolute())) if app_only_key else ()
@@ -300,9 +303,11 @@ def main(argv):
         parser.error("invalid run alias")
     if bool(args.export_approval) != bool(args.export_approval_sha256):
         parser.error("provide both the export approval and its independently approved SHA-256")
-    if args.resume_evidence and (args.apply or args.plan_sha256 or args.residual_cost_owner
+    if args.resume_evidence and (args.replay_only or args.apply or args.plan_sha256 or args.residual_cost_owner
                                  or args.identity_inputs or args.runtime_inputs or args.app_only_key):
         parser.error("evidence-only resume does not accept new workload inputs or approval")
+    if args.replay_only and (args.identity_inputs or args.runtime_inputs):
+        parser.error("staged replay does not accept deployment inputs")
     export = ({"path": str(args.export_approval.absolute()), "sha256": args.export_approval_sha256}
               if args.export_approval else None)
 
@@ -321,7 +326,7 @@ def main(argv):
         if reservation.is_file() and read(reservation).get("profile", PROFILE) != PROFILE:
             raise ValueError("the compound runner requires Developer APIM. Use staged deployment for an Agent 365 owner drill")
         provision = None
-        if not args.resume_evidence and not (directory / "publish-gateway.applied.json").is_file():
+        if not args.resume_evidence and not args.replay_only and not (directory / "publish-gateway.applied.json").is_file():
             if not args.identity_inputs or not args.runtime_inputs:
                 raise ValueError("deployment needs both approved input files")
             if args.apply and not sys.stdin.isatty():
@@ -345,10 +350,16 @@ def main(argv):
                 deploy(binding, directory, identity, runtime)
         plan = None
         if not args.resume_evidence:
-            completed = {stage: directory / f"{stage}.applied.json" for stage in DEPLOYMENT_STAGES
-                         if (directory / f"{stage}.applied.json").is_file()}
-            inputs = {"identity_inputs": args.identity_inputs, "runtime_inputs": args.runtime_inputs,
-                      "app_only_key": args.app_only_key, "export_approval": args.export_approval} | completed
+            replay_inputs = {"app_only_key": args.app_only_key, "export_approval": args.export_approval}
+            if args.replay_only:
+                completed = workload_plan.staged_inputs(directory, binding, DEPLOYMENT_STAGES,
+                                                        incompatible=REPLAY_INCOMPATIBLE)
+                inputs = completed | replay_inputs
+            else:
+                completed = {stage: directory / f"{stage}.applied.json" for stage in DEPLOYMENT_STAGES
+                             if (directory / f"{stage}.applied.json").is_file()}
+                inputs = {"identity_inputs": args.identity_inputs, "runtime_inputs": args.runtime_inputs}
+                inputs.update(completed | replay_inputs)
             stages = tuple(stage for stage in DEPLOYMENT_STAGES if stage not in completed)
             plan = workload_plan.build(directory, binding, "protected-read", PROFILE, (*stages, "replay"),
                                        args.residual_cost_owner, inputs)
@@ -376,10 +387,14 @@ def main(argv):
                 if (approved_export != (saved_export["sha256"] if saved_export else None)
                         or (export and export["sha256"] != approved_export)):
                     raise ValueError("evidence resume requires the original approved export binding")
+            elif args.replay_only:
+                workload_plan.record_replay(journal, plan, directory, binding, DEPLOYMENT_STAGES, replay_inputs,
+                                            incompatible=REPLAY_INCOMPATIBLE)
             else:
                 workload_plan.record(journal, plan)
             def replay(selected_binding, attempt):
-                return run_replay(selected_binding, attempt, app_only_key=args.app_only_key)
+                return run_replay(selected_binding, attempt, app_only_key=args.app_only_key,
+                                  staged_diagnostics=args.replay_only)
             try:
                 result = execute(binding, journal, provision=provision, resume=args.resume_evidence,
                                  export=export, replay=replay, approved_plan_sha256=plan["plan_sha256"])

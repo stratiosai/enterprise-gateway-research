@@ -9,6 +9,7 @@ from uuid import uuid4
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import protected_run
+import protected_gateway_diagnostics
 from protected_evidence import CASES
 
 
@@ -256,6 +257,27 @@ class ProtectedRunTest(unittest.TestCase):
                                      verify_file=lambda root, path: root / path)
         self.assertEqual([call.args[0] for call in invoke.call_args_list],
                          ["protected_gateway_diagnostics.py", "protected_probe.py"])
+
+    def test_staged_replay_checks_diagnostics_without_creating_them(self):
+        manifest = self.binding | {"subscription_id": "a" * 8 + "-aaaa-aaaa-aaaa-" + "a" * 12}
+        run = manifest["run"]
+        gateway = protected_gateway_diagnostics.rg_scope(manifest) + f"/providers/Microsoft.ApiManagement/service/{run}-apim"
+        workspace = "/test-workspace"
+        results = [
+            {"properties": {"workspaceId": workspace, "logAnalyticsDestinationType": "Dedicated",
+                            "logs": [{"category": name, "enabled": True} for name in ("GatewayLogs", "GatewayMCPLogs")]}},
+            {"value": []},
+        ]
+        outputs = [{"catalog": {"gateway_id": gateway}}, {"workspace_id": workspace}]
+        with (patch.object(protected_gateway_diagnostics, "outputs", side_effect=outputs),
+              patch.object(protected_gateway_diagnostics, "az", side_effect=results) as azure):
+            with self.assertRaisesRegex(ValueError, "existing metadata-only diagnostics"):
+                protected_gateway_diagnostics.configure(manifest, Path("."), check_only=True)
+            self.assertEqual([call.args[3] for call in azure.call_args_list], ["get", "get"])
+        invoke = Mock(side_effect=ValueError("test stops before probing"))
+        with self.assertRaisesRegex(ValueError, "before probing"):
+            protected_run.run_replay(self.binding, "f" * 32, invoke=invoke, staged_diagnostics=True)
+        self.assertEqual(invoke.call_args.args, ("protected_gateway_diagnostics.py", "--run", run, "--check-only"))
 
     def test_expired_run_sends_no_calls(self):
         binding = self.binding | {"expires_at": protected_run.utc().isoformat()}

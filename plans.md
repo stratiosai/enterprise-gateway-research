@@ -204,6 +204,7 @@ Start at the first unchecked, executable task below. Build and demonstrate the s
   - [x] Rehearse process interruption locally after provisioning and after request submission. Verify scoped teardown, preservation of the submitted request, and collection-only resume under the same approved attempt after hard process loss. [Run the offline rehearsal](docs/local-proof.md#rehearse-compound-workload-interruption)
   - [x] Add collection-only resume and scoped scratch cleanup to the seven local scenario lanes. Rehearse a real local recovery scenario interrupted at closeout and refuse altered or incomplete receipts without restarting the scenario. [Local recovery and cleanup](docs/local-proof.md#resume-a-local-scenario-after-interruption)
   - [x] Reverify the seven saved local lanes and all three saved compound workloads in one offline pass. For the original Azure private-network run, verify its five indexed receipts and their original binding and control files. [Original network review](docs/local-proof.md#review-the-original-live-private-network-evidence)
+  - [x] Add plan-first test-only replay for fully staged protected-read, private-network and Free API Center runs. Verify locally that it binds the original stage receipts and inputs, rejects missing or changed stages, and passes no deployment callback. [Test a staged workload](#test-an-already-staged-workload)
   - [ ] Verify the three guarded resume commands and the scoped teardown checkpoint against interrupted live collection after deployment is authorized. Keep the owning milestone's Azure runtime, tenant and independent review gates open.
 
 **Done when** A retrieves the expected synthetic value, B can use the same tool but cannot retrieve it, a forbidden tool yields zero upstream invocations and every decision has a trusted issuer, principal and record outcome or verified stopping point. Keep this case as the regression test for every milestone.
@@ -477,6 +478,16 @@ python3 scripts/scenario.py workload-evidence --run "$RUN" --scenario protected-
 Select `catalog-deployment` or `network-private` for the other compound workloads. The saved protected-read replay reverified all 19 sources and eight cases. The saved Free API Center rehearsal reverified six sources and both synthetic withdrawals. Review of the original live private-network archive reverified five files, two private endpoints, the private 200 and the public 403. A partial archive remains incomplete.
 
 If the original journal index is absent, supply an operator-reviewed private `--source-index` with its expected digest. Recovery can rebuild a private-network verdict when the fixture's final verification file is missing and its binding snapshot and all three original observations are available. [Interrupted evidence review](docs/local-proof.md#review-an-archive-after-an-interrupted-index-write)
+
+### Test an already staged workload
+
+Use `--replay-only` after staging the same disposable run through reviewed Terraform applies. The default command returns an offline plan with one replay stage. It requires the saved start and apply receipts and inputs for every required stage, an active lease and a verified budget receipt.
+
+```sh
+python3 scripts/scenario.py protected-read --run "$RUN" --replay-only --residual-cost-owner "$OWNER"
+```
+
+Use `network-private` or `catalog-deployment` for the other two staged workloads. To run the reviewed plan later, repeat the command with `--apply --plan-sha256 "$REVIEWED_WORKLOAD_SHA"`. The runner rechecks the pre-staged inputs and skips provisioning. Protected-read verifies the existing metadata-only diagnostics before sending requests. Network uses the staged private VM observation and runs the outside check. API Center creates and withdraws its synthetic catalog entries as the test. Each applied replay still collects evidence and performs scoped teardown. Local tests exercised the approval and dispatch paths. Live validation remains open.
 
 ### Inspect compound workload progress
 

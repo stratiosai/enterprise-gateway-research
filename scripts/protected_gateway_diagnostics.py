@@ -9,7 +9,7 @@ from protected_stage import cloud_preflight, outputs
 from scenario import RUNS, az, checkpoint_once, lab_cost, read, rg_scope, run_lock, utc
 
 
-def configure(manifest, directory):
+def configure(manifest, directory, *, check_only=False):
     run = manifest["run"]
     gateway = rg_scope(manifest) + f"/providers/Microsoft.ApiManagement/service/{run}-apim"
     if outputs(directory, "publish-gateway")["catalog"]["gateway_id"].lower() != gateway.lower():
@@ -44,6 +44,8 @@ def configure(manifest, directory):
         if listed.get("nextLink"):
             raise ValueError("unexpected diagnostic list pagination")
         if not any(row["id"].lower() == path.lower() for row in listed["value"]):
+            if check_only:
+                raise ValueError("staged replay requires the existing metadata-only diagnostics")
             rest("put", path, desired)
         actual = rest("get", path)
         properties = actual["properties"]
@@ -63,6 +65,7 @@ def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run", required=True)
+    parser.add_argument("--check-only", action="store_true", help="verify existing metadata-only diagnostics")
     args = parser.parse_args()
     if not re.fullmatch(r"eg-[a-f0-9]{12}", args.run):
         parser.error("invalid run alias")
@@ -76,7 +79,7 @@ def main():
                     or (directory / "protected-read/teardown-started.json").exists()):
                 raise ValueError("diagnostics require a published Catalog route under an active lab lease")
             cloud_preflight(manifest)
-            result = configure(manifest, directory)
+            result = configure(manifest, directory, check_only=args.check_only)
             receipt = directory / f"azuremonitor-{utc():%Y%m%dT%H%M%S%fZ}.json"
             checkpoint_once(receipt, result)
         print(json.dumps(result))

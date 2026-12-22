@@ -1,4 +1,4 @@
-from contextlib import redirect_stdout
+from contextlib import ExitStack, redirect_stdout
 from datetime import timedelta
 import io
 import json
@@ -74,6 +74,55 @@ class WorkloadPlanTest(unittest.TestCase):
                 self.assertEqual((plan["scenario"], plan["profile"], plan["residual_cost_owner"]),
                                  (scenario, profile, OWNER))
                 self.assertFalse((self.run / scenario).exists())
+
+    def test_staged_replay_is_plan_first_and_does_not_provision(self):
+        entries = (
+            (protected_run, "protected-read", protected_run.PROFILE, protected_run.DEPLOYMENT_STAGES),
+            (network_run, "network-private", network_run.NETWORK_PROFILE, tuple(network_run.NETWORK_STAGES)),
+            (catalog_run, "catalog-deployment", "api-center-free", (catalog_run.STAGE,)),
+        )
+        common = ["--run", RUN, "--residual-cost-owner", OWNER, "--replay-only"]
+        for module, name, profile, stages in entries:
+            with self.subTest(scenario=name), ExitStack() as stack:
+                saved = self.run
+                # Every runner sees the same run alias in a separate private root.
+                root = Path(stack.enter_context(TemporaryDirectory())).resolve()
+                directory = root / RUN
+                directory.mkdir(mode=0o700)
+                for file in saved.glob("*.json"):
+                    save(directory / file.name, json.loads(file.read_text()))
+                save(directory / "cost-binding.json", {"ceiling_usd": "5", "profile": profile})
+                stack.enter_context(patch.object(module, "RUNS", root))
+                stack.enter_context(patch.object(network_run, "federation_boundary"))
+                stack.enter_context(patch.object(protected_run, "check_local_commands"))
+                stack.enter_context(patch.object(workload_plan, "cost_check", return_value="4.80"))
+                execute = stack.enter_context(patch.object(module, "execute", return_value={
+                    "run": RUN, "linked_evidence": 2, "teardown_verified": True,
+                }))
+                with self.assertRaises(SystemExit):
+                    module.main(common)
+                for stage in stages:
+                    receipt = {"stage": stage, "sha256": "a" * 64, "utc": utc().isoformat()}
+                    save(directory / f"{stage}.started.json", receipt)
+                    save(directory / f"{stage}.applied.json", receipt)
+                    save(directory / f"{stage}.inputs.json", {})
+                with redirect_stdout(io.StringIO()) as output:
+                    self.assertEqual(module.main(common), 0)
+                plan = json.loads(output.getvalue())
+                self.assertEqual(plan["stages"], ["replay"])
+                execute.assert_not_called()
+                inputs = directory / f"{stages[-1]}.inputs.json"
+                save(inputs, {"modified": True})
+                apply = common + ["--apply", "--plan-sha256", plan["plan_sha256"]]
+                with self.assertRaises(SystemExit):
+                    module.main(apply)
+                execute.assert_not_called()
+                save(inputs, {})
+                with redirect_stdout(io.StringIO()):
+                    self.assertEqual(module.main(apply), 0)
+                self.assertIsNone(execute.call_args.kwargs["provision"])
+                self.assertEqual(execute.call_args.kwargs["approved_plan_sha256"], plan["plan_sha256"])
+                self.assertEqual(json.loads((directory / name / "workload-plan.json").read_text()), plan)
 
     def test_changed_input_and_unreviewed_apply_are_refused_before_execution(self):
         args = ["--run", RUN, "--residual-cost-owner", OWNER,

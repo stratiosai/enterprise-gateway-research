@@ -17,6 +17,8 @@ SCENARIOS = ("protected-read", "network-private", "catalog-deployment")
 
 
 def arguments(parser):
+    parser.add_argument("--replay-only", action="store_true",
+                        help="plan a test of the already staged workload without provisioning")
     parser.add_argument("--apply", action="store_true", help="run the reviewed plan after validating its digest")
     parser.add_argument("--plan-sha256", help="digest from the offline workload plan")
     parser.add_argument("--residual-cost-owner", help="team or operator responsible for delayed charges")
@@ -66,6 +68,45 @@ def build(directory, binding, scenario, profile, stages, owner, inputs, *, budge
     }
     checksum = sha256(json.dumps(plan, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     return plan | {"plan_sha256": checksum}
+
+
+def staged_inputs(directory, binding, stages, *, incompatible=()):
+    for name in incompatible:
+        path = directory / f"{name}.inputs.json"
+        if path.exists() or path.is_symlink():
+            raise ValueError("replay needs an isolated run for this workload")
+    inputs = {}
+    last = None
+    end = min(utc(), lab_cost.timestamp(binding["expires_at"]))
+    for stage in stages:
+        receipt = directory / f"{stage}.applied.json"
+        if not receipt.is_file():
+            raise ValueError(f"replay requires the completed {stage} stage")
+        started = directory / f"{stage}.started.json"
+        saved = unique_json(bounded_file(receipt, 2 * 1024 * 1024, private=True))
+        start = unique_json(bounded_file(started, 2 * 1024 * 1024, private=True))
+        began = lab_cost.timestamp(start["utc"])
+        when = lab_cost.timestamp(saved["utc"])
+        if (saved["stage"] != stage or not re.fullmatch(r"[a-f0-9]{64}", saved["sha256"])
+                or start["sha256"] != saved["sha256"] or not began <= when <= end
+                or (last is not None and began < last)):
+            raise ValueError("staged replay receipt differs from the leased deployment")
+        last = when
+        inputs[stage] = receipt
+        inputs[f"{stage}_started"] = started
+        inputs[f"{stage}_inputs"] = directory / f"{stage}.inputs.json"
+    return inputs
+
+
+def record_replay(journal, plan, directory, binding, stages, inputs, *, incompatible=()):
+    if any(path.exists() or path.is_symlink() for path in
+           (journal / "started.json", journal / "teardown-started.json", directory / "cleanup.json")):
+        raise ValueError("staged replay has already run or cleanup has begun")
+    current = build(directory, binding, plan["scenario"], plan["profile"], ("replay",), plan["residual_cost_owner"],
+                    staged_inputs(directory, binding, stages, incompatible=incompatible) | inputs)
+    if current != plan:
+        raise ValueError("staged inputs changed after replay approval")
+    record(journal, plan)
 
 
 def verify_approval(args, plan):

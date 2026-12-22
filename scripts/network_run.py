@@ -11,12 +11,15 @@ import sys
 
 from protected_run import child, evidence_file, execute, interrupt, lease_limit, review_digest
 from protected_stage import (
-    NETWORK_PROFILE, NETWORK_STAGES, federation_boundary, outputs, verify_network_client,
+    EDGE_STAGE, NETWORK_PROFILE, NETWORK_STAGES, federation_boundary, outputs, verify_network_client,
     verify_network_client_cost,
 )
 from scenario import ROOT, RUNS, checkpoint_once, digest, lab_cost, read, run_lock, utc, write_once
 from workload_evidence import network_observations, private
 import workload_plan
+
+REPLAY_INCOMPATIBLE = ("identity", "federation-identity", "gateway-foundation", "catalog-free", "sentinel-fixture",
+                       EDGE_STAGE)
 
 
 def deploy(binding, journal, foundation, client, *, invoke=child, approve=review_digest):
@@ -97,12 +100,14 @@ def main(argv):
     args = parser.parse_args(argv)
     if not re.fullmatch(r"eg-[0-9a-f]{12}", args.run):
         parser.error("invalid run alias")
-    if args.resume_evidence and (args.apply or args.plan_sha256 or args.residual_cost_owner
+    if args.resume_evidence and (args.replay_only or args.apply or args.plan_sha256 or args.residual_cost_owner
                                  or args.foundation_inputs or args.client_inputs):
         parser.error("evidence resume does not accept workload inputs or approval")
-    if not args.resume_evidence and not (args.foundation_inputs and args.client_inputs):
+    if args.replay_only and (args.foundation_inputs or args.client_inputs):
+        parser.error("staged replay does not accept deployment inputs")
+    if not (args.resume_evidence or args.replay_only) and not (args.foundation_inputs and args.client_inputs):
         parser.error("provide both network input files")
-    if args.apply and not sys.stdin.isatty():
+    if args.apply and not args.replay_only and not sys.stdin.isatty():
         parser.error("use a terminal to review every network plan")
     directory = RUNS / args.run
     journal = directory / "network-private"
@@ -119,34 +124,42 @@ def main(argv):
                                  approved_plan_sha256=plan["plan_sha256"])
             print(json.dumps(result | workload_plan.closeout(plan, journal)))
             return 0
-        for path in (args.foundation_inputs, args.client_inputs):
-            if not path.is_file() or path.stat().st_mode & 0o077:
-                raise ValueError("network inputs must be private files")
-        runner = read(args.client_inputs)
-        verify_network_client_cost(directory, runner)
-        inputs = {"foundation_inputs": args.foundation_inputs, "client_inputs": args.client_inputs}
+        if args.replay_only:
+            inputs = workload_plan.staged_inputs(directory, binding, NETWORK_STAGES, incompatible=REPLAY_INCOMPATIBLE)
+            stages = ("replay",)
+        else:
+            for path in (args.foundation_inputs, args.client_inputs):
+                if not path.is_file() or path.stat().st_mode & 0o077:
+                    raise ValueError("network inputs must be private files")
+            runner = read(args.client_inputs)
+            verify_network_client_cost(directory, runner)
+            inputs = {"foundation_inputs": args.foundation_inputs, "client_inputs": args.client_inputs}
+            stages = (*NETWORK_STAGES, "replay")
         plan = workload_plan.build(directory, binding, "network-private", NETWORK_PROFILE,
-                                   (*NETWORK_STAGES, "replay"), args.residual_cost_owner, inputs)
+                                   stages, args.residual_cost_owner, inputs)
         workload_plan.verify_approval(args, plan)
         if not args.apply:
             print(json.dumps(plan))
             return 0
         with run_lock(journal):
-            if not (directory / "budget.json").is_file():
-                raise ValueError("the network proof requires its applied budget foundation")
-            if ((journal / "started.json").exists() or (directory / "cleanup.json").exists()
-                    or any(path.name != "apply-started.json" for path in directory.glob("*.started.json"))
-                    or any((directory / (stage + ".inputs.json")).exists()
-                           for stage in ("identity", "federation-identity", "gateway-foundation",
-                                         "catalog-free", "sentinel-fixture"))):
-                raise ValueError("use an isolated network run with no prior apply attempts")
-            workload_plan.record(journal, plan)
+            provision = None
+            if args.replay_only:
+                workload_plan.record_replay(journal, plan, directory, binding, NETWORK_STAGES, {},
+                                            incompatible=REPLAY_INCOMPATIBLE)
+            else:
+                if not (directory / "budget.json").is_file():
+                    raise ValueError("the network proof requires its applied budget foundation")
+                if ((journal / "started.json").exists() or (directory / "cleanup.json").exists()
+                        or any(path.name != "apply-started.json" for path in directory.glob("*.started.json"))
+                        or any((directory / (stage + ".inputs.json")).exists() for stage in REPLAY_INCOMPATIBLE)):
+                    raise ValueError("use an isolated network run with no prior apply attempts")
+                workload_plan.record(journal, plan)
 
-            def provision():
-                foundation = workload_plan.snapshot_input(journal, plan, "foundation_inputs", args.foundation_inputs)
-                client = workload_plan.snapshot_input(journal, plan, "client_inputs", args.client_inputs)
-                verify_network_client(binding, read(client))
-                deploy(binding, journal, foundation, client)
+                def provision():
+                    foundation = workload_plan.snapshot_input(journal, plan, "foundation_inputs", args.foundation_inputs)
+                    client = workload_plan.snapshot_input(journal, plan, "client_inputs", args.client_inputs)
+                    verify_network_client(binding, read(client))
+                    deploy(binding, journal, foundation, client)
 
             result = execute(binding, journal, provision=provision, replay=replay,
                              approved_plan_sha256=plan["plan_sha256"])

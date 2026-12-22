@@ -15,6 +15,7 @@ from workload_evidence import catalog, private
 import workload_plan
 
 STAGE = "catalog-free"
+REPLAY_INCOMPATIBLE = ("identity", "federation-identity", "gateway-foundation", "network-foundation", "sentinel-fixture")
 CHECKPOINTS = {
     "asset.json": {"schemas": ["owner", "supportQueue", "toolContractSha256"]},
     "verify-fixture-v1.json": {"version": "fixture-v1", "wrong_version_refused": True,
@@ -108,10 +109,12 @@ def main(argv):
         parser.error("invalid run alias")
     if args.budget_plan_sha256 is not None and not re.fullmatch(r"[a-f0-9]{64}", args.budget_plan_sha256):
         parser.error("invalid budget plan digest")
-    if args.resume_evidence and (args.apply or args.plan_sha256 or args.residual_cost_owner
+    if args.resume_evidence and (args.replay_only or args.apply or args.plan_sha256 or args.residual_cost_owner
                                  or args.budget_plan_sha256):
         parser.error("evidence resume does not accept workload or budget approval")
-    if args.apply and not sys.stdin.isatty():
+    if args.replay_only and args.budget_plan_sha256:
+        parser.error("staged replay uses an already applied budget")
+    if args.apply and not args.replay_only and not sys.stdin.isatty():
         parser.error("use a terminal to review the catalog plan")
     directory = RUNS / args.run
     journal = directory / "catalog-deployment"
@@ -132,26 +135,37 @@ def main(argv):
         budget_exists = (directory / "budget.json").is_file()
         if budget_exists == (args.budget_plan_sha256 is not None):
             raise ValueError("supply a reviewed digest only when the budget has yet to be applied")
+        if args.replay_only:
+            inputs = workload_plan.staged_inputs(directory, binding, (STAGE,), incompatible=REPLAY_INCOMPATIBLE)
+            stages = ("replay",)
+        else:
+            inputs, stages = {}, (STAGE, "replay")
         plan = workload_plan.build(directory, binding, "catalog-deployment", "api-center-free",
-                                   (STAGE, "replay"), args.residual_cost_owner, {},
-                                   budget_plan=args.budget_plan_sha256)
+                                   stages, args.residual_cost_owner, inputs, budget_plan=args.budget_plan_sha256)
         workload_plan.verify_approval(args, plan)
         if not args.apply:
             print(json.dumps(plan))
             return 0
         with run_lock(journal):
-            if any((directory / marker).exists() for marker in (
-                "cleanup.json", STAGE + ".started.json", "identity.inputs.json", "federation-identity.inputs.json",
-                "gateway-foundation.inputs.json", "network-foundation.inputs.json", "sentinel-fixture.inputs.json",
-            )) or (journal / "started.json").exists():
-                raise ValueError("use a fresh, isolated catalog run")
-            budget_exists = (directory / "budget.json").is_file()
-            if budget_exists == (args.budget_plan_sha256 is not None):
-                raise ValueError("supply a reviewed digest only when the budget has yet to be applied")
-            workload_plan.record(journal, plan)
-            result = execute(binding, journal,
-                             provision=lambda: provision(binding, journal, args.budget_plan_sha256),
-                             replay=version_receipts, approved_plan_sha256=plan["plan_sha256"])
+            if (directory / "catalog-deployment-fixture.started.json").exists():
+                raise ValueError("the catalog test was already attempted in this run")
+            provision_workload = None
+            if args.replay_only:
+                workload_plan.record_replay(journal, plan, directory, binding, (STAGE,), {},
+                                            incompatible=REPLAY_INCOMPATIBLE)
+            else:
+                if ((directory / "cleanup.json").exists() or (directory / f"{STAGE}.started.json").exists()
+                        or (journal / "started.json").exists()
+                        or any((directory / f"{stage}.inputs.json").exists() for stage in REPLAY_INCOMPATIBLE)):
+                    raise ValueError("use a fresh, isolated catalog run")
+                budget_exists = (directory / "budget.json").is_file()
+                if budget_exists == (args.budget_plan_sha256 is not None):
+                    raise ValueError("supply a reviewed digest only when the budget has yet to be applied")
+                workload_plan.record(journal, plan)
+                def provision_workload():
+                    provision(binding, journal, args.budget_plan_sha256)
+            result = execute(binding, journal, provision=provision_workload, replay=version_receipts,
+                             approved_plan_sha256=plan["plan_sha256"])
         print(json.dumps({"run": result["run"], "catalog_evidence_files": result["linked_evidence"],
                           "teardown_verified": result["teardown_verified"]} | workload_plan.closeout(plan, journal)))
         return 0
