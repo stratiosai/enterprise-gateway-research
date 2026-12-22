@@ -66,19 +66,6 @@ def child(script, *args, timeout):
             print("Could not record subprocess finish. Check the scoped teardown receipt.", file=sys.stderr, flush=True)
 
 
-def check_local_commands(*, resume=False, synthetic_subjects=False):
-    names = ("export_records.py", "protected_evidence.py")
-    if not resume:
-        names = ("protected_artifacts.py", "protected_gateway_diagnostics.py", "protected_probe.py", *names)
-    if synthetic_subjects:
-        names = (*names, "protected_subjects.py")
-    for name in names:
-        result = subprocess.run([sys.executable, str(ROOT / "scripts" / name), "--help"], cwd=ROOT,
-                                capture_output=True, text=True, timeout=20, check=False)
-        if result.returncode or "usage:" not in result.stdout:
-            raise ValueError(f"local command cannot start: {name}. Check its dependencies and --help before deploying")
-
-
 def stop_child(process):
     try:
         os.killpg(process.pid, signal.SIGINT)
@@ -370,7 +357,6 @@ def main(argv):
             if not args.apply:
                 print(json.dumps(plan))
                 return 0
-        check_local_commands(resume=args.resume_evidence, synthetic_subjects=synthetic_subjects)
         with workload_plan.compound_lock(journal):
             if ((directory / "cleanup.json").exists() or (journal / "teardown-started.json").exists()
                     or (journal / "recovery-started.json").exists()):
@@ -388,11 +374,16 @@ def main(argv):
                 if (approved_export != (saved_export["sha256"] if saved_export else None)
                         or (export and export["sha256"] != approved_export)):
                     raise ValueError("evidence resume requires the original approved export binding")
-            elif args.replay_only:
-                workload_plan.record_replay(journal, plan, directory, binding, DEPLOYMENT_STAGES, replay_inputs,
-                                            incompatible=REPLAY_INCOMPATIBLE)
-            else:
-                workload_plan.record(journal, plan)
+            workload_plan.preflight("protected-read", resume=args.resume_evidence,
+                                    staged=provision is None or (directory / "artifact-inputs.json").is_file(),
+                                    export=export is not None, subjects=synthetic_subjects)
+            if not args.resume_evidence:
+                if args.replay_only:
+                    workload_plan.record_replay(journal, plan, directory, binding, DEPLOYMENT_STAGES, replay_inputs,
+                                                incompatible=REPLAY_INCOMPATIBLE)
+                else:
+                    workload_plan.record(journal, plan)
+
             def replay(selected_binding, attempt):
                 return run_replay(selected_binding, attempt, app_only_key=args.app_only_key,
                                   staged_diagnostics=args.replay_only)

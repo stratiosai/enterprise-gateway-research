@@ -129,6 +129,7 @@ class FreeCatalogWorkflowTest(TestCase):
             with (TemporaryFile(mode="w+") as operator_input,
                   patch.object(catalog_run, "ROOT", root), patch.object(catalog_run, "RUNS", runs),
                   patch.object(workload_plan, "RUNS", runs), patch.object(workload_evidence, "ROOT", root),
+                  patch.object(workload_plan.shutil, "which", side_effect=lambda name: f"/example/{name}"),
                   patch.object(workload_evidence, "RUNS", runs),
                   patch.object(catalog_run, "provision", side_effect=lambda *args: provision(*args, invoke=child)),
                   patch.object(catalog_run, "version_receipts", side_effect=lambda *args: replay(*args, invoke=child)),

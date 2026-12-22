@@ -94,7 +94,7 @@ class WorkloadPlanTest(unittest.TestCase):
                 save(directory / "cost-binding.json", {"ceiling_usd": "5", "profile": profile})
                 stack.enter_context(patch.object(module, "RUNS", root))
                 stack.enter_context(patch.object(network_run, "federation_boundary"))
-                stack.enter_context(patch.object(protected_run, "check_local_commands"))
+                preflight = stack.enter_context(patch.object(workload_plan, "preflight"))
                 stack.enter_context(patch.object(workload_plan, "cost_check", return_value="4.80"))
                 execute = stack.enter_context(patch.object(module, "execute", return_value={
                     "run": RUN, "linked_evidence": 2, "teardown_verified": True,
@@ -118,11 +118,29 @@ class WorkloadPlanTest(unittest.TestCase):
                     module.main(apply)
                 execute.assert_not_called()
                 save(inputs, {})
+                preflight.side_effect = ValueError("local dependency unavailable")
+                with self.assertRaises(SystemExit):
+                    module.main(apply)
+                execute.assert_not_called()
+                self.assertFalse((directory / name / "workload-plan.json").exists())
+                preflight.side_effect = None
                 with redirect_stdout(io.StringIO()):
                     self.assertEqual(module.main(apply), 0)
                 self.assertIsNone(execute.call_args.kwargs["provision"])
                 self.assertEqual(execute.call_args.kwargs["approved_plan_sha256"], plan["plan_sha256"])
                 self.assertEqual(json.loads((directory / name / "workload-plan.json").read_text()), plan)
+
+    def test_preflight_checks_docker_only_if_protected_artifacts_must_be_built(self):
+        with (patch.object(workload_plan.shutil, "which", side_effect=lambda name: name if name != "docker" else None),
+              patch.object(workload_plan, "verify_child_commands") as commands):
+            with self.assertRaisesRegex(ValueError, "docker"):
+                workload_plan.preflight("protected-read")
+            commands.assert_not_called()
+            staged = workload_plan.preflight("protected-read", staged=True, export=True)
+            self.assertIn("protected_export.py", staged["child_commands_checked"])
+            self.assertNotIn("protected_artifacts.py", staged["child_commands_checked"])
+            self.assertEqual(staged["executables_available"], ["az", "terraform"])
+            self.assertFalse(staged["azure_calls_performed"])
 
     def test_changed_input_and_unreviewed_apply_are_refused_before_execution(self):
         args = ["--run", RUN, "--residual-cost-owner", OWNER,

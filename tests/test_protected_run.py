@@ -20,7 +20,8 @@ class ProtectedRunTest(unittest.TestCase):
         self.cleanup = {"group_absent": True, "state_empty": True}
 
     def test_real_child_clis_start_before_deployment(self):
-        protected_run.check_local_commands()
+        names = protected_run.workload_plan.child_commands("protected-read", export=True, subjects=True)
+        protected_run.workload_plan.verify_child_commands(names)
 
     def test_preserves_evidence_before_teardown(self):
         with TemporaryDirectory() as temporary:

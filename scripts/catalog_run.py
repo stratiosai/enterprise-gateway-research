@@ -129,6 +129,7 @@ def main(argv):
         if args.resume_evidence:
             with workload_plan.compound_lock(journal):
                 plan = workload_plan.resume_plan(directory, "catalog-deployment", binding, "api-center-free")
+                workload_plan.preflight("catalog-deployment", resume=True)
                 result = execute(binding, journal, resume=True, resume_collect=collect_saved,
                                  approved_plan_sha256=plan["plan_sha256"])
             print(json.dumps({"run": result["run"], "catalog_evidence_files": result["linked_evidence"],
@@ -148,6 +149,7 @@ def main(argv):
         if not args.apply:
             print(json.dumps(plan))
             return 0
+        workload_plan.preflight("catalog-deployment", staged=args.replay_only)
         with workload_plan.compound_lock(journal):
             if (directory / "catalog-deployment-fixture.started.json").exists():
                 raise ValueError("the catalog test was already attempted in this run")

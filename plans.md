@@ -211,6 +211,7 @@ Start at the first unchecked, executable task below. Build and demonstrate the s
   - [x] Rehearse the complete low-cost Free API Center command chain against a local provider. Verify budget thresholds, both plan approvals, both synthetic version withdrawals, scoped teardown and a cost row joined to the same target and teardown. [Offline command-chain test](docs/local-proof.md#offline-free-api-center-command-chain)
   - [x] Bind durable protected-read closeout to the original evidence index, cost controls, export approval when saved, and matched teardown. Rehearse lost acknowledgement with the original archive bytes against a local transport and reject a self-consistent replacement archive. [Evidence delivery closeout](infra/lab/protected/README.md#sign-the-delivery-and-teardown-closeout)
   - [x] Add the disposable budget and Free API Center roots and the reusable API Center module to mocked Terraform validation. Recheck the saved Free-tier plan against the exact group, lease tags, tier and identity controls. [Terraform rehearsal](docs/local-proof.md#offline-terraform-validation)
+  - [x] Verify local command prerequisites before apply or collection-only resume on all three compound runners. Exercise the public offline preflight and verify that a failed preflight stops before starting an approved run. [Local prerequisites](#check-local-workload-prerequisites)
   - [ ] Verify the three guarded resume commands and the scoped teardown checkpoint against interrupted live collection after deployment is authorized. Keep the owning milestone's Azure runtime, tenant and independent review gates open.
 
 **Done when** A retrieves the expected synthetic value, B can use the same tool but cannot retrieve it, a forbidden tool yields zero upstream invocations and every decision has a trusted issuer, principal and record outcome or verified stopping point. Keep this case as the regression test for every milestone.
@@ -486,6 +487,16 @@ Select `catalog-deployment` or `network-private` for the other compound workload
 The evidence report names the assertions verified in that archive and the checks that still need evidence. Protected-read reports each case's HTTP result, authorization outcome and forwarding decision, along with verified row counts. The reconciler refuses an unmatched gateway, policy, Catalog, Records or application-span row. The saved original packet verified eight cases and zero unmatched required rows. The private-network and catalog reports mark their unexercised routes and clients as open.
 
 If the original journal index is absent, supply an operator-reviewed private `--source-index` with its expected digest. Recovery can rebuild a private-network verdict when the fixture's final verification file is missing and its binding snapshot and all three original observations are available. [Interrupted evidence review](docs/local-proof.md#review-an-archive-after-an-interrupted-index-write)
+
+### Check local workload prerequisites
+
+Run this from the Python environment intended for the lab. Use `network-private` or `catalog-deployment` to check the other workloads.
+
+```sh
+python3 scripts/scenario.py workload-preflight --scenario protected-read
+```
+
+The command checks for the Azure CLI and Terraform, plus Docker when a fresh protected-read run needs to build its image. It starts each relevant Python child with `--help` in the same environment. It checks local prerequisites without logging in, validating subscription access or creating resources. Each execution path runs the corresponding subset before starting the workload. The preflight passed locally for all three workloads.
 
 ### Test an already staged workload
 

@@ -8,12 +8,14 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
+import sys
 from tempfile import NamedTemporaryFile
 
 from protected_stage import cost_check, stage_cleanup_receipt
 from receipt_signatures import bounded_file, unique_json
-from scenario import BUDGET_AMOUNT_USD, BUDGET_THRESHOLDS, RUNS, checkpoint_once, guid, lab_cost, read, run_lock, utc
+from scenario import BUDGET_AMOUNT_USD, BUDGET_THRESHOLDS, ROOT, RUNS, checkpoint_once, guid, lab_cost, read, run_lock, utc
 
 SCENARIOS = ("protected-read", "network-private", "catalog-deployment")
 CHILD_RUN_LOCKS = ContextVar("compound_child_run_locks", default=())
@@ -25,6 +27,57 @@ def arguments(parser):
     parser.add_argument("--apply", action="store_true", help="run the reviewed plan after validating its digest")
     parser.add_argument("--plan-sha256", help="digest from the offline workload plan")
     parser.add_argument("--residual-cost-owner", help="team or operator responsible for delayed charges")
+
+
+def child_commands(scenario, *, resume=False, staged=False, export=False, subjects=False):
+    names = ["protected_stage.py"]
+    if scenario == "protected-read":
+        names += ["export_records.py", "protected_evidence.py"]
+        if not resume:
+            names += ["protected_gateway_diagnostics.py", "protected_probe.py"]
+            if not staged:
+                names.append("protected_artifacts.py")
+        if export:
+            names.append("protected_export.py")
+        if subjects:
+            names.append("protected_subjects.py")
+    elif not resume:
+        if scenario == "catalog-deployment" and not staged:
+            names.append("scenario.py")
+        names.append({"catalog-deployment": "catalog_deployment_fixture.py",
+                      "network-private": "verify_network_lab.py"}[scenario])
+    return names
+
+
+def verify_child_commands(names):
+    for name in names:
+        result = subprocess.run([sys.executable, str(ROOT / "scripts" / name), "--help"], cwd=ROOT,
+                                capture_output=True, text=True, timeout=20, check=False)
+        if result.returncode or "usage:" not in result.stdout:
+            raise ValueError(f"local command cannot start: {name}. Check its dependencies and --help before deploying")
+
+
+def preflight(scenario, **options):
+    names = child_commands(scenario, **options)
+    tools = ("az", "terraform", "docker") if "protected_artifacts.py" in names else ("az", "terraform")
+    missing = [name for name in tools if shutil.which(name) is None]
+    if missing:
+        raise ValueError("missing local executable: " + ", ".join(missing))
+    verify_child_commands(names)
+    return {"scenario": scenario, "executables_available": list(tools),
+            "child_commands_checked": names, "azure_calls_performed": False}
+
+
+def preflight_main(argv):
+    parser = argparse.ArgumentParser(prog="scenario.py workload-preflight", description="Check local tools without Azure")
+    parser.add_argument("--scenario", choices=SCENARIOS, required=True)
+    args = parser.parse_args(argv)
+    try:
+        protected = args.scenario == "protected-read"
+        print(json.dumps(preflight(args.scenario, export=protected, subjects=protected)))
+        return 0
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        parser.exit(2, f"Workload preflight stopped: {error}\n")
 
 
 @contextmanager

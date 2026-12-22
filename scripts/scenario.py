@@ -332,6 +332,9 @@ def main():
     if sys.argv[1:2] in (["workload-closeout"], ["workload-cleanup"]):
         from workload_plan import main as workload_receipt
         return workload_receipt(sys.argv[2:], cleanup=sys.argv[1] == "workload-cleanup")
+    if sys.argv[1:2] == ["workload-preflight"]:
+        from workload_plan import preflight_main
+        return preflight_main(sys.argv[2:])
     if sys.argv[1:2] == ["workload-progress"]:
         from workload_progress import main as workload_progress
         return workload_progress(sys.argv[2:])
