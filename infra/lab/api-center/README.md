@@ -79,8 +79,11 @@ Create the foundation plan with the approved subscription, tenant, expiry and bu
 python3 scripts/scenario.py budget-plan --run "$RUN" \
   --subscription "$LAB_SUBSCRIPTION" --tenant "$LAB_TENANT" --region eastus \
   --expires-at "$EXPIRES_AT" --contact-email "$BUDGET_CONTACT"
-python3 scripts/scenario.py catalog-deployment --run "$RUN" --budget-plan-sha256 "$REVIEWED_BUDGET_SHA"
+python3 scripts/scenario.py catalog-deployment --run "$RUN" \
+  --budget-plan-sha256 "$REVIEWED_BUDGET_SHA" --residual-cost-owner "$COST_OWNER"
 ```
+
+Review the offline workload plan, then repeat the command with `--apply --plan-sha256 "$REVIEWED_WORKLOAD_SHA"`. The plan includes the budget plan digest and the zero-dollar Free tier estimate.
 
 The scenario applies the reviewed foundation, checks the USD $25, $50, and $100 alert thresholds, then pauses in the terminal for the digest of the generated single-resource Free catalog plan. It verifies both synthetic versions and both withdrawals, hashes all six checkpoints, and tears down the run even if review is declined or the rehearsal fails. An already-applied budget can be reused by omitting `--budget-plan-sha256`. Use only the budget from the same reserved run.
 

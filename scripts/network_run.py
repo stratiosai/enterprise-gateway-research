@@ -11,10 +11,11 @@ import sys
 
 from protected_run import child, evidence_file, execute, interrupt, lease_limit, review_digest
 from protected_stage import (
-    NETWORK_PROFILE, NETWORK_STAGES, cost_check, federation_boundary, outputs, verify_network_client,
+    NETWORK_PROFILE, NETWORK_STAGES, federation_boundary, outputs, verify_network_client,
     verify_network_client_cost,
 )
 from scenario import ROOT, RUNS, digest, read, run_lock, write_once
+import workload_plan
 
 
 def deploy(binding, journal, foundation, client, *, invoke=child, approve=review_digest):
@@ -61,10 +62,11 @@ def main(argv):
     parser.add_argument("--run", required=True)
     parser.add_argument("--foundation-inputs", required=True, type=Path)
     parser.add_argument("--client-inputs", required=True, type=Path)
+    workload_plan.arguments(parser)
     args = parser.parse_args(argv)
     if not re.fullmatch(r"eg-[0-9a-f]{12}", args.run):
         parser.error("invalid run alias")
-    if not sys.stdin.isatty():
+    if args.apply and not sys.stdin.isatty():
         parser.error("use a terminal to review every network plan")
     directory = RUNS / args.run
     journal = directory / "network-private"
@@ -77,6 +79,15 @@ def main(argv):
         for path in (args.foundation_inputs, args.client_inputs):
             if not path.is_file() or path.stat().st_mode & 0o077:
                 raise ValueError("network inputs must be private files")
+        runner = read(args.client_inputs)
+        verify_network_client_cost(directory, runner)
+        inputs = {"foundation_inputs": args.foundation_inputs, "client_inputs": args.client_inputs}
+        plan = workload_plan.build(directory, binding, "network-private", NETWORK_PROFILE,
+                                   (*NETWORK_STAGES, "replay"), args.residual_cost_owner, inputs)
+        workload_plan.verify_approval(args, plan)
+        if not args.apply:
+            print(json.dumps(plan))
+            return 0
         with run_lock(journal):
             if not (directory / "budget.json").is_file():
                 raise ValueError("the network proof requires its applied budget foundation")
@@ -86,16 +97,16 @@ def main(argv):
                            for stage in ("identity", "federation-identity", "gateway-foundation",
                                          "catalog-free", "sentinel-fixture"))):
                 raise ValueError("use an isolated network run with no prior apply attempts")
-            cost_check(directory, binding, NETWORK_PROFILE)
+            workload_plan.record(journal, plan)
 
             def provision():
-                runner = read(args.client_inputs)
-                verify_network_client_cost(directory, runner)
-                verify_network_client(binding, runner)
-                deploy(binding, journal, args.foundation_inputs, args.client_inputs)
+                foundation = workload_plan.snapshot_input(journal, plan, "foundation_inputs", args.foundation_inputs)
+                client = workload_plan.snapshot_input(journal, plan, "client_inputs", args.client_inputs)
+                verify_network_client(binding, read(client))
+                deploy(binding, journal, foundation, client)
 
             result = execute(binding, journal, provision=provision, replay=replay)
-        print(json.dumps(result))
+        print(json.dumps(result | workload_plan.closeout(plan, journal)))
         return 0
     except KeyboardInterrupt:
         return 130

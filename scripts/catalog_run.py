@@ -11,6 +11,7 @@ import sys
 from protected_run import child, evidence_file, execute, interrupt, lease_limit, review_digest
 from protected_stage import CATALOG_FREE_ADDRESSES
 from scenario import BUDGET_AMOUNT_USD, BUDGET_THRESHOLDS, ROOT, RUNS, digest, read, run_lock, write_once
+import workload_plan
 
 STAGE = "catalog-free"
 CHECKPOINTS = {
@@ -83,12 +84,13 @@ def main(argv):
     parser = argparse.ArgumentParser(prog="scenario.py catalog-deployment", description=__doc__)
     parser.add_argument("--run", required=True)
     parser.add_argument("--budget-plan-sha256", help="Reviewed budget plan digest if the budget has yet to be applied")
+    workload_plan.arguments(parser)
     args = parser.parse_args(argv)
     if not re.fullmatch(r"eg-[0-9a-f]{12}", args.run):
         parser.error("invalid run alias")
     if args.budget_plan_sha256 is not None and not re.fullmatch(r"[a-f0-9]{64}", args.budget_plan_sha256):
         parser.error("invalid budget plan digest")
-    if not sys.stdin.isatty():
+    if args.apply and not sys.stdin.isatty():
         parser.error("use a terminal to review the catalog plan")
     directory = RUNS / args.run
     journal = directory / "catalog-deployment"
@@ -98,6 +100,16 @@ def main(argv):
         if binding["run"] != args.run:
             raise ValueError("run binding mismatch")
         lease_limit(binding, 1)
+        budget_exists = (directory / "budget.json").is_file()
+        if budget_exists == (args.budget_plan_sha256 is not None):
+            raise ValueError("supply a reviewed digest only when the budget has yet to be applied")
+        plan = workload_plan.build(directory, binding, "catalog-deployment", "api-center-free",
+                                   (STAGE, "replay"), args.residual_cost_owner, {},
+                                   budget_plan=args.budget_plan_sha256)
+        workload_plan.verify_approval(args, plan)
+        if not args.apply:
+            print(json.dumps(plan))
+            return 0
         with run_lock(journal):
             if any((directory / marker).exists() for marker in (
                 "cleanup.json", STAGE + ".started.json", "identity.inputs.json", "federation-identity.inputs.json",
@@ -107,13 +119,12 @@ def main(argv):
             budget_exists = (directory / "budget.json").is_file()
             if budget_exists == (args.budget_plan_sha256 is not None):
                 raise ValueError("supply a reviewed digest only when the budget has yet to be applied")
-            if not budget_exists and read(directory / "plan.json")["sha256"] != args.budget_plan_sha256:
-                raise ValueError("budget digest differs from the saved plan")
+            workload_plan.record(journal, plan)
             result = execute(binding, journal,
                              provision=lambda: provision(binding, journal, args.budget_plan_sha256),
                              replay=lambda bound, _attempt: version_receipts(bound))
         print(json.dumps({"run": result["run"], "catalog_evidence_files": result["linked_evidence"],
-                          "teardown_verified": result["teardown_verified"]}))
+                          "teardown_verified": result["teardown_verified"]} | workload_plan.closeout(plan, journal)))
         return 0
     except KeyboardInterrupt:
         return 130

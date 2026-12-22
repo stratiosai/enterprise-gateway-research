@@ -14,6 +14,8 @@
 
 **Latest cost readback.** At 12:43 UTC on December 22 Azure reported **$8.69 posted before tax** across the campaign, including **$0.07** for this replay, and **$0 in active lab estimates**. The review provisioned no Azure resources. [Cost report method](docs/campaign-cost.md)
 
+**M01.10 offline automation.** Protected-read, private-network and Free API Center now produce offline workload plans by default. Explicit apply requires the reviewed workload digest before the existing Terraform stage approvals. Offline tests also cover teardown recovery and posted-cost closeout. The revised workflow has no new live receipt, and M01.09 still awaits independent operator attestation. [Workload plan and closeout](#review-a-workload-plan-and-read-its-closeout)
+
 - **M04.03 passed on Azure.** Run `eg-7dda85678b3f` proved Standard v2 private DNS resolution to both planned endpoints, a TLS-verified HTTP 200 from the private synthetic Blob origin, and Azure's explicit outside 403. The VM, gateway and all other resources were removed. Terraform verified both states empty at 19:21:23 UTC, and a separate Azure read confirmed both lab subscriptions had zero tagged run groups or resources. [Live private-network evidence](docs/local-proof.md#live-standard-v2-end-to-end-private-network-proof)
 - **The disposable lab is torn down.** At 18:45 UTC Terraform verified empty state and Azure reported the resource group absent. At 18:47 UTC a separate read found zero tagged gateway-lab groups and resources in the two approved subscriptions and zero active run-owned directory objects. The $25, $50 and $100 notifications were verified during the run. The 18:46 UTC billing read showed $7.89 posted before tax across the campaign and $0 in active lab estimates. Later usage can post after teardown. [Campaign cost report](docs/campaign-cost.md)
 - **M01 identity preflight passed.** Run `eg-76a9f3992d76` verified two scoped synthetic users, principal-specific grants, browser MFA enrollment and signed Catalog access tokens from both users. The run started no billable gateway or runtime. At 19:57 UTC Azure confirmed the resource group was absent and Graph confirmed both temporary users were inactive. Identity and budget Terraform states were empty. The two-hour East US Developer APIM profile was estimated at $4.54. Resume with a fresh disposable lease and the combined APIM, Catalog and Records test for the allowed read, record ACL refusal, unapproved-tool refusal before forwarding and correlated evidence. [Identity preflight evidence](docs/local-proof.md#live-protected-read-identity-preflight) · [Protected-read runbook](infra/lab/protected/RUN.md)
@@ -181,6 +183,10 @@ Start at the first unchecked, executable task below. Build and demonstrate the s
   - [ ] Have a separate operator validate provenance and attest to the three outcomes and teardown. Give the reviewer the private packet and expected digests via the approved handoff. [Offline reviewer command](docs/local-proof.md#m0109-offline-evidence-review)
 - [ ] M01.10 Deliver `scripts/scenario.py` commands from the [automation map](#automation-map) and `cleanup` incrementally with their owning milestones. Start with protected-read. Accept an immutable manifest, verified target, profile, cost ceiling, expiry and run alias. Default to plan. Require an explicit apply mode and reviewed plan reference for live execution. Emit estimate, actual cost when available, residual-cost owner and verified teardown receipt.
   - [x] Verify the protected-read deployment and cleanup path, and make its saved packet replayable through a separate [offline review command](docs/local-proof.md#m0109-offline-evidence-review).
+  - [x] Add offline workload plans to the protected-read, private-network and API Center deployment entry points. Bind the run, profile, private inputs, expiry, estimate, ceiling and cost owner. Refuse apply unless the reviewed digest matches. Retain stage-level Terraform approvals. [Workload plan and closeout](#review-a-workload-plan-and-read-its-closeout)
+  - [x] Verify the offline closeout joins a saved posted-cost row to the same run and teardown timestamp. A missing report leaves actual cost blank.
+  - [x] Expose workload cleanup recovery behind the saved approval and the scenario lock. Verify with mocks that rerunning recovery preserves the teardown receipt and never restarts a workload.
+  - [ ] Verify the new outer approval and closeout together against a fresh live run when deployment is authorized. The offline verification exercised the revised entry points and receipt checks.
   - [ ] Extend the same execution and receipt checks to the remaining automation-map scenarios as their milestones come up.
 
 **Done when** A retrieves the expected synthetic value, B can use the same tool but cannot retrieve it, a forbidden tool yields zero upstream invocations and every decision has a trusted issuer, principal and record outcome or verified stopping point. Keep this case as the regression test for every milestone.
@@ -417,6 +423,24 @@ Run `python3 scripts/catalog_fixture.py --run "$RUN"` against the applied Free f
 ## Automation map
 
 **Available now** — [demo.py](scripts/demo.py) creates four temporary services, sends requests and verifies their events. [lab.py](scripts/lab.py) stages the referenced Terraform. [probe.py](scripts/probe.py) exercises a real test route when supplied with a delegated credential. [collect.py](scripts/collect.py), [reconcile.py](scripts/reconcile.py) and [index_run.py](scripts/index_run.py) collect, match and index the initial evidence. [verify.py](scripts/verify.py) checks the 23 decisions. Run the [offline tests](tests/test_proof.py) before any cloud work. The lab integrations still require live validation.
+
+### Review a workload plan and read its closeout
+
+`protected-read`, `network-private` and `catalog-deployment` default to a local workload plan after their existing budget and cost prerequisites are prepared. Supply the team or operator responsible for delayed charges with `--residual-cost-owner`. The emitted digest binds the private run manifest, input files, budget proof, estimate and expiry. No Azure or Terraform command runs in this planning mode. Repeat the command with `--apply --plan-sha256 "$REVIEWED_WORKLOAD_SHA"` to execute. The live runner still checks Azure scope and asks for each applicable Terraform stage digest.
+
+```sh
+python3 scripts/scenario.py workload-closeout --run "$RUN" --scenario protected-read
+python3 scripts/scenario.py workload-closeout --run "$RUN" --scenario protected-read \
+  --cost-receipt "$PRIVATE_COST_RECEIPT"
+```
+
+Closeout reads the workload approval and verified teardown from the same run. Supply a saved [campaign cost report](docs/campaign-cost.md) to add posted cost when the report covers this run. A blank cost leaves delayed charges with the recorded owner. This command performs no Azure operations. A prior run without a workload approval continues to use its original teardown and cost receipts.
+
+If an approved run stops before teardown, the explicit recovery command uses the existing scoped destroy runner and verifies its receipt. This command acts on Azure and requires the same approved lab credentials as the original run.
+
+```sh
+python3 scripts/scenario.py workload-cleanup --run "$RUN" --scenario protected-read
+```
 
 **Build next** — These are the target commands and file locations. They are work orders for the orchestrator. The first implementation must run `protected-read` by itself. Do not make the first call wait for the entire test suite. Implement `scripts/lab_cost.py` and the profile/lease support in `scripts/scenario.py` before any new cloud deployment. The current `lab.py` Developer classic replay may be the least-cost MCP baseline, but its public Hugging Face fixture is not the protected record proof. Reuse its reviewed Terraform foundation only after comparing its scope with the `protected-read` profile.
 

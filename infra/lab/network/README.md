@@ -52,8 +52,11 @@ On an approved outside host with ordinary public DNS, apply the budget foundatio
 
 ```sh
 python3 scripts/scenario.py network-private --run "$RUN" \
-  --foundation-inputs "$NETWORK_INPUTS" --client-inputs "$PRIVATE_CLIENT_INPUTS"
+  --foundation-inputs "$NETWORK_INPUTS" --client-inputs "$PRIVATE_CLIENT_INPUTS" \
+  --residual-cost-owner "$COST_OWNER"
 ```
+
+Review the offline workload plan, then repeat the command with `--apply --plan-sha256 "$REVIEWED_WORKLOAD_SHA"`. Live execution checks the approved target and every generated Terraform stage plan.
 
 The scenario pauses to review and approve every saved plan. It compares inside and outside probes against one Terraform output snapshot, records hashes of the source receipts, and runs scoped Terraform teardown even if a plan is declined or a probe fails. Use the staged commands instead when reusing an approved inside host. If teardown is interrupted, recover with the scoped cleanup command below and verify residual resources.
 

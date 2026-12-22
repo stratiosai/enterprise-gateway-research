@@ -1,0 +1,197 @@
+"""Bind compound scenario execution to a locally reviewed plan."""
+
+import argparse
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+from tempfile import NamedTemporaryFile
+
+from protected_stage import cost_check
+from receipt_signatures import bounded_file
+from scenario import BUDGET_AMOUNT_USD, BUDGET_THRESHOLDS, RUNS, checkpoint_once, guid, lab_cost, read, run_lock, utc
+
+SCENARIOS = ("protected-read", "network-private", "catalog-deployment")
+
+
+def arguments(parser):
+    parser.add_argument("--apply", action="store_true", help="run the reviewed plan after validating its digest")
+    parser.add_argument("--plan-sha256", help="digest from the offline workload plan")
+    parser.add_argument("--residual-cost-owner", help="team or operator responsible for delayed charges")
+
+
+def file_hash(path):
+    return sha256(bounded_file(path, 2 * 1024 * 1024, private=True)).hexdigest()
+
+
+def build(directory, binding, scenario, profile, stages, owner, inputs, *, budget_plan=None):
+    if not owner or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 ._@+\-]{0,127}", owner):
+        raise ValueError("provide a residual cost owner for this workload")
+    if binding["run"] != directory.name or not re.fullmatch(r"eg-[0-9a-f]{12}", binding["run"]):
+        raise ValueError("workload plan run differs from its binding")
+    for name in ("tenant_id", "subscription_id"):
+        if guid(binding[name]) != binding[name]:
+            raise ValueError("workload plan requires canonical target IDs")
+    if lab_cost.timestamp(binding["expires_at"]) <= utc():
+        raise ValueError("workload plan lease has expired")
+    if (directory / "cleanup.json").exists():
+        raise ValueError("a retired run cannot be planned or applied")
+
+    files = {"manifest": directory / "binding.json", **{k: v for k, v in inputs.items() if v is not None}}
+    if budget_plan is not None:
+        saved_plan = directory / "plan.json"
+        files["budget_plan"] = saved_plan
+        if read(saved_plan)["sha256"] != budget_plan:
+            raise ValueError("budget digest differs from the saved plan")
+    else:
+        files["budget_receipt"] = directory / "budget.json"
+        budget = read(files["budget_receipt"])
+        if (budget.get("budget_amount") != BUDGET_AMOUNT_USD or budget.get("thresholds_percent") != BUDGET_THRESHOLDS
+                or budget.get("recipient_verified") is not True or budget.get("currency") != "USD"):
+            raise ValueError("expected saved USD notifications at $25, $50, and $100")
+    ceiling, estimate = "0", "0"
+    if profile != "api-center-free":
+        files["cost_binding"] = directory / "cost-binding.json"
+        files["cost_estimate"] = directory / "cost-estimate.json"
+        estimate = str(cost_check(directory, binding, profile))
+        ceiling = read(files["cost_binding"])["ceiling_usd"]
+    plan = {
+        "run": binding["run"], "scenario": scenario, "profile": profile, "tenant_id": binding["tenant_id"],
+        "subscription_id": binding["subscription_id"], "region": binding["region"], "expires_at": binding["expires_at"],
+        "stages": list(stages), "estimated_usd": estimate, "cost_ceiling_usd": ceiling,
+        "residual_cost_owner": owner, "budget_plan_sha256": budget_plan,
+        "inputs_sha256": {name: file_hash(path) for name, path in files.items()},
+    }
+    checksum = sha256(json.dumps(plan, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    return plan | {"plan_sha256": checksum}
+
+
+def verify_approval(args, plan):
+    if args.apply != (args.plan_sha256 is not None):
+        raise ValueError("provide both --apply and --plan-sha256 to execute a workload")
+    if args.apply and args.plan_sha256 != plan["plan_sha256"]:
+        raise ValueError("workload plan digest differs from the reviewed plan")
+
+
+def record(journal, plan):
+    if (journal / "recovery-started.json").exists():
+        raise ValueError("workload recovery has started")
+    saved = journal / "workload-plan.json"
+    if saved.exists():
+        if read(saved) != plan:
+            raise ValueError("workload approval differs from the saved execution plan")
+    else:
+        checkpoint_once(saved, plan)
+
+
+def snapshot_input(journal, plan, name, source):
+    raw = bounded_file(source, 2 * 1024 * 1024, private=True)
+    expected = plan["inputs_sha256"][name]
+    if sha256(raw).hexdigest() != expected:
+        raise ValueError(f"{name} changed after workload review")
+    path = journal / f"reviewed-{name}.json"
+    if not path.exists():
+        with NamedTemporaryFile(dir=journal, delete=False) as stream:
+            pending = Path(stream.name)
+            try:
+                stream.write(raw)
+                stream.flush()
+                os.fsync(stream.fileno())
+                os.link(pending, path)
+            finally:
+                pending.unlink(missing_ok=True)
+    if file_hash(path) != expected:
+        raise ValueError(f"saved {name} differs from workload review")
+    return path
+
+
+def closeout(plan, journal):
+    return {"workload_plan_sha256": plan["plan_sha256"], "estimated_usd": plan["estimated_usd"],
+            "actual_cost_usd": None, "residual_cost_owner": plan["residual_cost_owner"],
+            "teardown_receipt": str(journal / "teardown.json")}
+
+
+def approved_plan(directory, scenario):
+    journal = directory / scenario
+    plan = read(journal / "workload-plan.json")
+    binding = directory / "binding.json"
+    approved = {k: v for k, v in plan.items() if k != "plan_sha256"}
+    checksum = sha256(json.dumps(approved, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    if (plan["run"] != directory.name or plan["scenario"] != scenario or checksum != plan["plan_sha256"]
+            or plan["inputs_sha256"]["manifest"] != file_hash(binding)):
+        raise ValueError("saved workload plan does not match the bound run")
+    return plan
+
+
+def report(directory, scenario, cost_receipt=None):
+    journal = directory / scenario
+    plan = approved_plan(directory, scenario)
+    teardown = read(journal / "teardown.json")
+    cleanup = read(directory / "cleanup.json")
+    if (teardown["group_absent"] is not True or teardown["state_empty"] is not True
+            or any(cleanup.get(key) != teardown[key] for key in ("group_absent", "state_empty", "utc"))):
+        raise ValueError("no matching verified workload and foundation teardown")
+    subjects = directory / "subjects"
+    if (subjects / "intent.json").exists() and read(subjects / "cleanup.json")["active_subjects_remaining"] != 0:
+        raise ValueError("disposable subject cleanup is incomplete")
+    result = closeout(plan, journal) | {"run": plan["run"], "teardown_verified": True,
+                                       "teardown_utc": teardown["utc"], "cost_observed_at": None}
+    if cost_receipt is not None:
+        bill = read(cost_receipt)
+        line = bill["runs"][plan["run"]]
+        if (bill["currency"] != "USD" or bill["invoice_status"] != "posted_cost_only"
+                or line["verified_teardown_utc"] != teardown["utc"]
+                or lab_cost.number(line["estimate_usd"]) != lab_cost.number(plan["estimated_usd"])
+                or lab_cost.timestamp(bill["observed_at"]) < lab_cost.timestamp(teardown["utc"])):
+            raise ValueError("billing receipt does not match the closed workload")
+        result.update(actual_cost_usd=line["posted_usd"], cost_observed_at=bill["observed_at"])
+    return result
+
+
+def recover(directory, scenario, *, invoke):
+    journal = directory / scenario
+    with run_lock(journal):
+        plan = approved_plan(directory, scenario)
+        marker = journal / "recovery-started.json"
+        if not marker.exists():
+            checkpoint_once(marker, {"run": plan["run"], "utc": utc().isoformat()})
+        saved = journal / "teardown.json"
+        if not saved.exists():
+            result = invoke("protected_stage.py", "cleanup", "--run", plan["run"], timeout=2400)
+            foundation = read(directory / "cleanup.json")
+            if (result["group_absent"] is not True or result["state_empty"] is not True
+                    or foundation["group_absent"] is not True or foundation["state_empty"] is not True):
+                raise ValueError("recovery did not verify empty state and resource-group absence")
+            checkpoint_once(saved, result | {"utc": foundation["utc"]})
+        subjects = directory / "subjects"
+        if (subjects / "intent.json").exists() and not (subjects / "cleanup.json").exists():
+            removed = invoke("protected_subjects.py", "cleanup", "--run", plan["run"], timeout=180)
+            if removed["run"] != plan["run"] or removed["active_subjects_remaining"] != 0:
+                raise ValueError("recovery did not verify synthetic account cleanup")
+        return report(directory, scenario)
+
+
+def main(argv, *, cleanup=False):
+    action = "workload-cleanup" if cleanup else "workload-closeout"
+    parser = argparse.ArgumentParser(prog=f"scenario.py {action}")
+    parser.add_argument("--run", required=True)
+    parser.add_argument("--scenario", required=True, choices=SCENARIOS)
+    if not cleanup:
+        parser.add_argument("--cost-receipt", type=Path, help="saved campaign_cost.py report when available")
+    args = parser.parse_args(argv)
+    if not re.fullmatch(r"eg-[0-9a-f]{12}", args.run):
+        parser.error("invalid run alias")
+    try:
+        if cleanup:
+            from protected_run import child
+            result = recover(RUNS / args.run, args.scenario, invoke=child)
+        else:
+            result = report(RUNS / args.run, args.scenario, args.cost_receipt)
+        print(json.dumps(result))
+        return 0
+    except KeyboardInterrupt:
+        return 130
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, subprocess.SubprocessError) as error:
+        parser.exit(2, f"Workload command stopped: {error}\n")

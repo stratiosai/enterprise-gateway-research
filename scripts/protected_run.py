@@ -13,8 +13,10 @@ from uuid import uuid4
 
 from protected_evidence import known_cases
 from scenario import ROOT, RUNS, checkpoint_once, digest, lab_cost, read, run_lock, utc
+import workload_plan
 
 PROFILE = "apim-developer-mcp"
+DEPLOYMENT_STAGES = ("identity", "gateway", "runtime", "publish-runtime", "publish-gateway")
 
 
 def child(script, *args, timeout):
@@ -88,7 +90,7 @@ def review_digest(plan, timeout):
 
 
 def deploy(binding, directory, identity_inputs, runtime_inputs, *, invoke=child, approve=review_digest):
-    for stage in ("identity", "gateway", "runtime", "publish-runtime", "publish-gateway"):
+    for stage in DEPLOYMENT_STAGES:
         if (directory / f"{stage}.applied.json").is_file():
             continue
         inputs = {"identity": identity_inputs, "runtime": runtime_inputs}.get(stage)
@@ -252,11 +254,14 @@ def main(argv):
                         help="collect a completed probe after an abnormal exit, without deployment or tool calls")
     parser.add_argument("--export-approval", type=Path, help="approved regional evidence retention binding")
     parser.add_argument("--export-approval-sha256", help="independently approved digest of the export binding")
+    workload_plan.arguments(parser)
     args = parser.parse_args(argv)
     if not re.fullmatch(r"eg-[0-9a-f]{12}", args.run):
         parser.error("invalid run alias")
     if bool(args.export_approval) != bool(args.export_approval_sha256):
         parser.error("provide both the export approval and its independently approved SHA-256")
+    if args.resume_evidence and (args.apply or args.plan_sha256 or args.residual_cost_owner):
+        parser.error("evidence-only resume does not apply a workload plan")
     export = ({"path": str(args.export_approval.absolute()), "sha256": args.export_approval_sha256}
               if args.export_approval else None)
 
@@ -276,8 +281,10 @@ def main(argv):
             raise ValueError("the compound runner requires Developer APIM. Use staged deployment for an Agent 365 owner drill")
         provision = None
         if not args.resume_evidence and not (directory / "publish-gateway.applied.json").is_file():
-            if not sys.stdin.isatty() or not args.identity_inputs or not args.runtime_inputs:
-                raise ValueError("deployment needs a terminal and both approved input files")
+            if not args.identity_inputs or not args.runtime_inputs:
+                raise ValueError("deployment needs both approved input files")
+            if args.apply and not sys.stdin.isatty():
+                raise ValueError("deployment needs a terminal to review Terraform stage plans")
             for path in (args.identity_inputs, args.runtime_inputs):
                 if not path.is_file() or path.stat().st_mode & 0o077:
                     raise ValueError("deployment input files must be private")
@@ -291,13 +298,34 @@ def main(argv):
                 raise ValueError("use staged deployment when a separate operator must initialize suspension state")
             if not (directory / "budget.json").is_file() or not (directory / "cost-binding.json").is_file():
                 raise ValueError("apply the reviewed budget and bind the estimate before deployment")
-            provision = lambda: deploy(binding, directory, args.identity_inputs, args.runtime_inputs)
+            def provision():
+                identity = workload_plan.snapshot_input(journal, plan, "identity_inputs", args.identity_inputs)
+                runtime = workload_plan.snapshot_input(journal, plan, "runtime_inputs", args.runtime_inputs)
+                deploy(binding, directory, identity, runtime)
+        plan = None
+        if not args.resume_evidence:
+            completed = {stage: directory / f"{stage}.applied.json" for stage in DEPLOYMENT_STAGES
+                         if (directory / f"{stage}.applied.json").is_file()}
+            inputs = {"identity_inputs": args.identity_inputs, "runtime_inputs": args.runtime_inputs,
+                      "app_only_key": args.app_only_key, "export_approval": args.export_approval} | completed
+            stages = tuple(stage for stage in DEPLOYMENT_STAGES if stage not in completed)
+            plan = workload_plan.build(directory, binding, "protected-read", PROFILE, (*stages, "replay"),
+                                       args.residual_cost_owner, inputs)
+            if export and plan["inputs_sha256"]["export_approval"] != export["sha256"]:
+                raise ValueError("export approval digest differs from the selected file")
+            workload_plan.verify_approval(args, plan)
+            if not args.apply:
+                print(json.dumps(plan))
+                return 0
         check_local_commands(resume=args.resume_evidence, synthetic_subjects=synthetic_subjects)
         with run_lock(journal):
-            if (directory / "cleanup.json").exists() or (journal / "teardown-started.json").exists():
+            if ((directory / "cleanup.json").exists() or (journal / "teardown-started.json").exists()
+                    or (journal / "recovery-started.json").exists()):
                 raise ValueError("cleanup started. Verify its receipts or rerun the scoped cleanup")
             if not args.resume_evidence and (journal / "started.json").exists():
                 raise ValueError("run already cleaned or attempted. Inspect evidence and use cleanup to recover")
+            if plan is not None:
+                workload_plan.record(journal, plan)
             def replay(selected_binding, attempt):
                 return run_replay(selected_binding, attempt, app_only_key=args.app_only_key)
             try:
@@ -314,7 +342,7 @@ def main(argv):
                         print("Azure teardown finished. Recover the directory with protected_subjects.py cleanup.",
                               file=sys.stderr, flush=True)
                         raise
-        print(json.dumps(result))
+        print(json.dumps(result | (workload_plan.closeout(plan, journal) if plan is not None else {})))
         return 0
     except KeyboardInterrupt:
         return 130
