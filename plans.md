@@ -8,9 +8,11 @@
 
 ## Current checkpoint
 
-**December 21, 2026 · 14 of 97 tasks checked off · 0 of 23 cloud acceptance decisions verified.**
+**December 22, 2026 · 14 of 97 tasks checked off · 0 of 23 cloud acceptance decisions verified.**
 
-**Paused after M01.07.** The replay and teardown are verified. Resume at **M01.09** with an independent review of the saved evidence for `eg-32f177244e06`. The reviewer can start from the private index without deploying a lab. [Compound proof](docs/local-proof.md#full-one-command-protected-read-replay)
+**M01.09 technical review passed.** The producer-side offline review reconstructed all eight controls from the saved evidence for `eg-32f177244e06`. A separate operator still needs to attest to the evidence and provenance. The review can use the saved packet offline. [M01.09 evidence and reviewer command](docs/local-proof.md#m0109-offline-evidence-review)
+
+**Latest cost readback.** At 12:43 UTC on December 22 Azure reported **$8.69 posted before tax** across the campaign, including **$0.07** for this replay, and **$0 in active lab estimates**. The review provisioned no Azure resources. [Cost report method](docs/campaign-cost.md)
 
 - **M04.03 passed on Azure.** Run `eg-7dda85678b3f` proved Standard v2 private DNS resolution to both planned endpoints, a TLS-verified HTTP 200 from the private synthetic Blob origin, and Azure's explicit outside 403. The VM, gateway and all other resources were removed. Terraform verified both states empty at 19:21:23 UTC, and a separate Azure read confirmed both lab subscriptions had zero tagged run groups or resources. [Live private-network evidence](docs/local-proof.md#live-standard-v2-end-to-end-private-network-proof)
 - **The disposable lab is torn down.** At 18:45 UTC Terraform verified empty state and Azure reported the resource group absent. At 18:47 UTC a separate read found zero tagged gateway-lab groups and resources in the two approved subscriptions and zero active run-owned directory objects. The $25, $50 and $100 notifications were verified during the run. The 18:46 UTC billing read showed $7.89 posted before tax across the campaign and $0 in active lab estimates. Later usage can post after teardown. [Campaign cost report](docs/campaign-cost.md)
@@ -174,7 +176,12 @@ Start at the first unchecked, executable task below. Build and demonstrate the s
   - [x] Run the clean compound replay in one Python environment. Verify the private evidence index and automatic Azure and Entra teardown. The independent operator review stays tracked under M01.09.
 - [x] M01.08 Run A→R allowed, B→R denied, B→disallowed tool denied before forwarding, and invalid authentication 401. Replay B immediately after A, then concurrently. Collect a positive backend control and an independent invocation counter for each denial. Check data, caches and telemetry for unintended content. Proof: [live authorization and invocation controls](docs/local-proof.md#live-protected-read-authorization).
 - [ ] M01.09 Ask an operator to reconstruct one grant and both types of denial using only the private evidence index. Record every unmatched link. Remove all run-owned resources and compare inventory and cost.
+  - [x] Rehash all 19 indexed files and reconstruct the three named outcomes from the saved gateway, policy, Catalog, application spans, and Records sources. All eight control joins passed with zero unmatched required rows.
+  - [x] Compare the saved Azure and Entra cleanup receipts with the retained inventory and refreshed posted costs. Both lab subscriptions had zero tagged resources and groups at teardown. The pre-review billing read showed $0 in active lab estimates.
+  - [ ] Have a separate operator validate provenance and attest to the three outcomes and teardown. Give the reviewer the private packet and expected digests via the approved handoff. [Offline reviewer command](docs/local-proof.md#m0109-offline-evidence-review)
 - [ ] M01.10 Deliver `scripts/scenario.py` commands from the [automation map](#automation-map) and `cleanup` incrementally with their owning milestones. Start with protected-read. Accept an immutable manifest, verified target, profile, cost ceiling, expiry and run alias. Default to plan. Require an explicit apply mode and reviewed plan reference for live execution. Emit estimate, actual cost when available, residual-cost owner and verified teardown receipt.
+  - [x] Verify the protected-read deployment and cleanup path, and make its saved packet replayable through a separate [offline review command](docs/local-proof.md#m0109-offline-evidence-review).
+  - [ ] Extend the same execution and receipt checks to the remaining automation-map scenarios as their milestones come up.
 
 **Done when** A retrieves the expected synthetic value, B can use the same tool but cannot retrieve it, a forbidden tool yields zero upstream invocations and every decision has a trusted issuer, principal and record outcome or verified stopping point. Keep this case as the regression test for every milestone.
 

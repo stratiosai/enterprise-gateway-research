@@ -267,3 +267,23 @@ The first retry was stopped by the Terraform review because the direct flow omit
 All eight direct controls passed. Both APIM resource tables matched the seven gateway request IDs. The origin-only control returned 403 separately. Five policy decision rows, four Catalog events, 16 application spans, and four independent Records decisions reconciled. A received the synthetic record and B was denied at Records in both the serial and concurrent cases. APIM refused an unapproved tool, the wrong token audience and the anonymous call before forwarding. The request rows arrived about three minutes after the probe, and the runner kept polling the original request IDs. At 21:19 UTC it wrote the evidence index with 19 file hashes and began teardown. The native MCP resource log readback was collected independently at the same checkpoint.
 
 The compound runner exited successfully after verifying group deletion and empty workload and foundation state at 21:53 UTC. By 21:53 UTC, Entra confirmed removal of both disposable users. An independent Graph read found all three run-owned app registrations and service principals absent. Azure listed zero tagged lab resource groups or resources in both lab subscriptions. The $25, $50 and $100 notifications remained active during the replay and the lab budget was removed with the group. The 21:54 UTC read showed $8.22 posted before tax across the campaign and $0 in active lab estimates. The orchestration is paused before the M01.09 independent evidence review.
+
+## M01.09 offline evidence review
+
+On December 22 the producer-side review recalculated all 19 indexed SHA-256 digests, verified the collection query hashes and workspace scope, rebuilt all eight joins, and compared the results with the saved receipts. The final collection contained seven APIM gateway rows, five policy decisions, four Catalog rows, and 16 application spans. The independent Records export contained four matched decisions. No required source rows remained unmatched. The A and B concurrent request intervals overlapped by approximately 318 ms.
+
+| Control | Gateway evidence | Downstream evidence |
+|---|---|---|
+| A invokes `read_record` | Signed user A, `Catalog.Invoke` and `Lab.Caller`. APIM forwarded and returned HTTP 200. | Catalog and the four application spans join to the independent Records `allow` decision. The probe verified the synthetic record marker. |
+| B invokes `read_record` | Signed user B with the same scope and role. APIM allowed the tool and forwarded the request. | The OBO and Records spans join to the independent Records `deny_record_acl` decision. MCP returned the denial in an HTTP 200 response. The probe verified the restricted marker was absent. |
+| B invokes an unapproved tool | APIM attributed the same signed user B and recorded `unapproved_tool` with HTTP 403. The gateway row has no backend request. | The same request has no Catalog execution or application spans. All Records decisions belong to the four forwarded controls. |
+
+Run the verifier from the repo root with the authorized private run journal under `.local/scenarios/` and indexed files under `evidence/`. Obtain the two expected digests from the approved handoff before running the check. The command reads local files and prints a technical reconstruction. A separate operator still needs to attest to the provenance and outcomes.
+
+```sh
+python3 scripts/protected_review.py --run eg-32f177244e06 \
+  --index-sha256 "$EXPECTED_INDEX_SHA256" \
+  --teardown-sha256 "$EXPECTED_TEARDOWN_SHA256"
+```
+
+The saved teardown receipts confirmed an absent Azure group, empty Terraform state, and removal of the two test users, three registrations and their service principals. The pre-review Cost Management read at 12:43 UTC showed $8.69 posted before tax across the campaign, $0.07 for this replay, and $0 in active lab estimates. No resources were deployed for the review.
