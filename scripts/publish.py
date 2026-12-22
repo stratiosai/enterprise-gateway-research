@@ -1,4 +1,4 @@
-"""Validate a team catalog declaration and emit a promotion plan for review."""
+"""Validate team declarations and prepare reviewed promotion and retirement artifacts."""
 import argparse
 import hashlib
 import json
@@ -195,6 +195,35 @@ def release_diff(previous_manifest, previous, previous_sha, manifest, proposed, 
             "catalog_inventory": intended_inventory, "deployment_performed": False}
 
 
+def retirement_intent(diff, route_name):
+    routes = diff["routes"]
+    if (set(routes["removed"]) != {route_name} or routes["added"] or routes["changed"]
+            or diff["governance_changes"]):
+        raise ValueError("withdraw requires one selected route removal and no other release changes")
+    route = routes["removed"][route_name]
+    catalog = diff["catalog_changes"]
+    expected_removed = {f"{diff['scope']['service']}-{route_name}"} if route["kind"] == "mcp" else set()
+    if set(catalog["removed"]) != expected_removed or catalog["added"] or catalog["changed"]:
+        raise ValueError("catalog changes do not match the selected route retirement")
+    return {
+        "scope": diff["scope"],
+        "previous_promotion_sha256": diff["previous_promotion_sha256"],
+        "proposed_promotion_sha256": diff["proposed_promotion_sha256"],
+        "release_diff_sha256": digest(diff),
+        "retiring_route": route,
+        "catalog_assets_to_withdraw": catalog["removed"],
+        "catalog_assets_to_preserve": diff["catalog_inventory"],
+        "required_live_checks": [
+            "Match the reviewed installed route and any catalog deployment.",
+            "Block new and active requests at the gateway and backend and verify zero downstream effects.",
+            "Remove only the selected route through its owning pipeline.",
+            "Verify catalog convergence and surviving route discovery and invocation.",
+            "Retain the audit and rollback evidence.",
+        ],
+        "deployment_performed": False,
+    }
+
+
 def verify_discovery(plan, route_name, reviewed_digest, observation, released_at, now):
     if digest(plan) != reviewed_digest:
         raise ValueError("promotion does not match the reviewed plan digest")
@@ -217,7 +246,7 @@ def verify_discovery(plan, route_name, reviewed_digest, observation, released_at
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["validate", "plan", "diff", "verify-tools"])
+    parser.add_argument("command", choices=["validate", "plan", "diff", "withdraw", "verify-tools"])
     parser.add_argument("manifest", type=Path)
     parser.add_argument("--phase", choices=["design", "promotion"], default="design")
     parser.add_argument("--registry", type=Path)
@@ -232,23 +261,29 @@ def main():
     args = parser.parse_args()
     try:
         manifest = validate_declaration(load(args.manifest))
-        if args.phase == "promotion" or args.command in {"plan", "diff", "verify-tools"}:
+        if args.phase == "promotion" or args.command in {"plan", "diff", "withdraw", "verify-tools"}:
             if not args.registry:
                 raise ValueError("promotion requires the separately maintained approved registry")
             result = proposal(manifest, load(args.registry))
         else:
             result = {"manifest_sha256": digest(manifest), "design_valid": True,
                       "open_decisions": manifest["open_decisions"]}
-        if args.command == "diff":
+        if args.command in {"diff", "withdraw"}:
             if not all((args.previous_manifest, args.previous_registry, args.previous_plan_sha256,
                         args.reviewed_plan_sha256, args.out)):
-                raise ValueError("diff requires both manifests, both registries, both reviewed digests and output")
+                raise ValueError("release review requires both manifests, both registries, both reviewed digests and output")
             former = load(args.previous_manifest)
             previous = proposal(former, load(args.previous_registry))
             report = release_diff(former, previous, args.previous_plan_sha256,
                                   manifest, result, args.reviewed_plan_sha256)
+            output_key = "diff"
+            if args.command == "withdraw":
+                if not args.route:
+                    raise ValueError("withdraw requires an explicit route")
+                report = retirement_intent(report, args.route)
+                output_key = "retirement_intent"
             write_once(args.out, report)
-            print(json.dumps({"diff": str(args.out), "sha256": digest(report), "deployment_performed": False}))
+            print(json.dumps({output_key: str(args.out), "sha256": digest(report), "deployment_performed": False}))
         elif args.command == "verify-tools":
             if not all((args.route, args.observation, args.reviewed_plan_sha256, args.released_at, args.out)):
                 raise ValueError("verify-tools requires a route, observation, reviewed digest, release time and output")

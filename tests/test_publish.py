@@ -84,6 +84,34 @@ class ManifestTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "same service, owner, gateway and environment"):
             compare(proposed=cross_environment, declared=moved, reviewed_sha=publish.digest(cross_environment))
 
+    def test_retirement_preserves_another_mcp_asset_and_refuses_unrelated_edits(self):
+        route = next(route for route in self.manifest["routes"] if route["name"] == "tools")
+        sibling = deepcopy(route)
+        sibling.update(name="other-tools", path="/other-mcp")
+        self.manifest["routes"].append(sibling)
+        before = publish.proposal(self.manifest, self.registry)
+        updated = deepcopy(self.manifest)
+        updated["routes"] = [route for route in updated["routes"] if route["name"] != "tools"]
+
+        def diff_for(manifest):
+            after = publish.proposal(manifest, self.registry)
+            return publish.release_diff(self.manifest, before, publish.digest(before),
+                                        manifest, after, publish.digest(after))
+
+        diff = diff_for(updated)
+        intent = publish.retirement_intent(diff, "tools")
+        self.assertEqual(intent["retiring_route"]["name"], "tools")
+        self.assertEqual(set(intent["catalog_assets_to_withdraw"]), {"catalog-tools"})
+        self.assertEqual(set(intent["catalog_assets_to_preserve"]), {"catalog-other-tools"})
+        self.assertEqual(intent["release_diff_sha256"], publish.digest(diff))
+        self.assertFalse(intent["deployment_performed"])
+        with self.assertRaisesRegex(ValueError, "one selected route removal"):
+            publish.retirement_intent(diff, "other-tools")
+
+        updated["budget"]["requests_per_minute"] -= 1
+        with self.assertRaisesRegex(ValueError, "no other release changes"):
+            publish.retirement_intent(diff_for(updated), "tools")
+
     def test_refuses_route_overlap_and_raw_logging(self):
         self.manifest["routes"][1]["host"] = self.manifest["routes"][0]["host"]
         with self.assertRaisesRegex(ValueError, "overlapping"):

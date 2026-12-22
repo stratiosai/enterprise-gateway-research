@@ -85,6 +85,21 @@ The review file lists added, changed and retired routes, changes to governance f
 
 The offline example detected an MCP path update, the corresponding catalog URL change, a web route retirement candidate, and a lower rate limit. The command refused a changed plan digest and a revision in a different environment.
 
+## Prepare a single-route retirement for review
+
+Use the previous reviewed promotion and a proposed promotion that removes exactly the selected route. Separate policy, budget, ownership and other route changes into their own reviews.
+
+```sh
+python3 scripts/publish.py withdraw "$MANIFEST" --registry "$APPROVED_REGISTRY" \
+  --previous-manifest "$PREVIOUS_MANIFEST" --previous-registry "$PREVIOUS_REGISTRY" \
+  --previous-plan-sha256 "$PREVIOUS_PLAN_SHA256" --reviewed-plan-sha256 "$REVIEWED_PLAN_SHA256" \
+  --route "$ROUTE" --out "$PRIVATE_RETIREMENT_INTENT"
+```
+
+The output pins the two promotions and their diff. It identifies the previous endpoint and authorization contract, the expected catalog asset to retire for an MCP route, and the remaining assets in this service. One synthetic CLI rehearsal selected `catalog-tools`, preserved `catalog-other-tools`, and refused to select the surviving route. The CLI writes a review file locally.
+
+For live retirement, bind the selected logical route to the installed APIM revision and any exact API Center deployment. Establish a baseline for unrelated assets in the shared catalog. Prove the gateway and backend block current and fresh requests with zero downstream effects before removing the route through the owning pipeline. Verify the catalog withdraws the selected deployment and surviving assets still work. Retain the approval, before and after evidence, and rollback inputs. See [M03.15 in the implementation plan](../plans.md).
+
 ## Verify live tool discovery against a reviewed plan
 
 Review the canonical `promotion_sha256` returned by `publish.py plan`. Pin the SHA-256 of each tool's input JSON Schema in `schema_sha256` and use `output_schema_sha256` when the approved tool declares an output schema. The hashes use sorted JSON object keys and compact separators. The tool's declared effect and approval control still come from the reviewed registry. [MCP tool discovery specification](https://github.com/modelcontextprotocol/modelcontextprotocol/blob/main/docs/specification/2025-06-18/server/tools.mdx)
