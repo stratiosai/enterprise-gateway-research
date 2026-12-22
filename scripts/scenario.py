@@ -320,12 +320,21 @@ def main():
     if sys.argv[1:2] == ["agent-audit"]:
         from agent_audit_review import main as agent_audit
         return agent_audit(sys.argv[2:])
+    if sys.argv[1:2] == ["recovery"]:
+        from recovery_replay import main as recovery
+        return recovery(sys.argv[2:])
+    if sys.argv[1:2] == ["decision"]:
+        from report import main as decision_report
+        return decision_report(sys.argv[2:])
     if sys.argv[1:2] == ["cleanup-inventory"]:
         from cleanup_inventory import main as cleanup_inventory
         return cleanup_inventory(sys.argv[2:])
     if sys.argv[1:2] in (["workload-closeout"], ["workload-cleanup"]):
         from workload_plan import main as workload_receipt
         return workload_receipt(sys.argv[2:], cleanup=sys.argv[1] == "workload-cleanup")
+    if sys.argv[1:2] == ["workload-evidence"]:
+        from workload_evidence import main as workload_evidence
+        return workload_evidence(sys.argv[2:])
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=["budget-plan", "budget-apply", "cleanup"])
     parser.add_argument("--run", required=True)

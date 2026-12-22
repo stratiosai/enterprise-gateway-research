@@ -181,7 +181,22 @@ def read(path):
     return json.loads(data), sha256(data).hexdigest()
 
 
+def verify_native(result, bundle, binding_digest, bundle_digest, native, native_digest):
+    require(result["environment"] == "lab" and native["binding_sha256"] == binding_digest
+            and native["bundle_sha256"] == bundle_digest and native["verified_primary_receipts"] == 18
+            and native["independent_source_review_required"] is True,
+            "native evidence receipt differs from the exact lab binding or verified attempts")
+    requests = {item["slot"]: guid(item["request_id"]) for item in bundle["attempts"] if item["primary"]}
+    require({slot: guid(entry["request_id"]) for slot, entry in native["native"].items()} == requests,
+            "native receipt does not cover all exact primary requests")
+    return {"native_receipt_sha256": native_digest, "native_primary_receipts": len(requests)}
+
+
 def main(argv):
+    if argv[:1] == ["offline-review"]:
+        from federation_review import main as offline_review
+
+        return offline_review(argv[1:])
     if argv[:1] == ["journal"]:
         from federation_journal import main as journal
 
@@ -242,14 +257,7 @@ def main(argv):
                 from agent_audit import load_private
 
                 native, native_digest = load_private(args.native_receipt)
-                require(result["environment"] == "lab" and native["binding_sha256"] == binding_digest
-                        and native["bundle_sha256"] == bundle_digest and native["verified_primary_receipts"] == 18
-                        and native["independent_source_review_required"] is True,
-                        "native evidence receipt differs from the exact lab binding or verified attempts")
-                requests = {item["slot"]: guid(item["request_id"]) for item in bundle["attempts"] if item["primary"]}
-                require({slot: guid(entry["request_id"]) for slot, entry in native["native"].items()} == requests,
-                        "native receipt does not cover all exact primary requests")
-                result.update(native_receipt_sha256=native_digest, native_primary_receipts=18)
+                result.update(verify_native(result, bundle, binding_digest, bundle_digest, native, native_digest))
             elif result["environment"] == "lab":
                 result["status"] = "primary_reconciled_native_evidence_required"
                 incomplete = True

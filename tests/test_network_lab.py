@@ -19,6 +19,8 @@ from protected_stage import (
     network_profile_for_stage, verify_network_client_cost, verify_network_client_image, verify_network_client_quota,
 )
 from verify_network_lab import binding, private, public, reconcile, serial_receipt
+from scenario import checkpoint_once, digest
+import workload_evidence
 
 RUN = "eg-123456789abc"
 SUB = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
@@ -100,6 +102,58 @@ class NetworkLabTest(TestCase):
         entries["private"]["bindings_sha256"] = "b" * 64
         with self.assertRaisesRegex(ValueError, "same leased snapshot"):
             reconcile(self.manifest, binding_hash, self.target, entries)
+
+    def test_offline_workload_review_recomputes_network_verdict(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            runs = root / ".local" / "scenarios"
+            directory = runs / RUN
+            journal = directory / "network-private"
+            attempt = "d" * 32
+            archive = root / "evidence" / RUN
+            folder = archive / f"network-{attempt}"
+            journal.mkdir(parents=True, mode=0o700)
+            folder.mkdir(parents=True, mode=0o700)
+            checkpoint_once(directory / "binding.json", self.manifest)
+            checkpoint_once(journal / "started.json", {"run": RUN, "attempt": attempt,
+                                                       "started_utc": "2026-12-20T03:25:00Z"})
+            cleanup = {"utc": "2026-12-20T03:40:00Z", "group_absent": True, "state_empty": True}
+            checkpoint_once(directory / "cleanup.json", cleanup)
+            checkpoint_once(journal / "teardown.json", cleanup)
+            checkpoint_once(folder / "bindings.json", self.outputs)
+            snapshot_sha = digest(folder / "bindings.json")
+            observations = {
+                "control": {"sku": "StandardV2", "capacity": 1, "private_gateway": True, "private_backend": True,
+                            "approved_private_endpoints": 2},
+                "private": {"status": 200, "gateway_dns": self.target["gateway_private_ip"],
+                            "storage_dns": self.target["storage_private_ip"],
+                            "empty_synthetic_container": True, "gateway_request": REQUEST},
+                "public": {"status": 403, "public_network_denial": True, "public_dns": ["8.8.8.8"]},
+            }
+            index = journal / "evidence.json"
+            for name, observed in (observations | {"verify": observations}).items():
+                checkpoint_once(folder / f"{name}.json",
+                                {"run": RUN, "plane": name, "utc": "2026-12-20T03:30:00Z",
+                                 "bindings_sha256": snapshot_sha, "observed": observed})
+
+            def reindex():
+                index.unlink(missing_ok=True)
+                checkpoint_once(index, {"run": RUN, "attempt": attempt, "sha256": {
+                    str(file.relative_to(archive)): digest(file) for file in folder.glob("*.json")}})
+
+            def review():
+                return workload_evidence.review(RUN, "network-private", digest(index), digest(journal / "teardown.json"))
+
+            reindex()
+            with patch.object(workload_evidence, "ROOT", root), patch.object(workload_evidence, "RUNS", runs):
+                self.assertEqual(review()["observed"], {"private_http": 200, "public_http": 403, "private_endpoints": 2})
+                result = folder / "verify.json"
+                conclusion = json.loads(result.read_text())
+                conclusion["observed"]["public"]["status"] = 200
+                result.write_text(json.dumps(conclusion))
+                reindex()
+                with self.assertRaisesRegex(ValueError, "differs from the saved"):
+                    review()
 
     def test_vm_receipt_requires_same_nonce_and_fresh_run(self):
         now = datetime.now(timezone.utc)

@@ -76,8 +76,9 @@ def verify(folder, run, scenario, expected_digest, names):
     return receipt | {"evidence_verified": True}
 
 
-def main(argv, *, scenario, names, prepare, inputs=()):
-    parser = argparse.ArgumentParser(prog=f"scenario.py {scenario}", description=__doc__)
+def main(argv, *, scenario, names, prepare, inputs=(), lane=None):
+    command = f"scenario.py {scenario}" + (f" {lane}" if lane else "")
+    parser = argparse.ArgumentParser(prog=command, description=__doc__)
     parser.add_argument("--run", required=True)
     parser.add_argument("--expires-at")
     mode = parser.add_mutually_exclusive_group()

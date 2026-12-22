@@ -287,3 +287,16 @@ python3 scripts/protected_review.py --run eg-32f177244e06 \
 ```
 
 The saved teardown receipts confirmed an absent Azure group, empty Terraform state, and removal of the two test users, three registrations and their service principals. The pre-review Cost Management read at 12:43 UTC showed $8.69 posted before tax across the campaign, $0.07 for this replay, and $0 in active lab estimates. No resources were deployed for the review.
+
+## Offline recovery scenario
+
+Review a fresh local run alias and a UTC expiry within eight hours. Repeat the plan command with `--apply --plan-sha256 "$REVIEWED_WORKLOAD_SHA"` to execute it. The evidence mode rehashes the saved results without fault injection or replay.
+
+```sh
+python3 scripts/scenario.py recovery --run "$RUN" --expires-at "$EXPIRES_AT"
+python3 scripts/scenario.py recovery --run "$RUN" --verify-evidence --plan-sha256 "$REVIEWED_WORKLOAD_SHA"
+```
+
+Local run `eg-0a17e71bc4d7` exercised the Records handlers with simulated identity, authorization, policy and audit failures. All four refused record release. The healthy control returned HTTP 200 and the available audit ledger recorded one successful read. A forced transaction-ledger failure rolled back the write, and recovery committed exactly once. A separate loopback write replay retained the original receipt after a lost response. The SSE generator stopped a cancelled response and completed a fresh request.
+
+A separate in-process model capped two product reservations, routed to an eligible secondary when the primary was lost, refused traffic when no healthy eligible origin remained, and preserved reservations and the suspension hold on restore. The model provides no Azure RTO or RPO measurement. Both local receipts were rehashed and scratch removal was verified. No Azure resources were created.

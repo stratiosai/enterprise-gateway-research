@@ -259,3 +259,16 @@ The protected pair adds zero cases to the 18-call native client matrix. M08.06 a
 - [ ] Verify cleanup after exporting the allowed evidence.
 
 The CLI tests prove local ingestion, the bounded two-subscription Azure collection flow with mocked service replies, the synthetic origin and ledger, and all 18 expected outcomes with synthetic receipts. It also rejects mismatched subscriptions, actors, policy revisions and case references, incomplete counter windows, reused request IDs and unassigned receipts. Live M08 acceptance still needs approved test identities, the two active gateway routes, three real client sessions and reviewed source exports. The verifier validates receipt consistency. Independent review is required for source authenticity and the broader cross-product coverage.
+
+## Run the offline federation review
+
+Use private copies of the binding and normalized attempt bundle. If available, attach the separate exact native receipt with `--native-receipt "$NATIVE_RECEIPT"`. Provide a fresh review alias and a UTC expiry within eight hours. The planning command binds the source digests without making Azure or hosted client requests.
+
+```sh
+python3 scripts/scenario.py federation offline-review --run "$REVIEW" --expires-at "$EXPIRES_AT" \
+  --bindings "$PRIVATE_BINDINGS" --bundle "$PRIVATE_BUNDLE"
+```
+
+Repeat with `--apply --plan-sha256 "$REVIEWED_WORKLOAD_SHA"` to reconcile the packet. Use `federation offline-review --run "$REVIEW" --verify-evidence --plan-sha256 "$REVIEWED_WORKLOAD_SHA"` to rehash the result without recollection.
+
+Synthetic review `eg-7bc96b8503a2` reconciled 12 allows and six denials across all 18 primary cases. A retry without a request ID remained unmatched. No native client receipt, independent catalog retirement or incident link was credited, and no Azure resources were created.
