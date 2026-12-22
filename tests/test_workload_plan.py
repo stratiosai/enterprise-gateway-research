@@ -160,6 +160,40 @@ class WorkloadPlanTest(unittest.TestCase):
             execute.assert_not_called()
             self.assertFalse((self.run / "protected-read").exists())
 
+    def test_input_drift_after_review_is_rejected_before_execution(self):
+        entries = (
+            (protected_run, "protected-read", protected_run.PROFILE, ["--identity-inputs", str(self.inputs),
+                                                                      "--runtime-inputs", str(self.inputs)]),
+            (network_run, "network-private", network_run.NETWORK_PROFILE, ["--foundation-inputs", str(self.inputs),
+                                                                          "--client-inputs", str(self.inputs)]),
+            (catalog_run, "catalog-deployment", "api-center-free", []),
+        )
+        for module, name, profile, specific in entries:
+            with self.subTest(scenario=name), ExitStack() as stack:
+                stack.enter_context(patch.object(module, "RUNS", self.root))
+                execute = stack.enter_context(patch.object(module, "execute"))
+                stack.enter_context(patch.object(protected_run.sys.stdin, "isatty", return_value=True))
+                stack.enter_context(patch.object(network_run, "federation_boundary"))
+                stack.enter_context(patch.object(network_run, "verify_network_client_cost"))
+                stack.enter_context(patch.object(workload_plan, "cost_check", return_value="4.80"))
+                save(self.run / "cost-binding.json", {"ceiling_usd": "5", "profile": profile})
+                budget_path = self.run / "budget.json"
+                original = json.loads(budget_path.read_text())
+                options = ["--run", RUN, "--residual-cost-owner", OWNER, *specific]
+                with redirect_stdout(io.StringIO()) as output:
+                    self.assertEqual(module.main(options), 0)
+                approval = json.loads(output.getvalue())["plan_sha256"]
+                binding_path = self.run / "binding.json"
+                for path, stored, change in ((budget_path, original, {"changed": True}),
+                                             (binding_path, self.binding, {"region": "westus"})):
+                    with patch.object(workload_plan, "preflight",
+                                      side_effect=lambda *_, **__: save(path, stored | change)):
+                        with self.assertRaises(SystemExit):
+                            module.main([*options, "--apply", "--plan-sha256", approval])
+                    save(path, stored)
+                execute.assert_not_called()
+                self.assertFalse((self.run / name / "workload-plan.json").exists())
+
     def test_closeout_waits_for_verified_teardown_and_matches_cost_to_its_run(self):
         scenario = "catalog-deployment"
         journal = self.run / scenario

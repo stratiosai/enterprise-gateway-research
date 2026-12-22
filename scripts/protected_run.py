@@ -396,7 +396,7 @@ def main(argv):
                     workload_plan.record_replay(journal, plan, directory, binding, DEPLOYMENT_STAGES, replay_inputs,
                                                 incompatible=REPLAY_INCOMPATIBLE)
                 else:
-                    workload_plan.record(journal, plan)
+                    workload_plan.record_approved(journal, plan, binding, inputs)
 
             def replay(selected_binding, attempt):
                 return run_replay(selected_binding, attempt, app_only_key=args.app_only_key,

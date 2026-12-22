@@ -121,7 +121,10 @@ def build(directory, binding, scenario, profile, stages, owner, inputs, *, budge
     if (directory / "cleanup.json").exists():
         raise ValueError("a retired run cannot be planned or applied")
 
-    files = {"manifest": directory / "binding.json", **{k: v for k, v in inputs.items() if v is not None}}
+    manifest = bounded_file(directory / "binding.json", 2 * 1024 * 1024, private=True)
+    if unique_json(manifest) != binding:
+        raise ValueError("run binding changed during workload planning")
+    files = {k: v for k, v in inputs.items() if v is not None}
     if budget_plan is not None:
         saved_plan = directory / "plan.json"
         files["budget_plan"] = saved_plan
@@ -144,7 +147,8 @@ def build(directory, binding, scenario, profile, stages, owner, inputs, *, budge
         "subscription_id": binding["subscription_id"], "region": binding["region"], "expires_at": binding["expires_at"],
         "stages": list(stages), "estimated_usd": estimate, "cost_ceiling_usd": ceiling,
         "residual_cost_owner": owner, "budget_plan_sha256": budget_plan,
-        "inputs_sha256": {name: file_hash(path) for name, path in files.items()},
+        "inputs_sha256": {name: file_hash(path) for name, path in files.items()}
+        | {"manifest": sha256(manifest).hexdigest()},
     }
     checksum = sha256(json.dumps(plan, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     return plan | {"plan_sha256": checksum}
@@ -182,10 +186,14 @@ def record_replay(journal, plan, directory, binding, stages, inputs, *, incompat
     if any(path.exists() or path.is_symlink() for path in
            (journal / "started.json", journal / "teardown-started.json", directory / "cleanup.json")):
         raise ValueError("staged replay has already run or cleanup has begun")
-    current = build(directory, binding, plan["scenario"], plan["profile"], ("replay",), plan["residual_cost_owner"],
-                    staged_inputs(directory, binding, stages, incompatible=incompatible) | inputs)
+    record_approved(journal, plan, binding, staged_inputs(directory, binding, stages, incompatible=incompatible) | inputs)
+
+
+def record_approved(journal, plan, binding, inputs):
+    current = build(journal.parent, binding, plan["scenario"], plan["profile"], plan["stages"],
+                    plan["residual_cost_owner"], inputs, budget_plan=plan["budget_plan_sha256"])
     if current != plan:
-        raise ValueError("staged inputs changed after replay approval")
+        raise ValueError("workload plan inputs changed after approval")
     record(journal, plan)
 
 

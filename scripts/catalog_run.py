@@ -165,7 +165,7 @@ def main(argv):
                 budget_exists = (directory / "budget.json").is_file()
                 if budget_exists == (args.budget_plan_sha256 is not None):
                     raise ValueError("supply a reviewed digest only when the budget has yet to be applied")
-                workload_plan.record(journal, plan)
+                workload_plan.record_approved(journal, plan, binding, inputs)
                 def provision_workload():
                     provision(binding, journal, args.budget_plan_sha256)
             result = execute(binding, journal, provision=provision_workload, replay=version_receipts,

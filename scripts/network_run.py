@@ -155,7 +155,7 @@ def main(argv):
                         or any(path.name != "apply-started.json" for path in directory.glob("*.started.json"))
                         or any((directory / (stage + ".inputs.json")).exists() for stage in REPLAY_INCOMPATIBLE)):
                     raise ValueError("use an isolated network run with no prior apply attempts")
-                workload_plan.record(journal, plan)
+                workload_plan.record_approved(journal, plan, binding, inputs)
 
                 def provision():
                     foundation = workload_plan.snapshot_input(journal, plan, "foundation_inputs", args.foundation_inputs)
