@@ -1,0 +1,186 @@
+from pathlib import Path
+import signal
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+from time import monotonic, sleep
+import unittest
+
+SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
+sys.path.insert(0, str(SCRIPTS))
+import scenario
+import workload_plan
+import workload_progress
+
+RUN = "eg-123456789abc"
+WORKLOAD = "catalog-deployment"
+
+# The fixture scripts run as real children of the compound executor. They use
+# only files under the test directory as stand-ins for resources and requests.
+HARNESS = """
+from datetime import timedelta
+from pathlib import Path
+import signal
+import sys
+import protected_run
+from scenario import checkpoint_once, digest, read, run_lock, utc
+import workload_plan
+
+root, mode, run, workload = sys.argv[1:]
+root = Path(root)
+protected_run.ROOT = root
+directory = root / run
+journal = directory / workload
+
+def park():
+    checkpoint_once(root / "ready.json", {"mode": mode})
+    while True:
+        signal.pause()
+
+def provision():
+    checkpoint_once(root / "resource.json", {"run": run})
+    if mode == "provisioned":
+        park()
+
+def replay(binding, attempt):
+    protected_run.child("probe.py", str(root), mode, run, attempt, timeout=30)
+    if mode == "before-collection":
+        park()
+    raise AssertionError("the original workload received no cancellation")
+
+def collect(binding, attempt, *, invoke):
+    path = root / "request.json"
+    assert read(path) == {"run": run, "attempt": attempt, "submitted": True}
+    return {path.name: digest(path)}
+
+signal.signal(signal.SIGTERM, protected_run.interrupt)
+try:
+    with run_lock(journal):
+        if mode == "resume":
+            binding = read(directory / "binding.json")
+            plan = workload_plan.resume_plan(directory, workload, binding, "api-center-free")
+            protected_run.execute(binding, journal, resume=True, replay=replay, provision=provision,
+                                  resume_collect=collect, approved_plan_sha256=plan["plan_sha256"])
+        else:
+            binding = {"run": run, "expires_at": (utc() + timedelta(hours=1)).isoformat(), "region": "eastus",
+                       "tenant_id": "a" * 8 + "-aaaa-aaaa-aaaa-" + "a" * 12,
+                       "subscription_id": "b" * 8 + "-bbbb-bbbb-bbbb-" + "b" * 12}
+            checkpoint_once(directory / "binding.json", binding)
+            checkpoint_once(directory / "budget.json", {"budget_amount": 100, "thresholds_percent": [25, 50, 100],
+                                                        "recipient_verified": True, "currency": "USD"})
+            plan = workload_plan.build(directory, binding, workload, "api-center-free", ("replay",), "Platform", {})
+            workload_plan.record(journal, plan)
+            protected_run.execute(binding, journal, replay=replay, provision=provision,
+                                  approved_plan_sha256=plan["plan_sha256"])
+except KeyboardInterrupt:
+    sys.exit(130)
+"""
+
+PROBE = """
+import json
+from pathlib import Path
+import signal
+import sys
+root, mode, run, attempt = sys.argv[1:]
+root = Path(root)
+with (root / "request.json").open("x") as receipt:
+    json.dump({"run": run, "attempt": attempt, "submitted": True}, receipt)
+if mode == "submitted":
+    signal.alarm(8)
+    (root / "ready.json").touch()
+    while True:
+        signal.pause()
+print("{}")
+"""
+
+CLEANUP = """
+import json
+import os
+from pathlib import Path
+import sys
+
+sys.path.insert(0, os.environ["PYTHONPATH"])
+from protected_stage import stage_cleanup_receipt
+from scenario import checkpoint_once, utc
+root = Path(__file__).resolve().parents[1]
+directory = root / sys.argv[-1]
+(root / "resource.json").unlink()
+foundation = {"state_empty": True, "group_absent": True, "utc": utc().isoformat()}
+checkpoint_once(directory / "cleanup.json", foundation)
+print(json.dumps(stage_cleanup_receipt(directory, foundation | {"workload_stages_deleted": ["catalog-free"]})))
+"""
+
+
+class CompoundInterruptTest(unittest.TestCase):
+    def setUp(self):
+        temporary = TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        self.directory = self.root / RUN
+        self.journal = self.directory / WORKLOAD
+        fixtures = self.root / "scripts"
+        fixtures.mkdir()
+        (fixtures / "probe.py").write_text(PROBE)
+        (fixtures / "protected_stage.py").write_text(CLEANUP)
+        # The runner and its children import repository code, but every child
+        # invoked by the runner comes from this fixture directory.
+        self.env = {"PATH": "/usr/bin:/bin", "PYTHONPATH": str(SCRIPTS), "PYTHONUTF8": "1", "PYTHONUNBUFFERED": "1"}
+
+    def run_fixture(self, mode):
+        return subprocess.Popen([sys.executable, "-c", HARNESS, str(self.root), mode, RUN, WORKLOAD],
+                                env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                start_new_session=True, umask=0o077)
+
+    def interrupt_at(self, mode, sig):
+        with self.run_fixture(mode) as process:
+            try:
+                deadline = monotonic() + 10
+                while not (self.root / "ready.json").exists() and process.poll() is None and monotonic() < deadline:
+                    sleep(0.01)
+                if not (self.root / "ready.json").exists():
+                    self.fail(f"fixture did not reach the interruption point for {mode}")
+                process.send_signal(sig)
+                _, stderr = process.communicate(timeout=10)
+                self.assertEqual(process.returncode, -sig if sig == signal.SIGKILL else 130, stderr)
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    process.communicate(timeout=5)
+
+    def assert_closed(self):
+        result = workload_plan.report(self.directory, WORKLOAD)
+        self.assertTrue(result["teardown_verified"])
+        self.assertFalse((self.root / "resource.json").exists())
+        return result
+
+    def test_term_after_provision_cleans_up_without_sending_a_request(self):
+        self.interrupt_at("provisioned", signal.SIGTERM)
+        self.assertFalse(self.assert_closed()["evidence_index_present"])
+        self.assertFalse((self.root / "request.json").exists())
+
+    def test_term_after_submission_reaps_the_probe_and_preserves_the_request(self):
+        self.interrupt_at("submitted", signal.SIGTERM)
+        self.assertFalse(self.assert_closed()["evidence_index_present"])
+        self.assertTrue(scenario.read(self.root / "request.json")["submitted"])
+        steps = workload_progress.report(self.directory, WORKLOAD)["steps"]
+        self.assertEqual([(row["script"], row["outcome"]) for row in steps],
+                         [("probe.py", "interrupted"), ("protected_stage.py", "succeeded")])
+        self.assertNotEqual(steps[0]["exit_code"], 0)
+
+    def test_hard_stop_after_submission_can_resume_without_replaying(self):
+        self.interrupt_at("before-collection", signal.SIGKILL)
+        request = self.root / "request.json"
+        original = scenario.digest(request)
+        started = scenario.read(self.journal / "started.json")
+        self.assertFalse((self.journal / "teardown-started.json").exists())
+        self.assertTrue((self.root / "resource.json").exists())
+        with self.run_fixture("resume") as process:
+            _, stderr = process.communicate(timeout=10)
+            self.assertEqual(process.returncode, 0, stderr)
+        self.assertTrue(self.assert_closed()["evidence_index_present"])
+        self.assertEqual(scenario.digest(request), original)
+        saved = scenario.read(self.journal / "evidence.json")
+        self.assertEqual((saved["attempt"], saved["sha256"]), (started["attempt"], {"request.json": original}))
+        steps = workload_progress.report(self.directory, WORKLOAD)["steps"]
+        self.assertEqual([(row["script"], row["mode"]) for row in steps],
+                         [("probe.py", "apply"), ("protected_stage.py", "resume")])

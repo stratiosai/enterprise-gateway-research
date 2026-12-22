@@ -325,3 +325,19 @@ python3 scripts/scenario.py catalog-deployment --run "$RUN" --resume-evidence
 ```
 
 Run only the command for the original workload and use its still-active lease. Network resume validates the original binding and three observed network results. It can regenerate the final verifier receipt if collection stopped before that receipt was written. API Center resume requires the fixture marker and all six checkpoints from the same catalog attempt, including both version withdrawals. Neither collector runs another network probe or changes API Center publication. The compound runner invokes scoped Azure teardown after the collection attempt, even if a source is missing. Use `workload-evidence` to review a closed run without Azure. Both collectors were verified locally with saved fixtures. The live interrupted-run test remains open.
+
+## Rehearse compound workload interruption
+
+```sh
+python3 -m unittest discover -s tests -p test_compound_interrupt.py
+```
+
+The rehearsal uses the compound executor, approval and attempt checks, subprocess progress ledger, and scoped teardown receipts. Separate local processes stand in for Azure provisioning, the protected request and teardown. The fixtures store their state in a temporary directory. No Azure, Terraform or Entra commands run.
+
+| Interruption point | Verified local outcome |
+|---|---|
+| Provision finished, before submitting a request | A termination signal exits the runner with status 130, removes the fixture resource, saves teardown and creates no request receipt. |
+| Request submitted, while its subprocess is waiting | A termination signal interrupts and reaps the child, retains the submitted request receipt, completes teardown and leaves the evidence index absent. |
+| Request submitted and exited, before collection | A hard stop leaves the original approval, attempt and request on disk. Collection-only resume uses the same run and attempt, keeps the request digest unchanged, creates the evidence index and verifies teardown. |
+
+This checks how the runner responds to process interruption. The interrupted-run check against deployed Azure services remains open.
