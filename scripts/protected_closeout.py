@@ -11,7 +11,7 @@ import subprocess
 from zipfile import BadZipFile, ZIP_STORED, ZipFile
 
 from lab_cost import timestamp
-from protected_export import CONTROL_NAMES, MAX_PACKET, STORAGE, index_sources
+from protected_export import CONTROL_NAMES, MAX_PACKET, STORAGE, index_sources, read_cost_controls
 from receipt_signatures import bounded_file, load_trust, sign_receipt, unique_json, verify_receipt
 from scenario import ROOT, RUNS, checkpoint_once, utc
 
@@ -64,6 +64,48 @@ def closeout(run, delivery, started, cleanup, *, producer, reviewer):
             "delivery_before_cleanup": uploaded <= began}
 
 
+def prepare_receipt(directory, archive, delivery_path, *, producer, reviewer):
+    run = directory.name
+    journal = directory / "protected-read"
+
+    def private(path):
+        return unique_json(bounded_file(path, 128_000, private=True))
+
+    delivery = private(delivery_path or journal / "durable-export.json")
+    attempt = private(journal / "started.json")
+    started = private(journal / "teardown-started.json")
+    cleanup = private(journal / "teardown.json")
+    foundation = private(directory / "cleanup.json")
+    binding = private(directory / "binding.json")
+    index = bounded_file(journal / "evidence.json", 64_000, private=True)
+    index_attempt, index_hashes = index_sources(index, run)
+    controls = read_cost_controls(directory, binding)
+    if (binding["run"] != run or attempt["run"] != run
+            or index_attempt != attempt["attempt"] or index_attempt != delivery["attempt"]
+            or sha256(index).hexdigest() != delivery["index_sha256"]
+            or len(index_hashes) != delivery["source_count"]
+            or {name: sha256(value).hexdigest() for name, value in controls.items()} != delivery["cost_sha256"]
+            or any(cleanup[key] != foundation[key] for key in ("group_absent", "state_empty", "utc"))
+            or timestamp(attempt["started_utc"]) > min(timestamp(delivery["verified_utc"]), timestamp(started["utc"]))):
+        raise ValueError("delivery differs from the original evidence, approved costs or workload teardown")
+    export = journal / "export-approval.json"
+    if (export.exists() or export.is_symlink()) and private(export)["sha256"] != delivery["approval_sha256"]:
+        raise ValueError("delivery differs from the original export approval")
+    if attempt.get("workload_plan_sha256"):
+        from workload_plan import approved_plan
+
+        plan = approved_plan(directory, "protected-read")
+        if (plan["plan_sha256"] != attempt["workload_plan_sha256"]
+                or any(plan["inputs_sha256"][key] != delivery["cost_sha256"][name] for key, name in (
+                    ("cost_binding", "cost-binding.json"), ("cost_estimate", "cost-estimate.json"),
+                    ("budget_receipt", "budget.json"),
+                ))):
+            raise ValueError("delivery differs from the reviewed workload plan")
+    receipt = closeout(run, delivery, started, cleanup, producer=producer, reviewer=reviewer)
+    verify_archive(archive, run, delivery)
+    return receipt
+
+
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
@@ -85,12 +127,8 @@ def main():
         if args.action == "prepare":
             if not args.producer or not args.reviewer or args.producer == args.reviewer:
                 raise ValueError("provide distinct producer and reviewer principals")
-            directory = RUNS / args.run / "protected-read"
-            delivery = unique_json(bounded_file(args.delivery or directory / "durable-export.json", 64_000, private=True))
-            started = unique_json(bounded_file(directory / "teardown-started.json", 64_000, private=True))
-            cleanup = unique_json(bounded_file(directory / "teardown.json", 64_000, private=True))
-            receipt = closeout(args.run, delivery, started, cleanup, producer=args.producer, reviewer=args.reviewer)
-            verify_archive(args.archive, args.run, delivery)
+            receipt = prepare_receipt(RUNS / args.run, args.archive, args.delivery,
+                                      producer=args.producer, reviewer=args.reviewer)
             checkpoint_once(args.receipt, receipt)
             print(json.dumps({"run": args.run, "delivery_before_cleanup": receipt["delivery_before_cleanup"]}))
             return 0

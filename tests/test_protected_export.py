@@ -7,14 +7,15 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 from zipfile import ZipFile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from protected_closeout import closeout, verify_archive
+from protected_closeout import closeout, prepare_receipt, verify_archive
 from protected_export import CASES, CONTROL_NAMES, deliver, destination, packet, read_cost_controls
 from receipt_signatures import load_trust, sign_receipt, verify_receipt
 from scenario import checkpoint_once, utc
+import workload_plan
 
 
 class ProtectedExportTest(unittest.TestCase):
@@ -133,6 +134,71 @@ class ProtectedExportTest(unittest.TestCase):
         quote.write_text(json.dumps(estimate | {"estimate_usd": "1.00"}))
         with self.assertRaisesRegex(ValueError, "cost controls differ"):
             read_cost_controls(self.root, self.scope)
+
+    def test_retried_delivery_must_match_the_original_approved_run(self):
+        directory = self.root / self.run
+        journal = directory / "protected-read"
+        journal.mkdir(parents=True, mode=0o700)
+        now = utc()
+        binding = self.scope | {"expires_at": (now + timedelta(hours=1)).isoformat()}
+        checkpoint_once(directory / "binding.json", binding)
+        quote = directory / "cost-estimate.json"
+        checkpoint_once(quote, {"profile": "apim-developer-mcp", "region": "eastus", "currency": "USD",
+                               "estimate_usd": "6.09"})
+        checkpoint_once(directory / "cost-binding.json", {"estimate_sha256": sha256(quote.read_bytes()).hexdigest(),
+                                                          "profile": "apim-developer-mcp",
+                                                          "ceiling_usd": "50", "reserved_usd": "6.09"})
+        checkpoint_once(directory / "budget.json", {"budget_amount": 100, "currency": "USD",
+                                                     "thresholds_percent": [25, 50, 100], "recipient_verified": True})
+        with patch.object(workload_plan, "cost_check", return_value="6.09"):
+            plan = workload_plan.build(directory, binding, "protected-read", "apim-developer-mcp",
+                                       ("replay",), "Lab Platform", {})
+        workload_plan.record(journal, plan)
+        checkpoint_once(journal / "started.json", {"run": self.run, "attempt": self.attempt,
+                                                  "started_utc": (now - timedelta(minutes=2)).isoformat(),
+                                                  "workload_plan_sha256": plan["plan_sha256"]})
+        checkpoint_once(journal / "export-approval.json", {"sha256": "a" * 64})
+        checkpoint_once(journal / "teardown-started.json", {"run": self.run, "attempt": self.attempt,
+                                                           "utc": (now - timedelta(seconds=10)).isoformat()})
+        cleanup = {"group_absent": True, "state_empty": True, "utc": now.isoformat()}
+        checkpoint_once(directory / "cleanup.json", cleanup)
+        checkpoint_once(journal / "teardown.json", cleanup)
+        sources = self.sources()
+        index = self.index(sources)
+        index_path = journal / "evidence.json"
+        index_path.write_bytes(index)
+        index_path.chmod(0o600)
+        controls = read_cost_controls(directory, binding)
+
+        def delivery_zip(name, data, approved="a" * 64):
+            archive = self.root / f"{name}.zip"
+            packet(self.root, data, self.run, archive, controls=controls)
+            archive.chmod(0o600)
+            fingerprint = sha256(archive.read_bytes()).hexdigest()
+            transfer = {"run": self.run, "attempt": self.attempt, "bytes": archive.stat().st_size,
+                        "source_count": len(sources), "sha256": fingerprint, "index_sha256": sha256(data).hexdigest(),
+                        "cost_sha256": {key: sha256(value).hexdigest() for key, value in controls.items()},
+                        "verified_utc": now.isoformat(), "account_id": self.account, "container": "evidence",
+                        "etag": "fixture-version", "approval_sha256": approved,
+                        "blob": f"mcp/{self.run}/{self.attempt}/{fingerprint}.zip"}
+            receipt = self.root / f"{name}.json"
+            checkpoint_once(receipt, transfer)
+            verify_archive(archive, self.run, transfer)
+            return archive, receipt
+
+        archive, receipt = delivery_zip("valid-retry", index)
+        accepted = prepare_receipt(directory, archive, receipt, producer="producer", reviewer="reviewer")
+        self.assertFalse(accepted["delivery_before_cleanup"])
+        with self.assertRaisesRegex(ValueError, "original export approval"):
+            prepare_receipt(directory, *delivery_zip("unapproved", index, "b" * 64),
+                            producer="producer", reviewer="reviewer")
+
+        target = next(iter(sources))
+        (self.root / target).write_bytes(b'{"changed":true}')
+        alternative = self.index(sources | {target: sha256((self.root / target).read_bytes()).hexdigest()})
+        with self.assertRaisesRegex(ValueError, "differs from the original evidence"):
+            prepare_receipt(directory, *delivery_zip("substituted", alternative),
+                            producer="producer", reviewer="reviewer")
 
     @unittest.skipUnless(shutil.which("ssh-keygen"), "uses installed OpenSSH")
     def test_independent_signatures_bind_archive_cost_files_and_cleanup_order(self):

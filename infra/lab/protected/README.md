@@ -61,7 +61,9 @@ python3 scripts/protected_closeout.py prepare --run "$RUN" --archive "$PRIVATE_D
   --receipt "$PRIVATE_CLOSEOUT" --producer "$PRODUCER_PRINCIPAL" --reviewer "$REVIEWER_PRINCIPAL"
 ```
 
-The command checks the archive hash, the exact evidence index, each evidence and cost artifact, and the matching teardown attempt. It preserves whether verified delivery preceded cleanup. Use `sign` and then `verify` with the same run, archive and receipt, plus `--signer-registry "$APPROVED_SIGNER_REGISTRY" --signer-registry-sha256 "$APPROVED_REGISTRY_SHA"`. The producer and reviewer each use `sign` from their own environment with their own `--sign-role` and `--signing-key`. The reviewer checks the producer signature before countersigning. Use the separately reviewed closeout as evidence for the applicable decision receipts. [Acceptance review](../../../docs/acceptance-review.md)
+The command checks the archive hash and compares the delivered evidence index and cost controls with the original private run. It checks the saved export approval and approved workload plan when present, compares the compound and foundation teardown records, and records whether verified delivery preceded cleanup. Use `sign` and then `verify` with the same run, archive and receipt, plus `--signer-registry "$APPROVED_SIGNER_REGISTRY" --signer-registry-sha256 "$APPROVED_REGISTRY_SHA"`. The producer and reviewer each use `sign` from their own environment with their own `--sign-role` and `--signing-key`. The reviewer checks the producer signature before countersigning. Use the separately reviewed closeout as evidence for the applicable decision receipts. [Acceptance review](../../../docs/acceptance-review.md)
+
+An offline rehearsal rebuilt the original protected-read archive with 19 evidence files and three cost controls. A local transport simulated a lost upload acknowledgement, then returned the committed bytes under the recorded ETag. Offline closeout verified the exact archive and retained the post-teardown delivery timing. Live durable storage delivery remains open.
 
 ### Inventory expired labs
 
