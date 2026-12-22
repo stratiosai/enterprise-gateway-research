@@ -170,7 +170,8 @@ def collect_replay(binding, attempt, *, invoke=child, verify_file=evidence_file)
     return {str(file.relative_to(root)): digest(verify_file(root, file)) for file in sorted(sources)}
 
 
-def execute(binding, journal, *, provision=None, replay=run_replay, invoke=child, resume=False, export=None):
+def execute(binding, journal, *, provision=None, replay=run_replay, invoke=child, resume=False, export=None,
+            approved_plan_sha256=None):
     run = binding["run"]
     started = journal / "started.json"
     cleanup_started = journal / "teardown-started.json"
@@ -179,9 +180,18 @@ def execute(binding, journal, *, provision=None, replay=run_replay, invoke=child
         if checkpoint["run"] != run or cleanup_started.exists():
             raise ValueError("attempt cannot resume after teardown starts or under a different binding")
         attempt = checkpoint["attempt"]
+        if approved_plan_sha256 is not None:
+            lease_limit(binding, 1)
+            if (checkpoint.get("workload_plan_sha256") != approved_plan_sha256
+                    or not re.fullmatch(r"[a-f0-9]{32}", attempt)
+                    or lab_cost.timestamp(checkpoint["started_utc"]) > utc()):
+                raise ValueError("started attempt differs from its original approved workload")
     else:
         attempt = uuid4().hex
-        checkpoint_once(started, {"run": run, "attempt": attempt, "started_utc": utc().isoformat()})
+        checkpoint = {"run": run, "attempt": attempt, "started_utc": utc().isoformat()}
+        if approved_plan_sha256 is not None:
+            checkpoint["workload_plan_sha256"] = approved_plan_sha256
+        checkpoint_once(started, checkpoint)
     delivered = False
     try:
         export_checkpoint = journal / "export-approval.json"
@@ -260,8 +270,9 @@ def main(argv):
         parser.error("invalid run alias")
     if bool(args.export_approval) != bool(args.export_approval_sha256):
         parser.error("provide both the export approval and its independently approved SHA-256")
-    if args.resume_evidence and (args.apply or args.plan_sha256 or args.residual_cost_owner):
-        parser.error("evidence-only resume does not apply a workload plan")
+    if args.resume_evidence and (args.apply or args.plan_sha256 or args.residual_cost_owner
+                                 or args.identity_inputs or args.runtime_inputs or args.app_only_key):
+        parser.error("evidence-only resume does not accept new workload inputs or approval")
     export = ({"path": str(args.export_approval.absolute()), "sha256": args.export_approval_sha256}
               if args.export_approval else None)
 
@@ -324,13 +335,29 @@ def main(argv):
                 raise ValueError("cleanup started. Verify its receipts or rerun the scoped cleanup")
             if not args.resume_evidence and (journal / "started.json").exists():
                 raise ValueError("run already cleaned or attempted. Inspect evidence and use cleanup to recover")
-            if plan is not None:
+            if args.resume_evidence:
+                plan = workload_plan.approved_plan(directory, "protected-read")
+                if (read(directory / "binding.json") != binding
+                        or any(plan[field] != binding[field]
+                               for field in ("tenant_id", "subscription_id", "region", "expires_at"))
+                        or plan["profile"] != PROFILE):
+                    raise ValueError("evidence resume differs from the original workload binding")
+                export_checkpoint = journal / "export-approval.json"
+                if export_checkpoint.exists() or export_checkpoint.is_symlink():
+                    saved_export = read(evidence_file(journal, export_checkpoint))
+                else:
+                    saved_export = export
+                approved_export = plan["inputs_sha256"].get("export_approval")
+                if (approved_export != (saved_export["sha256"] if saved_export else None)
+                        or (export and export["sha256"] != approved_export)):
+                    raise ValueError("evidence resume requires the original approved export binding")
+            else:
                 workload_plan.record(journal, plan)
             def replay(selected_binding, attempt):
                 return run_replay(selected_binding, attempt, app_only_key=args.app_only_key)
             try:
                 result = execute(binding, journal, provision=provision, resume=args.resume_evidence,
-                                 export=export, replay=replay)
+                                 export=export, replay=replay, approved_plan_sha256=plan["plan_sha256"])
             finally:
                 subjects = directory / "subjects"
                 if (journal / "teardown.json").is_file() and (subjects / "intent.json").is_file():
@@ -342,7 +369,7 @@ def main(argv):
                         print("Azure teardown finished. Recover the directory with protected_subjects.py cleanup.",
                               file=sys.stderr, flush=True)
                         raise
-        print(json.dumps(result | (workload_plan.closeout(plan, journal) if plan is not None else {})))
+        print(json.dumps(result | workload_plan.closeout(plan, journal)))
         return 0
     except KeyboardInterrupt:
         return 130

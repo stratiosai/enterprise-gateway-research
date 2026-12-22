@@ -30,10 +30,12 @@ class ProtectedRunTest(unittest.TestCase):
                 self.assertTrue((journal / "evidence.json").is_file())
                 return self.cleanup
 
+            approved = "a" * 64
             result = protected_run.execute(self.binding, journal, replay=Mock(return_value={"probe.json": "hash"}),
-                                           invoke=cleanup)
+                                           invoke=cleanup, approved_plan_sha256=approved)
             self.assertTrue(result["teardown_verified"])
             self.assertTrue((journal / "teardown.json").is_file())
+            self.assertEqual(protected_run.read(journal / "started.json")["workload_plan_sha256"], approved)
 
     def test_durable_export_runs_before_cleanup_and_failure_preserves_the_local_index(self):
         for failed in (False, True):
@@ -127,6 +129,41 @@ class ProtectedRunTest(unittest.TestCase):
                              protected_run.digest(folder / "probe.json"))
             replay.assert_not_called()
             provision.assert_not_called()
+
+    def test_resume_requires_the_original_approved_attempt_and_a_live_lease(self):
+        approved = "a" * 64
+        for condition in ("original", "old", "different-plan", "future-start", "expired"):
+            with self.subTest(condition=condition), TemporaryDirectory() as temporary:
+                journal = Path(temporary).resolve()
+                binding = dict(self.binding)
+                attempt = uuid4().hex
+                now = protected_run.utc()
+                started = {"run": binding["run"], "attempt": attempt, "started_utc": now.isoformat()}
+                if condition != "old":
+                    started["workload_plan_sha256"] = ("b" * 64 if condition == "different-plan" else approved)
+                if condition == "future-start":
+                    started["started_utc"] = (now + timedelta(hours=1)).isoformat()
+                if condition == "expired":
+                    binding["expires_at"] = now.isoformat()
+                protected_run.checkpoint_once(journal / "started.json", started)
+                cleanup = Mock(return_value=self.cleanup)
+                replay, provision = Mock(), Mock()
+                with patch.object(protected_run, "collect_replay", return_value={"saved.json": "hash"}) as collect:
+                    if condition == "original":
+                        result = protected_run.execute(binding, journal, resume=True, invoke=cleanup,
+                                                       approved_plan_sha256=approved, replay=replay, provision=provision)
+                        self.assertTrue(result["teardown_verified"])
+                        collect.assert_called_once_with(binding, attempt, invoke=cleanup)
+                        cleanup.assert_called_once()
+                    else:
+                        with self.assertRaisesRegex(ValueError, "original approved workload|lease"):
+                            protected_run.execute(binding, journal, resume=True, invoke=cleanup,
+                                                  approved_plan_sha256=approved, replay=replay, provision=provision)
+                        self.assertFalse((journal / "teardown-started.json").exists())
+                        collect.assert_not_called()
+                        cleanup.assert_not_called()
+                replay.assert_not_called()
+                provision.assert_not_called()
 
     def test_collection_reuses_original_probe_and_records_after_ingestion_failure(self):
         with TemporaryDirectory() as temporary:
