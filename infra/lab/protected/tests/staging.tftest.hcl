@@ -65,7 +65,7 @@ run "default_deny_foundation" {
     condition = (
       azurerm_api_management.lab.sku_name == "Developer_1" &&
       strcontains(azurerm_api_management_policy.foundation.xml_content, "403") &&
-      length(azapi_resource.catalog) == 0 && length(azapi_resource.federation) == 0 &&
+      length(module.catalog_route) == 0 && length(azapi_resource.federation) == 0 &&
       length(azurerm_api_management_api_policy.catalog) == 0
     )
     error_message = "The foundation must use one Developer unit and publish no route."
@@ -81,10 +81,10 @@ run "attach_catalog" {
 
   assert {
     condition = (
-      length(azapi_resource.catalog) == 1 &&
+      length(module.catalog_route) == 1 &&
       azurerm_api_management_backend.catalog[0].url == var.catalog_origin &&
-      azapi_resource.catalog[0].body.properties.backendId == "catalog" &&
-      azapi_resource.catalog[0].body.properties.mcpProperties.endpoints.mcp.uriTemplate == "/mcp" &&
+      module.catalog_route[0].properties.backendId == "catalog" &&
+      module.catalog_route[0].properties.mcpProperties.endpoints.mcp.uriTemplate == "/mcp" &&
       length(azurerm_api_management_api_policy.catalog) == 1 &&
       strcontains(azurerm_api_management_api_policy.catalog[0].xml_content, "subject == Guid.Empty") &&
       strcontains(azurerm_api_management_api_policy.catalog[0].xml_content, "mcp.lifecycle") &&
@@ -130,7 +130,7 @@ run "attach_federation_route" {
 
   assert {
     condition = (
-      length(azapi_resource.catalog) == 0 &&
+      length(module.catalog_route) == 0 &&
       azapi_resource.federation[0].name == "hf-lab" &&
       azurerm_api_management_backend.federation[0].url == var.federation.origin &&
       azapi_resource.federation[0].body.properties.backendId == "hf-lab" &&
@@ -190,7 +190,7 @@ run "foundation_rehearsal_has_no_directory_assignment_or_route" {
     condition = (
       length(data.azuread_service_principal.catalog) == 0 &&
       length(azuread_app_role_assignment.forward) == 0 &&
-      length(azapi_resource.catalog) == 0 && length(azapi_resource.federation) == 0 &&
+      length(module.catalog_route) == 0 && length(azapi_resource.federation) == 0 &&
       azurerm_api_management.lab.sku_name == "Developer_1" &&
       azurerm_monitor_diagnostic_setting.gateway.log_analytics_destination_type == "Dedicated" &&
       toset([for log in azurerm_monitor_diagnostic_setting.gateway.enabled_log : log.category]) == toset(["GatewayLogs", "GatewayMCPLogs"])
@@ -223,8 +223,8 @@ run "agent365_basic_v2_keeps_gateway_closed_before_publication" {
   assert {
     condition = (
       azurerm_api_management.lab.sku_name == "BasicV2_1" &&
-      length(azapi_resource.catalog) == 0 &&
-      length(azapi_resource.agent365_control) == 0 &&
+      length(module.catalog_route) == 0 &&
+      length(module.agent365_control_route) == 0 &&
       strcontains(azurerm_api_management_policy.foundation.xml_content, "403")
     )
     error_message = "The one-unit Agent 365 gateway must start in default deny without either route."
@@ -242,9 +242,9 @@ run "agent365_publishes_an_independently_addressable_protected_control" {
   assert {
     condition = (
       azurerm_api_management.lab.sku_name == "BasicV2_1" &&
-      azapi_resource.catalog[0].body.properties.path == "catalog" &&
-      azapi_resource.agent365_control[0].body.properties.path == "agent365-control" &&
-      azapi_resource.agent365_control[0].body.properties.backendId == azapi_resource.catalog[0].body.properties.backendId &&
+      module.catalog_route[0].properties.path == "catalog" &&
+      module.agent365_control_route[0].properties.path == "agent365-control" &&
+      module.agent365_control_route[0].properties.backendId == module.catalog_route[0].properties.backendId &&
       strcontains(azurerm_api_management_api_policy.agent365_control[0].xml_content, "validate-azure-ad-token") &&
       strcontains(azurerm_api_management_api_policy.agent365_control[0].xml_content, "agent365-control")
     )

@@ -150,25 +150,22 @@ resource "azurerm_api_management_backend" "catalog" {
   }
 }
 
-resource "azapi_resource" "catalog" {
-  count                     = var.catalog_origin == null ? 0 : 1
-  type                      = "Microsoft.ApiManagement/service/apis@2025-09-01-preview"
-  name                      = "catalog"
-  parent_id                 = azurerm_api_management.lab.id
-  schema_validation_enabled = false
-  body = {
-    properties = {
-      type                 = "mcp"
-      path                 = "catalog"
-      displayName          = "Disposable protected catalog"
-      protocols            = ["https"]
-      backendId            = azurerm_api_management_backend.catalog[0].name
-      subscriptionRequired = false
-      # The deployed ARM contract deserializes endpoints as a dictionary.
-      mcpProperties = { endpoints = { mcp = { uriTemplate = "/mcp" } } }
-    }
+module "catalog_route" {
+  count      = var.catalog_origin == null ? 0 : 1
+  source     = "../../modules/mcp"
+  gateway_id = azurerm_api_management.lab.id
+  route = {
+    name         = "catalog"
+    path         = "catalog"
+    display_name = "Disposable protected catalog"
+    backend      = azurerm_api_management_backend.catalog[0].name
   }
   depends_on = [azurerm_api_management_policy.foundation]
+}
+
+moved {
+  from = azapi_resource.catalog[0]
+  to   = module.catalog_route[0].azapi_resource.route
 }
 
 locals {
@@ -182,7 +179,7 @@ locals {
 
 resource "azurerm_api_management_api_policy" "catalog" {
   count               = var.catalog_origin == null ? 0 : 1
-  api_name            = azapi_resource.catalog[0].name
+  api_name            = module.catalog_route[0].name
   api_management_name = azurerm_api_management.lab.name
   resource_group_name = data.azurerm_resource_group.run.name
   xml_content = templatefile("${path.module}/catalog-policy.xml.tftpl", {

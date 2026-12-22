@@ -7,24 +7,27 @@ locals {
   agent365_control_enabled = var.agent365_server_control && var.catalog_origin != null
 }
 
-resource "azapi_resource" "agent365_control" {
-  count                     = local.agent365_control_enabled ? 1 : 0
-  type                      = "Microsoft.ApiManagement/service/apis@2025-09-01-preview"
-  name                      = "agent365-control"
-  parent_id                 = azurerm_api_management.lab.id
-  schema_validation_enabled = false
-  body = {
-    properties = merge(azapi_resource.catalog[0].body.properties, {
-      path        = "agent365-control"
-      displayName = "Disposable Agent 365 unrelated-route control"
-    })
+module "agent365_control_route" {
+  count      = local.agent365_control_enabled ? 1 : 0
+  source     = "../../modules/mcp"
+  gateway_id = azurerm_api_management.lab.id
+  route = {
+    name         = "agent365-control"
+    path         = "agent365-control"
+    display_name = "Disposable Agent 365 unrelated-route control"
+    backend      = azurerm_api_management_backend.catalog[0].name
   }
   depends_on = [azurerm_api_management_api_policy.catalog]
 }
 
+moved {
+  from = azapi_resource.agent365_control[0]
+  to   = module.agent365_control_route[0].azapi_resource.route
+}
+
 resource "azurerm_api_management_api_policy" "agent365_control" {
   count               = local.agent365_control_enabled ? 1 : 0
-  api_name            = azapi_resource.agent365_control[0].name
+  api_name            = module.agent365_control_route[0].name
   api_management_name = azurerm_api_management.lab.name
   resource_group_name = data.azurerm_resource_group.run.name
   xml_content = templatefile("${path.module}/catalog-policy.xml.tftpl", {

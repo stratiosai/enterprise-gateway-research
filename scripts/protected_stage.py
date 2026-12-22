@@ -87,6 +87,10 @@ CATALOG_ROUTE_CREATES = {
 AGENT365_ROUTE_CREATES = CATALOG_ROUTE_CREATES | {
     "azapi_resource.agent365_control[0]", "azurerm_api_management_api_policy.agent365_control[0]",
 }
+PROTECTED_ROUTE_MOVES = {
+    "module.catalog_route[0].azapi_resource.route": "azapi_resource.catalog[0]",
+    "module.agent365_control_route[0].azapi_resource.route": "azapi_resource.agent365_control[0]",
+}
 PROTECTED_PROFILES = ("apim-developer-mcp", lab_cost.BASIC_AGENT_PROFILE)
 PROTECTED_WORKLOAD_STAGES = {"identity", "gateway", "runtime", "publish-runtime", "publish-gateway"}
 APP_ONLY_RESOURCES = {
@@ -397,10 +401,11 @@ def review(plan, stage, manifest, parameters):
                                 and attrs.get("type", "").partition("@")[0] in regionless_types.get(stage, set()))
         if "location" in attrs and attrs["location"] != manifest["region"] and not regionless_extension:
             raise ValueError("resource targets a different Azure region")
-        if stage == "publish-gateway" and item["address"] in {
+        route_address = PROTECTED_ROUTE_MOVES.get(item["address"], item["address"])
+        if stage == "publish-gateway" and route_address in {
             "azapi_resource.catalog[0]", "azapi_resource.agent365_control[0]",
         }:
-            path = "catalog" if item["address"] == "azapi_resource.catalog[0]" else "agent365-control"
+            path = "catalog" if route_address == "azapi_resource.catalog[0]" else "agent365-control"
             props = attrs["body"]["properties"]
             mcp = {"endpoints": {"mcp": {"uriTemplate": "/mcp"}}}
             gateway = rg_scope(manifest) + "/providers/Microsoft.ApiManagement/service/" + manifest["run"] + "-apim"
@@ -521,11 +526,14 @@ def review(plan, stage, manifest, parameters):
         raise ValueError("employee edge stage differs from the three approved resources")
     if stage == FOUNDATION_STAGE and set(added) != FOUNDATION_CREATES:
         raise ValueError("gateway foundation must contain only the reviewed APIM and diagnostic resources")
+    protected_creates = {PROTECTED_ROUTE_MOVES.get(address, address) for address in added}
+    if stage == "publish-gateway" and len(protected_creates) != len(added):
+        raise ValueError("protected publication cannot create both addresses for the same route")
     if agent365:
         expected = FOUNDATION_CREATES | {"azuread_app_role_assignment.forward[0]"} if stage == "gateway" else AGENT365_ROUTE_CREATES
-        if set(added) != expected:
+        if protected_creates != expected:
             raise ValueError("Agent 365 stage differs from the reviewed isolated resources")
-    if stage == "publish-gateway" and not agent365 and set(added) != CATALOG_ROUTE_CREATES:
+    if stage == "publish-gateway" and not agent365 and protected_creates != CATALOG_ROUTE_CREATES:
         raise ValueError("protected publication must contain only the reviewed Catalog route resources")
     if stage in {"runtime", "federation-runtime"} and not {"azapi_resource.audit", "azapi_resource.decisions"} <= set(added):
         raise ValueError("the runtime needs the reviewed ARM audit account and decisions table")
@@ -859,6 +867,7 @@ def plan_stage(directory, manifest, stage, supplied):
         source_modules = {
             STAGES["network-foundation"]: "infra/modules/edge",
             STAGES["catalog-free"]: "infra/modules/api-center",
+            STAGES["gateway"]: "infra/modules/mcp",
         }
         module = source_modules.get(source)
         if module and not (directory / module).exists():

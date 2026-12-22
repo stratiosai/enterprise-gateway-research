@@ -32,7 +32,7 @@ resource "azurerm_api_management_api_diagnostic" "catalog" {
   identifier                = "applicationinsights"
   api_management_name       = azurerm_api_management.lab.name
   resource_group_name       = data.azurerm_resource_group.run.name
-  api_name                  = azapi_resource.catalog[0].name
+  api_name                  = module.catalog_route[0].name
   api_management_logger_id  = azurerm_api_management_logger.lab.id
   sampling_percentage       = 100
   always_log_errors         = true

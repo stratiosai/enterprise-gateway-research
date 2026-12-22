@@ -207,6 +207,15 @@ class ProtectedStageTest(unittest.TestCase):
         } if address == backend else {}) | {"address": address} for address in expected - {route["address"]}]
         plan = {"variables": {k: {"value": v} for k, v in params.items()}, "resource_changes": [route, *controls]}
         self.assertEqual(set(protected_stage.review(plan, "publish-gateway", manifest, params)), expected)
+        old_address = route["address"]
+        module_address = "module.catalog_route[0].azapi_resource.route"
+        route["address"] = module_address
+        self.assertEqual(set(protected_stage.review(plan, "publish-gateway", manifest, params)),
+                         expected - {old_address} | {module_address})
+        plan["resource_changes"].append(route | {"address": old_address})
+        with self.assertRaisesRegex(ValueError, "both addresses for the same route"):
+            protected_stage.review(plan, "publish-gateway", manifest, params)
+        plan["resource_changes"].pop()
         props = route["change"]["after"]["body"]["properties"]
         props["mcpProperties"]["endpoints"] = [{"name": "message", "uriTemplate": "/mcp"}]
         with self.assertRaisesRegex(ValueError, "Catalog passthrough origin"):
