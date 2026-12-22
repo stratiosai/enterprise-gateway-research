@@ -15,6 +15,7 @@ import network_run
 import protected_run
 from scenario import utc
 import workload_plan
+import workload_progress
 import write_lifecycle
 
 
@@ -183,6 +184,62 @@ class WorkloadPlanTest(unittest.TestCase):
         (self.run / "stage-cleanup.json").unlink()
         with self.assertRaises(FileNotFoundError):
             recover()
+
+    def test_progress_records_real_child_exit_codes_and_preserves_missing_finish(self):
+        scenario = "catalog-deployment"
+        journal = self.run / scenario
+        journal.mkdir(mode=0o700)
+        plan = workload_plan.build(self.run, self.binding, scenario, "api-center-free",
+                                   ("replay",), OWNER, {})
+        workload_plan.record(journal, plan)
+        scripts = self.root / "scripts"
+        scripts.mkdir()
+        (scripts / "successful.py").write_text(f"print({json.dumps(dict(unknown=True))!r})\n")
+        (scripts / "failed.py").write_text("raise SystemExit(7)\n")
+        (scripts / "malformed.py").write_text('print("unstructured")\n')
+        (scripts / "protected_stage.py").write_text(
+            f"print({json.dumps(dict(group_absent=True, state_empty=True))!r})\n")
+        sensitive_value = "synthetic-private-input"
+
+        def replay(binding, attempt):
+            self.assertEqual(protected_run.child("successful.py", "apply", sensitive_value, timeout=2),
+                             {"unknown": True})
+            with self.assertRaisesRegex(ValueError, "failed with status 7"):
+                protected_run.child("failed.py", timeout=2)
+            with self.assertRaises(ValueError):
+                protected_run.child("malformed.py", timeout=2)
+            workload_progress.begin("interrupted.py", (sensitive_value,))
+            return {"synthetic.json": "hash"}
+
+        with patch.object(protected_run, "ROOT", self.root):
+            protected_run.execute(self.binding, journal, replay=replay, approved_plan_sha256=plan["plan_sha256"])
+
+        result = workload_progress.report(self.run, scenario)
+        self.assertEqual([(step["script"], step["outcome"], step["exit_code"]) for step in result["steps"]], [
+            ("successful.py", "succeeded", 0), ("failed.py", "failed", 7), ("malformed.py", "invalid_receipt", 0),
+            ("interrupted.py", "unknown", None), ("protected_stage.py", "succeeded", 0),
+        ])
+        self.assertTrue(result["teardown_receipt_present"])
+        self.assertEqual(result["observed_no_finish"], 1)
+        self.assertEqual(result["steps"][0]["operation"], "apply")
+        self.assertNotIn(sensitive_value, "".join(path.read_text() for path in (journal / "progress").glob("*.json")))
+        bad = result["steps"][0]
+        finish = journal / "progress" / f"{bad['step']}.finish.json"
+        payload = json.loads(finish.read_text())
+        save(finish, payload | {"exit_code": 3})
+        with self.assertRaisesRegex(ValueError, "finish receipt differs"):
+            workload_progress.report(self.run, scenario)
+
+    def test_progress_failure_does_not_prevent_scoped_teardown(self):
+        with patch.object(workload_progress, "begin", side_effect=OSError("progress disk failure")):
+            with self.assertRaises(OSError):
+                protected_run.child("protected_stage.py", "apply", timeout=1)
+            scripts = self.root / "scripts"
+            scripts.mkdir()
+            (scripts / "protected_stage.py").write_text(f"print({json.dumps(dict(group_absent=True))!r})\n")
+            with patch.object(protected_run, "ROOT", self.root):
+                result = protected_run.child("protected_stage.py", "cleanup", timeout=2)
+            self.assertTrue(result["group_absent"])
 
     def test_staged_inputs_use_the_pinned_private_bytes(self):
         journal = self.run / "catalog-deployment"

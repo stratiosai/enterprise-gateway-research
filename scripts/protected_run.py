@@ -14,6 +14,7 @@ from uuid import uuid4
 from protected_evidence import known_cases
 from scenario import ROOT, RUNS, checkpoint_once, digest, lab_cost, read, run_lock, utc
 import workload_plan
+import workload_progress
 
 PROFILE = "apim-developer-mcp"
 DEPLOYMENT_STAGES = ("identity", "gateway", "runtime", "publish-runtime", "publish-gateway")
@@ -21,19 +22,46 @@ DEPLOYMENT_STAGES = ("identity", "gateway", "runtime", "publish-runtime", "publi
 
 def child(script, *args, timeout):
     print(f"Running {script}", file=sys.stderr, flush=True)
-    with subprocess.Popen([sys.executable, str(ROOT / "scripts" / script), *args],
-                          cwd=ROOT, stdout=subprocess.PIPE, text=True, start_new_session=True) as process:
-        try:
-            stdout, _ = process.communicate(timeout=timeout)
-        except (subprocess.TimeoutExpired, KeyboardInterrupt):
-            stop_child(process)
+    cleanup = script in {"protected_stage.py", "protected_subjects.py"} and args[:1] == ("cleanup",)
+    try:
+        step = workload_progress.begin(script, args)
+    except (OSError, ValueError):
+        if not cleanup:
             raise
-    if process.returncode:
-        raise ValueError(f"{script} failed with status {process.returncode}")
-    result = json.loads(stdout.strip().splitlines()[-1])
-    if not isinstance(result, dict):
-        raise ValueError(f"{script} returned an invalid receipt")
-    return result
+        print("Could not record subprocess start. Proceeding with scoped teardown.", file=sys.stderr, flush=True)
+        step = None
+    process = None
+    outcome = "could_not_start"
+    try:
+        with subprocess.Popen([sys.executable, str(ROOT / "scripts" / script), *args],
+                              cwd=ROOT, stdout=subprocess.PIPE, text=True, start_new_session=True) as process:
+            try:
+                stdout, _ = process.communicate(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                outcome = "timed_out"
+                stop_child(process)
+                raise
+            except KeyboardInterrupt:
+                outcome = "interrupted"
+                stop_child(process)
+                raise
+        if process.returncode:
+            outcome = "failed"
+            raise ValueError(f"{script} failed with status {process.returncode}")
+        outcome = "invalid_receipt"
+        lines = stdout.strip().splitlines()
+        result = json.loads(lines[-1]) if lines else None
+        if not isinstance(result, dict):
+            raise ValueError(f"{script} returned an invalid receipt")
+        outcome = "succeeded"
+        return result
+    finally:
+        try:
+            workload_progress.finish(step, outcome, None if process is None else process.returncode)
+        except (OSError, ValueError):
+            if not cleanup:
+                raise
+            print("Could not record subprocess finish. Check the scoped teardown receipt.", file=sys.stderr, flush=True)
 
 
 def check_local_commands(*, resume=False, synthetic_subjects=False):
@@ -192,61 +220,62 @@ def execute(binding, journal, *, provision=None, replay=run_replay, invoke=child
         if approved_plan_sha256 is not None:
             checkpoint["workload_plan_sha256"] = approved_plan_sha256
         checkpoint_once(started, checkpoint)
-    delivered = False
-    try:
-        export_checkpoint = journal / "export-approval.json"
-        if resume and export_checkpoint.exists():
-            prior = read(evidence_file(journal, export_checkpoint))
-            if export and export["sha256"] != prior["sha256"]:
-                raise ValueError("evidence delivery approval differs from the original attempt")
-            export = export or prior
-        elif export:
-            checkpoint_once(export_checkpoint, export)
-        if export:
-            export_args = ("--run", run, "--approval", export["path"], "--approval-sha256", export["sha256"])
-            preflight = invoke("protected_export.py", *export_args, "--check-only", timeout=lease_limit(binding, 180))
-            if preflight != {"run": run, "approval_sha256": export["sha256"], "destination_verified": True}:
-                raise ValueError("durable evidence destination preflight failed")
-        index = journal / "evidence.json"
-        if resume and index.exists():
-            saved = read(evidence_file(journal, index))
-            evidence = saved["sha256"]
-            root = ROOT / "evidence" / run
-            if (saved["run"] != run or saved["attempt"] != attempt or not evidence
-                    or any(digest(evidence_file(root, root / path)) != value for path, value in evidence.items())):
-                raise ValueError("exported evidence differs from its checkpoint")
-        else:
-            if provision and not resume:
-                provision()
-            collector = resume_collect or collect_replay
-            evidence = collector(binding, attempt, invoke=invoke) if resume else replay(binding, attempt)
-            checkpoint_once(index, {"run": run, "attempt": attempt, "sha256": evidence})
-        if export:
-            delivery = journal / "durable-export.json"
-            receipt = (read(evidence_file(journal, delivery)) if delivery.exists() else
-                       invoke("protected_export.py", *export_args, timeout=lease_limit(binding, 300)))
-            if (receipt["run"] != run or receipt["attempt"] != attempt or receipt["source_count"] != len(evidence)
-                    or receipt["index_sha256"] != digest(index)
-                    or receipt["approval_sha256"] != export["sha256"] or not re.fullmatch(r"[a-f0-9]{64}", receipt["sha256"])):
-                raise ValueError("durable export did not verify this evidence attempt")
-            if not delivery.exists():
-                checkpoint_once(delivery, receipt)
-            delivered = True
-    finally:
+    with workload_progress.scope(journal, run, attempt, "resume" if resume else "apply"):
+        delivered = False
         try:
+            export_checkpoint = journal / "export-approval.json"
+            if resume and export_checkpoint.exists():
+                prior = read(evidence_file(journal, export_checkpoint))
+                if export and export["sha256"] != prior["sha256"]:
+                    raise ValueError("evidence delivery approval differs from the original attempt")
+                export = export or prior
+            elif export:
+                checkpoint_once(export_checkpoint, export)
+            if export:
+                export_args = ("--run", run, "--approval", export["path"], "--approval-sha256", export["sha256"])
+                preflight = invoke("protected_export.py", *export_args, "--check-only", timeout=lease_limit(binding, 180))
+                if preflight != {"run": run, "approval_sha256": export["sha256"], "destination_verified": True}:
+                    raise ValueError("durable evidence destination preflight failed")
+            index = journal / "evidence.json"
+            if resume and index.exists():
+                saved = read(evidence_file(journal, index))
+                evidence = saved["sha256"]
+                root = ROOT / "evidence" / run
+                if (saved["run"] != run or saved["attempt"] != attempt or not evidence
+                        or any(digest(evidence_file(root, root / path)) != value for path, value in evidence.items())):
+                    raise ValueError("exported evidence differs from its checkpoint")
+            else:
+                if provision and not resume:
+                    provision()
+                collector = resume_collect or collect_replay
+                evidence = collector(binding, attempt, invoke=invoke) if resume else replay(binding, attempt)
+                checkpoint_once(index, {"run": run, "attempt": attempt, "sha256": evidence})
+            if export:
+                delivery = journal / "durable-export.json"
+                receipt = (read(evidence_file(journal, delivery)) if delivery.exists() else
+                           invoke("protected_export.py", *export_args, timeout=lease_limit(binding, 300)))
+                if (receipt["run"] != run or receipt["attempt"] != attempt or receipt["source_count"] != len(evidence)
+                        or receipt["index_sha256"] != digest(index)
+                        or receipt["approval_sha256"] != export["sha256"] or not re.fullmatch(r"[a-f0-9]{64}", receipt["sha256"])):
+                    raise ValueError("durable export did not verify this evidence attempt")
+                if not delivery.exists():
+                    checkpoint_once(delivery, receipt)
+                delivered = True
+        finally:
             try:
-                checkpoint_once(cleanup_started, {"run": run, "attempt": attempt, "utc": utc().isoformat()})
-            finally:
-                cleanup = invoke("protected_stage.py", "cleanup", "--run", run, timeout=2400)
-            if cleanup["group_absent"] is not True or cleanup["state_empty"] is not True:
-                raise ValueError("teardown did not verify empty state and resource-group absence")
-            checkpoint_once(journal / "teardown.json", cleanup)
-        except (OSError, ValueError, TypeError, KeyError, IndexError, subprocess.SubprocessError, KeyboardInterrupt):
-            print(f"Teardown unverified. Recover with protected_stage.py cleanup --run {run}.",
-                  file=sys.stderr, flush=True)
-            raise
-    return {"run": run, "linked_evidence": len(evidence), "durable_export_verified": delivered,
-            "teardown_verified": True}
+                try:
+                    checkpoint_once(cleanup_started, {"run": run, "attempt": attempt, "utc": utc().isoformat()})
+                finally:
+                    cleanup = invoke("protected_stage.py", "cleanup", "--run", run, timeout=2400)
+                if cleanup["group_absent"] is not True or cleanup["state_empty"] is not True:
+                    raise ValueError("teardown did not verify empty state and resource-group absence")
+                checkpoint_once(journal / "teardown.json", cleanup)
+            except (OSError, ValueError, TypeError, KeyError, IndexError, subprocess.SubprocessError, KeyboardInterrupt):
+                print(f"Teardown unverified. Recover with protected_stage.py cleanup --run {run}.",
+                      file=sys.stderr, flush=True)
+                raise
+        return {"run": run, "linked_evidence": len(evidence), "durable_export_verified": delivered,
+                "teardown_verified": True}
 
 
 def interrupt(_signal, _frame):
@@ -358,7 +387,10 @@ def main(argv):
                 subjects = directory / "subjects"
                 if (journal / "teardown.json").is_file() and (subjects / "intent.json").is_file():
                     try:
-                        removed = child("protected_subjects.py", "cleanup", "--run", args.run, timeout=180)
+                        attempt = read(evidence_file(journal, journal / "started.json"))["attempt"]
+                        mode = "resume" if args.resume_evidence else "apply"
+                        with workload_progress.scope(journal, args.run, attempt, mode):
+                            removed = child("protected_subjects.py", "cleanup", "--run", args.run, timeout=180)
                         if removed["run"] != args.run or removed["active_subjects_remaining"] != 0:
                             raise ValueError("synthetic account cleanup was not verified")
                     except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError, KeyboardInterrupt):
