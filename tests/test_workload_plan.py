@@ -6,7 +6,7 @@ from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import catalog_run
@@ -291,3 +291,59 @@ class WorkloadPlanTest(unittest.TestCase):
         evidence.symlink_to(self.inputs)
         with self.assertRaises(OSError):
             verify()
+
+    def test_local_resume_rehashes_saved_steps_without_running_the_scenario(self):
+        scenario = "governance"
+        folder = self.root / "evidence" / f"local-{scenario}-{RUN}"
+        folder.mkdir(parents=True, mode=0o700)
+        approved = local_scenario.plan(RUN, self.binding["expires_at"], scenario, ("fixture",))
+
+        def fixture(work):
+            (work / "write.json").write_text("one synthetic write")
+            return {"allowed": True}
+
+        with patch.object(local_scenario, "remove_scratch", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                local_scenario.execute(folder, approved, (("fixture.json", fixture),))
+        self.assertTrue((folder / ".scratch" / "write.json").exists())
+        self.assertFalse((folder / "complete.json").exists())
+
+        prepare = Mock(side_effect=AssertionError("resume must not run the original scenario"))
+        args = ["--run", RUN, "--plan-sha256", approved["plan_sha256"], "--resume-evidence"]
+        with patch.object(local_scenario, "ROOT", self.root), redirect_stdout(io.StringIO()) as output:
+            save(folder / "fixture.json", {"allowed": False})
+            with self.assertRaises(SystemExit):
+                local_scenario.main(args, scenario=scenario, names=("fixture.json",), prepare=prepare)
+            self.assertTrue((folder / ".scratch").exists())
+            (folder / "fixture.json").unlink()
+            local_scenario.checkpoint_once(folder / "fixture.json", {"allowed": True})
+            self.assertEqual(local_scenario.main(args, scenario=scenario, names=("fixture.json",), prepare=prepare), 0)
+            self.assertTrue(json.loads(output.getvalue())["evidence_verified"])
+        prepare.assert_not_called()
+        self.assertFalse((folder / ".scratch").exists())
+
+    def test_local_cleanup_after_incomplete_step_cannot_complete_evidence(self):
+        scenario = "governance"
+        folder = self.root / "evidence" / f"local-{scenario}-{RUN}"
+        folder.mkdir(parents=True, mode=0o700)
+        approved = local_scenario.plan(RUN, self.binding["expires_at"], scenario, ("fixture",))
+        save(folder / "plan.json", approved)
+        work = folder / ".scratch"
+        work.symlink_to(self.root)
+        prepare = Mock()
+        args = ["--run", RUN, "--plan-sha256", approved["plan_sha256"]]
+        with patch.object(local_scenario, "ROOT", self.root), redirect_stdout(io.StringIO()) as output:
+            with self.assertRaises(SystemExit):
+                local_scenario.main(args + ["--cleanup"], scenario=scenario, names=("fixture.json",), prepare=prepare)
+            self.assertTrue(self.root.is_dir())
+            work.unlink()
+            work.mkdir(mode=0o700)
+            (work / "partial.json").touch()
+            with self.assertRaises(SystemExit):
+                local_scenario.main(args + ["--resume-evidence"], scenario=scenario, names=("fixture.json",), prepare=prepare)
+            self.assertEqual(local_scenario.main(args + ["--cleanup"], scenario=scenario, names=("fixture.json",),
+                                                 prepare=prepare), 0)
+            self.assertFalse(json.loads(output.getvalue())["evidence_receipt_present"])
+        prepare.assert_not_called()
+        self.assertFalse(work.exists())
+        self.assertFalse((folder / "complete.json").exists())

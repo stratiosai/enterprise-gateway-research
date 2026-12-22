@@ -341,3 +341,17 @@ The rehearsal uses the compound executor, approval and attempt checks, subproces
 | Request submitted and exited, before collection | A hard stop leaves the original approval, attempt and request on disk. Collection-only resume uses the same run and attempt, keeps the request digest unchanged, creates the evidence index and verifies teardown. |
 
 This checks how the runner responds to process interruption. The interrupted-run check against deployed Azure services remains open.
+
+## Resume a local scenario after interruption
+
+The local `governance`, `write-lifecycle`, `revocation`, `agent-audit`, `federation offline-review`, `recovery`, and `decision` lanes use the same recovery options. Supply the original run alias and the digest from its reviewed local plan.
+
+```sh
+python3 scripts/scenario.py recovery --run "$RUN" --plan-sha256 "$REVIEWED_SHA256" --resume-evidence
+python3 scripts/scenario.py recovery --run "$RUN" --plan-sha256 "$REVIEWED_SHA256" --verify-evidence
+python3 scripts/scenario.py recovery --run "$RUN" --plan-sha256 "$REVIEWED_SHA256" --cleanup
+```
+
+Resume requires the saved step index and an exact match for every expected receipt. It removes only the original run's private scratch directory, restores the completion receipt, and rehashes the evidence. It performs no workload operations and uses no Azure services. Cleanup can remove scratch even when the step index is missing and leaves the missing evidence unresolved. Existing completed runs still use their original receipts for verification.
+
+The dispatch command was exercised locally with the actual `recovery` scenario and an interruption injected at closeout. The original index and both saved step receipts verified, scratch was removed, and a second verify produced the same report. Tests also exercised altered receipts, incomplete steps and a scratch symlink.
