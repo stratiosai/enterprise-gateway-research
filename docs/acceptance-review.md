@@ -20,6 +20,18 @@ The platform security owner keeps one registry per lane outside the evidence tre
 
 The repository uses the operating system's OpenSSH `ssh-keygen -Y` signing and verification. The signing key can be a private key path or the public key file for a key available to an authorized SSH agent. Enrollment, rotation and revocation belong to the security owner. Remove or replace a revoked key in the protected registry and refresh the independently published digest. [OpenSSH signing and authorized signer format](https://man.openbsd.org/ssh-keygen.1)
 
+## Prepare the delegation review draft
+
+The producer can prepare a Q02 review candidate from the protected-read archive before the separate operator review. Use the approved digests from the private handoff and choose a new file in a private directory.
+
+```sh
+python3 scripts/protected_review.py --run "$RUN" --packet "$PRIVATE_PACKET" \
+  --packet-sha256 "$EXPECTED_PACKET_SHA256" --index-sha256 "$EXPECTED_INDEX_SHA256" \
+  --teardown-sha256 "$EXPECTED_TEARDOWN_SHA256" --q02-candidate "$PRIVATE_Q02_DRAFT"
+```
+
+The command checks that A and B discovered the same read tool and binds the observed allow, record refusal and wrong-audience refusal to the existing evidence and Q02 criterion. The recorded response checks establish that denied responses hid the restricted marker. The draft leaves the broader leakage measurement blank for cache and telemetry review. The reviewer checks the source of the wrong-audience control and independently attests to the result. Keep the draft outside the formal acceptance path and prepare the signed receipt only after completing those checks.
+
 ## Issue the two signatures
 
 Use separate commands from the producer and reviewer environments. The template emits the hash of the current acceptance criterion. Keep that field and supply the approved `producer` and `reviewer` principals. Complete the measurements after the cloud run and store the receipt privately as `evidence/<run>/<scope>/Q06.json`. Store only approved artifacts or approved pointers. Preserve the packet's exact receipt bytes after signing.

@@ -12,6 +12,7 @@ from uuid import uuid4
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import protected_evidence
+import protected_review
 import protected_gateway_canary
 import protected_pair
 import protected_suspension
@@ -433,3 +434,42 @@ class ProtectedEvidenceTest(unittest.TestCase):
         logs["catalog"][0]["record_request"] = str(uuid4())
         with self.assertRaisesRegex(ValueError, "reached Records"):
             protected_suspension.runtime_links([case], logs, [], authority, self.run)
+
+class DelegationReviewCandidateTest(unittest.TestCase):
+    def test_candidate_requires_equal_discovery_and_leaves_leakage_unmeasured(self):
+        run, attempt = "eg-123456789abc", "c" * 32
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            member = f"protected-{attempt}/tool-schemas.json"
+            schemas = root / run / member
+            schemas.parent.mkdir(parents=True, mode=0o700)
+            index = root / "evidence.json"
+            gateway = f"https://{run}-apim.azure-api.net/catalog/mcp"
+            summary = {"run": run, "teardown_sha256": "a" * 64, "authorization_policy_revision": "fixture",
+                       "assertions": {
+                           "a_read": {"http": 200, "outcome": "allow", "backend": "records_decision",
+                                      "attribution": "signed_caller_policy_span"},
+                           "b_read": {"http": 200, "outcome": "deny_record_acl", "backend": "records_decision",
+                                      "attribution": "signed_caller_policy_span"},
+                           "b_wrong_audience": {"http": 401, "outcome": "deny_audience", "backend": "not_forwarded",
+                                                "attribution": "gateway_status_only"},
+                       }}
+
+            def review(digest_for_b):
+                schemas.write_text(json.dumps({"run": run, "endpoint": gateway, "tool_schemas": {
+                    "A": {"read_record": {"schema_sha256": "b" * 64}},
+                    "B": {"read_record": {"schema_sha256": digest_for_b}},
+                }}))
+                schemas.chmod(0o600)
+                index.write_text(json.dumps({"run": run, "attempt": attempt,
+                                             "sha256": {member: sha256(schemas.read_bytes()).hexdigest()}}))
+                index.chmod(0o600)
+                return protected_review.delegation_candidate(
+                    summary | {"index_sha256": sha256(index.read_bytes()).hexdigest()}, root, index)
+
+            receipt = review("b" * 64)
+            self.assertEqual(receipt["status"], "inconclusive")
+            self.assertEqual(receipt["observed"],
+                             {"permitted": 1, "record_denied": 1, "wrong_audience_denied": 1, "leaks": None})
+            with self.assertRaisesRegex(ValueError, "same reviewed read tool"):
+                review("d" * 64)

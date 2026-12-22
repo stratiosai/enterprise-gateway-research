@@ -123,6 +123,45 @@ def prepare_packet(packet, run, index_sha, teardown_sha):
     }
 
 
+def delegation_candidate(summary, evidence_root, index_path, *, packet_sha=None):
+    from verify import contract_sha256
+
+    run = summary["run"]
+    index, _ = reviewed(index_path, summary["index_sha256"])
+    member = f"protected-{index['attempt']}/tool-schemas.json"
+    recorded, schema_sha = reviewed(safe_file(evidence_root / run, member), index["sha256"][member])
+    schemas = recorded["tool_schemas"]
+    expected_gateway = f"https://{run}-apim.azure-api.net/catalog/mcp"
+    if (recorded["run"] != run or recorded["endpoint"] != expected_gateway or set(schemas) != {"A", "B"}
+            or schemas["A"] != schemas["B"] or set(schemas["A"]) != {"read_record"}
+            or not re.fullmatch(r"[a-f0-9]{64}", schemas["A"]["read_record"]["schema_sha256"])):
+        raise ValueError("subjects A and B did not discover the same reviewed read tool")
+    cases = summary["assertions"]
+    requirements = {
+        "permitted": ("a_read", 200, "allow", "records_decision", "signed_caller_policy_span"),
+        "record_denied": ("b_read", 200, "deny_record_acl", "records_decision", "signed_caller_policy_span"),
+        "wrong_audience_denied": ("b_wrong_audience", 401, "deny_audience", "not_forwarded", "gateway_status_only"),
+    }
+    observed = {}
+    for field, (name, http, outcome, backend, attribution) in requirements.items():
+        case = cases[name]
+        if (case["http"], case["outcome"], case["backend"], case["attribution"]) != (http, outcome, backend, attribution):
+            raise ValueError(f"delegation evidence does not establish {field}")
+        observed[field] = 1
+    pins = {"index_sha256": summary["index_sha256"], "teardown_sha256": summary["teardown_sha256"],
+            "tool_schema_receipt_sha256": schema_sha}
+    if packet_sha:
+        pins["packet_sha256"] = packet_sha
+    return {"kind": "delegation_review_candidate", "question": "Q02", "scope": "lab", "run": run,
+            "status": "inconclusive", "acceptance_sha256": contract_sha256("Q02"),
+            "revision": summary["authorization_policy_revision"], "source_pins": pins,
+            "observed": observed | {"leaks": None},
+            "same_tool_schema_verified": True,
+            "response_control": "saved probe verified the restricted marker was absent from denied responses",
+            "requires_review": ["audience_control_source_provenance", "leakage_across_caches_and_telemetry",
+                                "independent_operator_attestation"]}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run", required=True)
@@ -132,9 +171,12 @@ def main():
     mode.add_argument("--prepare-packet", type=Path, help="create a private review folder from the saved run")
     mode.add_argument("--packet", type=Path, help="review a private packet from an approved handoff")
     parser.add_argument("--packet-sha256", help="expected digest of the packet inventory")
+    parser.add_argument("--q02-candidate", type=Path, help="write a private, inconclusive delegation review draft")
     args = parser.parse_args()
     if not re.fullmatch(r"eg-[a-f0-9]{12}", args.run) or bool(args.packet) != bool(args.packet_sha256):
         parser.error("provide a valid run and both packet inputs for a portable review")
+    if args.q02_candidate and (args.prepare_packet or args.q02_candidate.name == "Q02.json"):
+        parser.error("use a separate draft file with an existing run or review packet")
     details = args.run, args.index_sha256, args.teardown_sha256
     os.umask(0o077)
     try:
@@ -144,6 +186,17 @@ def main():
             result = review_packet(args.packet, *details, args.packet_sha256)
         else:
             result = review(*details)
+        if args.q02_candidate:
+            root = args.packet.absolute() if args.packet else None
+            evidence_root = (root if root is not None else ROOT) / "evidence"
+            run_root = root / "runs" if root is not None else RUNS
+            index = run_root / args.run / "protected-read" / "evidence.json"
+            output = args.q02_candidate.absolute()
+            if output.parent.resolve() != output.parent or output.parent.stat().st_mode & 0o077:
+                raise ValueError("review draft requires a private output directory")
+            candidate = delegation_candidate(result, evidence_root, index, packet_sha=args.packet_sha256)
+            checkpoint_once(output, candidate)
+            result["delegation_candidate"] = str(output)
         print(json.dumps(result, indent=2))
     except (OSError, ValueError, TypeError, KeyError, AttributeError) as error:
         parser.exit(2, f"Protected evidence review failed: {error}\n")

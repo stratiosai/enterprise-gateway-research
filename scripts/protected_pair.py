@@ -121,7 +121,7 @@ def lane(target, tenant, subjects, source_root, run_root, *, index_path=None):
                   for case, row in zip(known_cases(probe), joined, strict=True)}
     return ids, apps, {"run": run, "cases": len(joined), "overlap_microseconds": overlap,
                        "technical_callers": ["A", "B"], "gateway_scope": "Catalog.Invoke",
-                       "record_A": "allow", "record_B": "deny_record_acl", "teardown_verified": True,
+                       "authorization_policy_revision": authority["revision"], "record_A": "allow", "record_B": "deny_record_acl", "teardown_verified": True,
                        "app_only_denial_verified": "app_only" in assertions,
                        "assertions": assertions, "unmatched_required_rows": 0,
                        "required_rows_verified": {name: len(rows) for name, rows in
