@@ -217,20 +217,28 @@ class ProtectedStageTest(unittest.TestCase):
             protected_stage.review(plan, "publish-gateway", manifest, params)
 
     def test_free_catalog_cannot_change_plan_or_scope(self):
-        manifest = self.manifest | {"subscription_id": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"}
+        manifest = self.manifest | {"subscription_id": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+                                    "expires_at": "2026-12-20T04:00:00Z"}
         identity_scope = protected_stage.rg_scope(manifest)
         row = self.change("azapi_resource", {
             "type": "Microsoft.ApiCenter/services@2024-03-01",
             "name": manifest["run"] + "-inventory", "parent_id": identity_scope,
-            "location": "eastus", "body": {"sku": {"name": "Free"}},
+            "location": "eastus", "body": {"sku": {"name": "Free"}, "properties": {}},
+            "identity": [],
+            "tags": protected_stage.run_tags(manifest) | {"expires_at": f"utc:{manifest['expires_at']}"},
         })
         row["address"] = "module.catalog.azapi_resource.catalog"
         plan = {"variables": self.plan["variables"], "resource_changes": [row]}
         self.assertEqual(protected_stage.review(plan, "catalog-free", manifest, self.parameters),
                          ["module.catalog.azapi_resource.catalog"])
-        row["change"]["after"]["body"]["sku"]["name"] = "Standard"
-        with self.assertRaisesRegex(ValueError, "Free API Center"):
-            protected_stage.review(plan, "catalog-free", manifest, self.parameters)
+        attrs = row["change"]["after"]
+        changes = ({"identity": [{"type": "SystemAssigned"}]},
+                   {"tags": attrs["tags"] | {"run": "eg-ffffffffffff"}},
+                   {"body": {"sku": {"name": "Standard"}, "properties": {}}})
+        for change in changes:
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "Free API Center"):
+                row["change"]["after"] = attrs | change
+                protected_stage.review(plan, "catalog-free", manifest, self.parameters)
 
 
 class FederationStageTest(unittest.TestCase):

@@ -6,9 +6,12 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 roots=(
   infra/identity
   infra/identity/federation
+  infra/lab/api-center
+  infra/lab/bootstrap
   infra/lab/network
   infra/lab/protected
   infra/lab/runtime
+  infra/modules/api-center
   infra/modules/edge
   infra/modules/egress-canary
   infra/modules/lab-budget

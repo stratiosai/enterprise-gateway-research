@@ -465,9 +465,12 @@ def review(plan, stage, manifest, parameters):
             or attrs["type"] != "Microsoft.ApiCenter/services@2024-03-01"
             or attrs["name"] != manifest["run"] + "-inventory"
             or attrs["parent_id"].lower() != rg_scope(manifest).lower()
-            or attrs["body"]["sku"]["name"] != "Free"
+            or attrs.get("location") != manifest["region"]
+            or attrs["body"] != {"sku": {"name": "Free"}, "properties": {}}
+            or attrs.get("identity") or change.get("after_unknown", {}).get("identity")
+            or attrs.get("tags") != (run_tags(manifest) | {"expires_at": f"utc:{manifest['expires_at']}"})
         ):
-            raise ValueError("the isolated inventory must be a Free API Center")
+            raise ValueError("the isolated inventory must be a Free API Center with the original run tags and no identity")
         if stage == "sentinel-fixture":
             sentinel_fixture.validate_create(manifest, item)
         if stage in {"runtime", "federation-runtime"} and item["address"] == "azapi_resource.audit":

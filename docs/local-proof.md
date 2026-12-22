@@ -320,6 +320,12 @@ python3 scripts/protected_review.py --run "$RUN" \
 
 The packet includes the 19 indexed evidence files and seven journal files. The two binding files include only the fields used to verify the run, tenant, subscription and synthetic subject IDs. The packet includes neither the full lab directory nor its authentication material. The command rehashes the inventory, reconstructs the eight control outcomes, and checks the saved Azure and synthetic account cleanup receipts. The separate operator must still attest to provenance and outcomes.
 
+## Offline Terraform validation
+
+Run `bash scripts/check-terraform.sh` to exercise the mocked Terraform plans. The suite includes the disposable budget and Free API Center roots and the reusable API Center module. It checks that the budget belongs to the exact disposable group, the notification base cannot be changed, and the Free catalog root rejects a different lease. The stage review also requires the Free tier, correct region and run tags, and no catalog managed identity.
+
+On December 22, Terraform 1.15.7 verified **58 mocked tests across 15 roots** using a local provider mirror. The stricter stage review also accepted the archived Terraform plan for the single Free catalog in run `eg-39d6241dad69`. No Azure calls or deployments were made. A fresh live run under the revised runner remains open.
+
 ## Offline Free API Center command chain
 
 ```sh
