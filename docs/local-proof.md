@@ -153,6 +153,18 @@ Azure CLI wrapped the serial log in an escaped byte representation. The updated 
 
 Terraform finished teardown at 19:21:23 UTC. Independent Azure readback confirmed the group and soft-deleted gateway were absent. Both Terraform states were empty. No tagged disposable groups or resources remained in either approved subscription. At 19:21 UTC, the campaign reported **$1.03 posted before tax** and **$0 in active deployment estimates**. The new trial had no posted cost row yet.
 
+### Review the original live private-network evidence
+
+The original run recorded the completed collection in a separate recovery folder under the same attempt. Use the pinned SHA-256 digest of that journal's `recovered-evidence.json` as the index digest. The offline verifier checks all five saved files, confirms the recovered binding and control bytes match the originals, checks the attempt and teardown timestamps, and recomputes the private and public results.
+
+```sh
+python3 scripts/scenario.py workload-evidence --run eg-7dda85678b3f --scenario network-private \
+  --source-index "$PRIVATE_NETWORK_RECOVERY_INDEX" --index-sha256 "$EXPECTED_INDEX_SHA256" \
+  --teardown-sha256 "$EXPECTED_TEARDOWN_SHA256"
+```
+
+The offline review reproduced private HTTP 200, public HTTP 403, two approved private endpoints and verified teardown. It used the saved Azure observations and made no Azure calls. This review covers the private Standard v2 path. Partner and public route acceptance, streaming on Azure and a fresh interrupted-run test under the revised runner remain open.
+
 ## Plan-first runner safety and recovery
 
 Run these no-apply checks from the repository root with the service dependencies installed.

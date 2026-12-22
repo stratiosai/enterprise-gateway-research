@@ -152,6 +152,37 @@ class NetworkLabTest(TestCase):
                 with self.assertRaisesRegex(ValueError, "original evidence index is available"):
                     workload_evidence.review(RUN, "network-private", digest(index), digest(journal / "teardown.json"),
                                              source_index=index)
+
+                saved_attempt = folder / "recovered"
+                saved_attempt.mkdir(mode=0o700)
+                for original in folder.glob("*.json"):
+                    checkpoint_once(saved_attempt / original.name, json.loads(original.read_text()))
+                recovery_index = journal / "recovered-evidence.json"
+                recovery_data = {"run": RUN, "attempt": attempt, "utc": "2026-12-20T03:35:00Z",
+                                 "source": "same_live_run", "sha256": {
+                                     str(source.relative_to(archive)): digest(source)
+                                     for source in saved_attempt.glob("*.json")}}
+                checkpoint_once(recovery_index, recovery_data)
+                index.unlink()
+
+                def review_same_run(source=recovery_index):
+                    return workload_evidence.review(RUN, "network-private", digest(source),
+                                                    digest(journal / "teardown.json"), source_index=source)
+
+                outcome = review_same_run()
+                self.assertEqual(outcome["index_source"], "original_recovery_journal")
+                self.assertTrue(outcome["observed"]["original_binding_and_control_verified"])
+                moved_index = root / "operator-index.json"
+                checkpoint_once(moved_index, recovery_data)
+                with self.assertRaisesRegex(ValueError, "original journal index"):
+                    review_same_run(moved_index)
+                original_control = folder / "control.json"
+                raw_control = original_control.read_bytes()
+                original_control.write_text("{}")
+                with self.assertRaisesRegex(ValueError, "differs from its reviewed digest"):
+                    review_same_run()
+                original_control.write_bytes(raw_control)
+                reindex()
                 result = folder / "verify.json"
                 conclusion = json.loads(result.read_text())
                 conclusion["observed"]["public"]["status"] = 200

@@ -203,6 +203,7 @@ Start at the first unchecked, executable task below. Build and demonstrate the s
   - [x] Record private start and finish receipts for compound subprocesses, with exit code and a distinct unknown state for a missing finish. Verify locally with real child processes and show that a ledger write failure does not prevent scoped teardown. [Inspect progress](#inspect-compound-workload-progress)
   - [x] Rehearse process interruption locally after provisioning and after request submission. Verify scoped teardown, preservation of the submitted request, and collection-only resume under the same approved attempt after hard process loss. [Run the offline rehearsal](docs/local-proof.md#rehearse-compound-workload-interruption)
   - [x] Add collection-only resume and scoped scratch cleanup to the seven local scenario lanes. Rehearse a real local recovery scenario interrupted at closeout and refuse altered or incomplete receipts without restarting the scenario. [Local recovery and cleanup](docs/local-proof.md#resume-a-local-scenario-after-interruption)
+  - [x] Reverify the seven saved local lanes and all three saved compound workloads in one offline pass. For the original Azure private-network run, verify its five indexed receipts and their original binding and control files. [Original network review](docs/local-proof.md#review-the-original-live-private-network-evidence)
   - [ ] Verify the three guarded resume commands and the scoped teardown checkpoint against interrupted live collection after deployment is authorized. Keep the owning milestone's Azure runtime, tenant and independent review gates open.
 
 **Done when** A retrieves the expected synthetic value, B can use the same tool but cannot retrieve it, a forbidden tool yields zero upstream invocations and every decision has a trusted issuer, principal and record outcome or verified stopping point. Keep this case as the regression test for every milestone.
@@ -473,7 +474,7 @@ python3 scripts/scenario.py workload-evidence --run "$RUN" --scenario protected-
   --index-sha256 "$EXPECTED_INDEX_SHA256" --teardown-sha256 "$EXPECTED_TEARDOWN_SHA256"
 ```
 
-Select `catalog-deployment` or `network-private` for the other compound workloads. The saved protected-read replay reverified all 19 sources and eight cases. The saved Free API Center rehearsal reverified six sources and both synthetic withdrawals. The private-network archive was checked with fixture data. A partial archive remains incomplete.
+Select `catalog-deployment` or `network-private` for the other compound workloads. The saved protected-read replay reverified all 19 sources and eight cases. The saved Free API Center rehearsal reverified six sources and both synthetic withdrawals. Review of the original live private-network archive reverified five files, two private endpoints, the private 200 and the public 403. A partial archive remains incomplete.
 
 If the original journal index is absent, supply an operator-reviewed private `--source-index` with its expected digest. Recovery can rebuild a private-network verdict when the fixture's final verification file is missing and its binding snapshot and all three original observations are available. [Interrupted evidence review](docs/local-proof.md#review-an-archive-after-an-interrupted-index-write)
 

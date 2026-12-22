@@ -76,6 +76,39 @@ def network(directory, folder, sources, hashes, started_at, closed_at, *, recove
             "verification_reconstructed_offline": reconstructed}
 
 
+def reviewed_network_recovery(directory, root, index, index_path, attempt, started_at, closed_at):
+    # The older live run saved the completed collection in a child folder while
+    # keeping the original binding and control receipt in the attempt root.
+    journal = directory / "network-private"
+    if index_path.absolute() != journal / "recovered-evidence.json":
+        raise ValueError("same-run network recovery requires its original journal index")
+    recovered_at = lab_cost.timestamp(index["utc"])
+    folder = root / f"network-{attempt}"
+    files = {"bindings.json", "control.json", "private.json", "public.json", "verify.json"}
+    hashes = index["sha256"]
+    if (not started_at <= recovered_at <= closed_at
+            or set(hashes) != {f"{folder.name}/recovered/{name}" for name in files}):
+        raise ValueError("same-run network recovery differs from its original attempt")
+    sources, normalized = {}, {}
+    for name in sorted(files):
+        path = folder / "recovered" / name
+        if path.resolve() != path:
+            raise ValueError("same-run network recovery has an aliased evidence path")
+        expected = hashes[str(path.relative_to(root))]
+        key = f"{folder.name}/{name}"
+        sources[key], normalized[key] = reviewed(path, expected)
+        if name in {"bindings.json", "control.json"}:
+            original = folder / name
+            if original.resolve() != original:
+                raise ValueError("same-run network recovery has an aliased original path")
+            reviewed(original, expected)
+        if name != "bindings.json" and lab_cost.timestamp(sources[key]["utc"]) > recovered_at:
+            raise ValueError("same-run network recovery predates a source observation")
+    return network(directory, folder, sources, normalized, started_at, closed_at) | {
+        "original_binding_and_control_verified": True,
+    }
+
+
 def review(run, scenario, index_sha, teardown_sha, *, source_index=None):
     if not re.fullmatch(r"eg-[a-f0-9]{12}", run) or scenario not in SCENARIOS:
         raise ValueError("invalid workload run or scenario")
@@ -101,7 +134,11 @@ def review(run, scenario, index_sha, teardown_sha, *, source_index=None):
     hashes = index["sha256"]
     if not isinstance(hashes, dict) or not 1 <= len(hashes) <= 100:
         raise ValueError("invalid workload evidence index")
-    if scenario == "protected-read":
+    archived_recovery = scenario == "network-private" and recovering and index.get("source") == "same_live_run"
+    if archived_recovery:
+        detail = reviewed_network_recovery(directory, ROOT / "evidence" / run, index, index_path,
+                                           started["attempt"], started_at, closed_at)
+    elif scenario == "protected-read":
         from protected_review import review as protected
 
         detail = protected(run, index_sha, teardown_sha, index_path=index_path)
@@ -131,7 +168,8 @@ def review(run, scenario, index_sha, teardown_sha, *, source_index=None):
             detail = network(directory, folder, sources, hashes, started_at, closed_at, recovering=recovering)
     return {"run": run, "scenario": scenario, "index_sha256": index_sha, "teardown_sha256": teardown_sha,
             "indexed_files_verified": len(hashes), "teardown_verified": True, "observed": detail,
-            "index_source": "reviewed_source_index" if recovering else "original_run_journal",
+            "index_source": ("original_recovery_journal" if archived_recovery else
+                             "reviewed_source_index" if recovering else "original_run_journal"),
             "azure_collection_performed": False}
 
 
@@ -141,7 +179,7 @@ def main(argv):
     parser.add_argument("--scenario", choices=SCENARIOS, required=True)
     parser.add_argument("--index-sha256", required=True)
     parser.add_argument("--teardown-sha256", required=True)
-    parser.add_argument("--source-index", type=Path, help="reviewed private source index when the original index was lost")
+    parser.add_argument("--source-index", type=Path, help="reviewed private source index when the original compound index is absent")
     args = parser.parse_args(argv)
     try:
         print(json.dumps(review(args.run, args.scenario, args.index_sha256, args.teardown_sha256,
