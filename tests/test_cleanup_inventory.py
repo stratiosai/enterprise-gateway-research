@@ -113,3 +113,35 @@ class CleanupInventoryTest(unittest.TestCase):
         self.assertEqual(rows[0]["status"], "review_required")
         self.assertNotIn("recovery_command", rows[0])
 
+
+    def test_saved_cleanup_requires_state_and_never_calls_azure(self):
+        checkpoint_once(self.binding_path, self.binding)
+        checkpoint_once(self.directory / "apply-started.json", {"utc": (self.now - timedelta(minutes=20)).isoformat()})
+        checkpoint_once(self.directory / "cleanup.json", {"group_absent": True, "state_empty": True,
+                                                          "utc": self.now.isoformat()})
+        cloud = Mock(side_effect=AssertionError("offline inventory must not call Azure"))
+        read_state = Mock(side_effect=AssertionError("offline inventory reads saved state directly"))
+
+        def audit():
+            report = cleanup_inventory.inventory(self.root, self.now, offline=True, authorize=self.authorize,
+                                                 azure=cloud, read_state=read_state)
+            self.assertEqual(report["observations"], "saved_receipts_and_state")
+            return report["runs"][self.binding["run"]]
+
+        self.assertEqual(audit()["reason"], "saved_state_missing_for_applied_stage")
+        path = self.directory / "infra/lab/bootstrap/terraform.tfstate"
+        path.parent.mkdir(parents=True)
+        checkpoint_once(path, {"version": 4, "resources": [{"mode": "data", "instances": [{}]}]})
+        self.assertEqual(audit()["status"], "saved_teardown_verified")
+        subjects = self.directory / "subjects"
+        subjects.mkdir()
+        checkpoint_once(subjects / "intent.json", {"run": self.binding["run"]})
+        self.assertEqual(audit()["reason"], "saved_subject_cleanup_incomplete")
+        checkpoint_once(subjects / "cleanup.json", {"run": self.binding["run"], "active_subjects_remaining": 0,
+                                                    "local_credential_files_removed": True})
+        self.assertTrue(audit()["subject_cleanup_required"])
+        path.unlink()
+        checkpoint_once(path, {"version": 4, "resources": [{"mode": "managed", "instances": [{}]}]})
+        self.assertEqual(audit()["reason"], "saved_managed_instances_remain")
+        cloud.assert_not_called()
+        read_state.assert_not_called()

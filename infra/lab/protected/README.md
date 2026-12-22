@@ -85,3 +85,15 @@ Use repeatable `--run` to inspect specific bindings instead of discovering tagge
 | 3 | Review an expired run or unexpected tagged group. Use the scoped stage cleanup command only for a validated binding and after securing approved evidence. |
 
 Keep the original state and manifests until review is complete. Inventory performs read-only Azure calls and records no deletion authority. The cleanup command independently checks each reviewed destroy plan against the run scope.
+
+### Audit saved lab teardown offline
+
+Use the same approved lab tenant and two subscription variables and a new private report path.
+
+```sh
+python3 scripts/scenario.py cleanup-inventory --offline --out "$PRIVATE_SAVED_INVENTORY"
+```
+
+The offline audit verifies saved group and state cleanup receipts, checks that applied stages still have their state snapshots, counts managed instances directly in saved Terraform state, and checks disposable account cleanup where required. It reports whether the archived evidence verifies. It does not log in, query Azure, discover unbound groups or authorize deletion. Use the live inventory for a current Azure readback.
+
+The December 22 audit matched saved teardown and empty state for 31 runs, including the 11 that required a separate disposable account cleanup receipt.

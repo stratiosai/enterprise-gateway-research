@@ -12,6 +12,7 @@ import sys
 
 import lab_cost
 from protected_stage import STAGES, federation_boundary, terraform_state
+from receipt_signatures import bounded_file, unique_json
 from scenario import (
     GROUP, PURPOSE, RUNS, az, checkpoint_once, digest, guid, read, rg_scope, run_lock, run_tags, utc, verify_account,
 )
@@ -89,7 +90,58 @@ def inspect_run(directory, binding, now, *, azure, read_state):
     }
 
 
-def inventory(root, now, aliases=(), *, authorize=federation_boundary, azure=az, read_state=terraform_state):
+def inspect_saved(directory, binding, now):
+    from workload_plan import verify_subject_cleanup
+
+    expires = lab_cost.timestamp(binding["expires_at"])
+    entry = {"run": binding["run"], "expires_at": expires.isoformat(),
+             "group": rg_scope(binding).lower(), "azure_readback_performed": False}
+    if expires > now:
+        return entry | {"status": "lease_active"}
+    snapshots = {str(path.parent.relative_to(directory)): path
+                 for path in (directory / "infra").glob("**/terraform.tfstate")}
+    unknown_roots = set(snapshots) - set(STATE_ROOTS)
+    if unknown_roots:
+        return entry | {"status": "review_required", "reason": "unknown_saved_state_roots",
+                        "unknown_state_roots": sorted(unknown_roots)}
+    counts = {}
+    for root, path in snapshots.items():
+        data = unique_json(bounded_file(private_file(path, directory), 16 * 1024 * 1024, private=True))
+        rows = data["resources"]
+        if (data["version"] != 4 or not isinstance(rows, list)
+                or any(row["mode"] not in {"managed", "data"} or not isinstance(row["instances"], list)
+                       for row in rows)):
+            raise ValueError("unrecognized saved Terraform state format")
+        counts[root] = sum(len(row["instances"]) for row in rows if row["mode"] == "managed")
+    entry["state_roots"] = counts
+    if any(counts.values()):
+        return entry | {"status": "review_required", "reason": "saved_managed_instances_remain"}
+    attempts = sorted(directory.glob("*.started.json"))
+    cleanup = directory / "cleanup.json"
+    if not (cleanup.exists() or cleanup.is_symlink()):
+        if attempts or counts:
+            return entry | {"status": "review_required", "reason": "saved_cleanup_receipt_missing"}
+        return entry | {"status": "no_saved_apply"}
+    receipt = unique_json(bounded_file(private_file(cleanup, directory), 128_000, private=True))
+    closed = lab_cost.timestamp(receipt["utc"])
+    if (receipt["group_absent"] is not True or receipt["state_empty"] is not True or closed > now
+            or any(lab_cost.timestamp(read(private_file(path, directory))["utc"]) > closed for path in attempts)):
+        return entry | {"status": "review_required", "reason": "saved_cleanup_receipt_inconsistent"}
+    expected = {"infra/lab/bootstrap"} | {path for stage, path in STAGES.items()
+                                          if (directory / f"{stage}.applied.json").exists()}
+    if missing := expected - set(counts):
+        return entry | {"status": "review_required", "reason": "saved_state_missing_for_applied_stage",
+                        "missing_state_roots": sorted(missing)}
+    try:
+        verify_subject_cleanup(directory)
+    except (OSError, ValueError, TypeError, KeyError):
+        return entry | {"status": "review_required", "reason": "saved_subject_cleanup_incomplete"}
+    return entry | {"status": "saved_teardown_verified", "cleanup_utc": receipt["utc"],
+                    "subject_cleanup_required": (directory / "subjects" / "intent.json").is_file()}
+
+
+def inventory(root, now, aliases=(), *, authorize=federation_boundary, azure=az, read_state=terraform_state,
+              offline=False):
     if root.resolve() != root or not root.is_dir() or root.stat().st_mode & 0o077:
         raise ValueError("scenario directory must be an existing private path")
     targets = aliases or [path.name for path in sorted(root.iterdir()) if ALIAS.fullmatch(path.name)]
@@ -102,6 +154,9 @@ def inventory(root, now, aliases=(), *, authorize=federation_boundary, azure=az,
         try:
             private_file(binding_path, directory)
             with ExitStack() as locks:
+                compound = directory / ".compound"
+                if compound.exists() or compound.is_symlink():
+                    locks.enter_context(run_lock(compound))
                 for journal in JOURNALS:
                     journal_path = directory / journal
                     if journal_path.exists() or journal_path.is_symlink():
@@ -111,7 +166,8 @@ def inventory(root, now, aliases=(), *, authorize=federation_boundary, azure=az,
                 if binding["run"] != alias:
                     raise ValueError("run binding does not match directory")
                 authorize(binding)
-                entry = inspect_run(directory, binding, now, azure=azure, read_state=read_state)
+                entry = (inspect_saved(directory, binding, now) if offline
+                         else inspect_run(directory, binding, now, azure=azure, read_state=read_state))
                 result[alias] = entry | {"binding_sha256": digest(binding_path)}
         except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError) as error:
             result[alias] = {
@@ -120,7 +176,7 @@ def inventory(root, now, aliases=(), *, authorize=federation_boundary, azure=az,
                 else type(error).__name__,
             }
     return {"observed_at": now.isoformat(), "counts": dict(Counter(row["status"] for row in result.values())),
-            "runs": result}
+            "runs": result, "observations": "saved_receipts_and_state" if offline else "azure_and_local_state"}
 
 
 def unbound_groups(report, *, azure=az):
@@ -154,15 +210,16 @@ def main(argv):
     parser = argparse.ArgumentParser(prog="scenario.py cleanup-inventory", description=__doc__)
     parser.add_argument("--run", action="append", default=[], help="limit the report to this alias, repeatable")
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--offline", action="store_true", help="audit saved teardown and state without Azure calls")
     parser.add_argument("--discover-unbound", action="store_true",
                         help="also find purpose-tagged groups without a verified local binding")
     args = parser.parse_args(argv)
-    if args.run and args.discover_unbound:
-        parser.error("unbound discovery requires the complete local binding inventory")
+    if (args.run or args.offline) and args.discover_unbound:
+        parser.error("unbound discovery requires the complete live binding inventory")
     try:
         if args.out.exists() or args.out.is_symlink():
             raise ValueError("choose a new private report path")
-        report = inventory(RUNS, utc(), args.run)
+        report = inventory(RUNS, utc(), args.run, offline=args.offline)
         if args.discover_unbound:
             try:
                 report["unbound_groups"] = unbound_groups(report)
@@ -171,7 +228,8 @@ def main(argv):
         checkpoint_once(args.out, report)
     except (OSError, ValueError) as error:
         parser.exit(2, f"Cleanup inventory stopped. {error}\n")
-    summary = {"observed_at": report["observed_at"], "counts": report["counts"]}
+    summary = {"observed_at": report["observed_at"], "counts": report["counts"],
+               "observations": report["observations"]}
     if args.discover_unbound:
         summary["unbound_groups"] = len(report["unbound_groups"]) if "unbound_groups" in report else None
     print(json.dumps(summary))
