@@ -300,3 +300,17 @@ python3 scripts/scenario.py recovery --run "$RUN" --verify-evidence --plan-sha25
 Local run `eg-0a17e71bc4d7` exercised the Records handlers with simulated identity, authorization, policy and audit failures. All four refused record release. The healthy control returned HTTP 200 and the available audit ledger recorded one successful read. A forced transaction-ledger failure rolled back the write, and recovery committed exactly once. A separate loopback write replay retained the original receipt after a lost response. The SSE generator stopped a cancelled response and completed a fresh request.
 
 A separate in-process model capped two product reservations, routed to an eligible secondary when the primary was lost, refused traffic when no healthy eligible origin remained, and preserved reservations and the suspension hold on restore. The model provides no Azure RTO or RPO measurement. Both local receipts were rehashed and scratch removal was verified. No Azure resources were created.
+
+## Review an archive after an interrupted index write
+
+When a closed compound run has complete archived sources but no original `evidence.json`, a reviewer can pin a private source index. The JSON uses `run`, the original journal `attempt`, and a `sha256` map of paths relative to `evidence/<run>/`. Retain the original journal start and verified teardown receipts. Use the source index digest supplied by the reviewer.
+
+```sh
+python3 scripts/scenario.py workload-evidence --run "$RUN" --scenario network-private \
+  --source-index "$REVIEWED_SOURCE_INDEX" --index-sha256 "$EXPECTED_INDEX_SHA256" \
+  --teardown-sha256 "$EXPECTED_TEARDOWN_SHA256"
+```
+
+The command refuses a replacement index when the original is present. It rehashes only the named sources and validates their run, attempt and content. It writes no replacement index, receipt or Terraform state. When the private-network verdict file is missing, recovery requires the original binding, control, private and public observations. It recomputes the verdict and labels it as reconstructed offline. A missing observation keeps the result unresolved. Protected-read and catalog require their underlying archived evidence.
+
+This path verified private copies of the saved protected-read and Free API Center runs, covering 19 and six sources respectively. A synthetic network packet yielded the expected private 200 and public 403 after its final verifier file was removed. The same test refused recovery when the private observation was removed. The original archives were preserved. The review replayed no requests and made no Azure calls.

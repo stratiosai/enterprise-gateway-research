@@ -39,13 +39,13 @@ def verify_overlap(probe):
     return int(overlap.total_seconds() * 1_000_000)
 
 
-def lane(target, tenant, subjects, source_root, run_root):
+def lane(target, tenant, subjects, source_root, run_root, *, index_path=None):
     run = target["run"]
     if not re.fullmatch(r"eg-[0-9a-f]{12}", run):
         raise ValueError("invalid protected run")
     subscription = guid(target["subscription_id"])
     local = run_root / run / "protected-read"
-    index, _ = reviewed(local / "evidence.json", target["index_sha256"])
+    index, _ = reviewed(index_path or local / "evidence.json", target["index_sha256"])
     teardown, _ = reviewed(local / "teardown.json", target["teardown_sha256"])
     attempt = index["attempt"]
     if index["run"] != run or not re.fullmatch(r"[a-f0-9]{32}", attempt):

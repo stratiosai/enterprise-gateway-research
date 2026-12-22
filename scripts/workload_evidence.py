@@ -37,34 +37,50 @@ def catalog(directory, folder, sources, started_at, closed_at):
             "actual_apim_route": False, "portal_reader_verified": False}
 
 
-def network(directory, folder, sources, hashes, started_at, closed_at):
+def network(directory, folder, sources, hashes, started_at, closed_at, *, recovering=False):
     from verify_network_lab import binding, reconcile
 
-    required = ("bindings", "control", "private", "public", "verify")
-    if set(sources) != {f"{folder.name}/{name}.json" for name in required}:
-        raise ValueError("network evidence does not cover the output snapshot and exact four receipts")
-    rows = {name: sources[f"{folder.name}/{name}.json"] for name in required}
+    names = ("bindings", "control", "private", "public")
+    required = {f"{folder.name}/{name}.json" for name in names}
+    summary_name = f"{folder.name}/verify.json"
+    has_summary = summary_name in sources
+    if has_summary or not recovering:
+        required.add(summary_name)
+    if set(sources) != required:
+        raise ValueError("network evidence requires the binding and all three original observations")
+    summary = sources.get(summary_name)
+    if has_summary and not isinstance(summary, dict):
+        raise ValueError("saved network verdict must be a verification receipt")
+    rows = {name: sources[f"{folder.name}/{name}.json"] for name in names}
     manifest = private(directory / "binding.json")
     if manifest["run"] != directory.name:
         raise ValueError("network run binding differs from its directory")
     snapshot_sha = hashes[f"{folder.name}/bindings.json"]
-    if not all(started_at <= lab_cost.timestamp(rows[name]["utc"]) <= closed_at for name in required[1:]):
+    if not all(started_at <= lab_cost.timestamp(rows[name]["utc"]) <= closed_at for name in names[1:]):
         raise ValueError("network receipts fall outside the original run")
     result = reconcile(manifest, snapshot_sha, binding(manifest, rows["bindings"]),
                        {name: rows[name] for name in ("control", "private", "public")})
-    if (rows["verify"]["run"] != directory.name or rows["verify"]["plane"] != "verify"
-            or rows["verify"]["bindings_sha256"] != snapshot_sha or rows["verify"]["observed"] != result):
+    if summary is not None and (summary["run"] != directory.name or summary["plane"] != "verify"
+            or summary["bindings_sha256"] != snapshot_sha or summary["observed"] != result
+            or not max(lab_cost.timestamp(rows[name]["utc"]) for name in names[1:])
+            <= lab_cost.timestamp(summary["utc"]) <= closed_at):
         raise ValueError("network verification differs from the saved source observations")
     return {"private_http": result["private"]["status"], "public_http": result["public"]["status"],
-            "private_endpoints": result["control"]["approved_private_endpoints"]}
+            "private_endpoints": result["control"]["approved_private_endpoints"],
+            "verification_reconstructed_offline": not has_summary}
 
 
-def review(run, scenario, index_sha, teardown_sha):
+def review(run, scenario, index_sha, teardown_sha, *, source_index=None):
     if not re.fullmatch(r"eg-[a-f0-9]{12}", run) or scenario not in SCENARIOS:
         raise ValueError("invalid workload run or scenario")
     directory = RUNS / run
     journal = directory / scenario
-    index, _ = reviewed(journal / "evidence.json", index_sha)
+    original = journal / "evidence.json"
+    recovering = source_index is not None
+    if recovering and (original.exists() or original.is_symlink()):
+        raise ValueError("an original evidence index is available; review it without --source-index")
+    index_path = source_index if recovering else original
+    index, _ = reviewed(index_path, index_sha)
     teardown, _ = reviewed(journal / "teardown.json", teardown_sha)
     cleanup = private(directory / "cleanup.json")
     started = private(journal / "started.json")
@@ -72,7 +88,7 @@ def review(run, scenario, index_sha, teardown_sha):
     closed_at = lab_cost.timestamp(teardown["utc"])
     if (index["run"] != run or started["run"] != run or not started_at < closed_at
             or not re.fullmatch(r"[a-f0-9]{32}", started["attempt"])
-            or (index.get("attempt", started["attempt"]) != started["attempt"])
+            or (index.get("attempt", None if recovering else started["attempt"]) != started["attempt"])
             or teardown["group_absent"] is not True or teardown["state_empty"] is not True
             or any(teardown[key] != cleanup[key] for key in ("group_absent", "state_empty", "utc"))):
         raise ValueError("evidence index or verified teardown differs from the original run")
@@ -82,7 +98,7 @@ def review(run, scenario, index_sha, teardown_sha):
     if scenario == "protected-read":
         from protected_review import review as protected
 
-        detail = protected(run, index_sha, teardown_sha)
+        detail = protected(run, index_sha, teardown_sha, index_path=index_path)
     else:
         root = ROOT / "evidence" / run
         sources = {}
@@ -104,9 +120,11 @@ def review(run, scenario, index_sha, teardown_sha):
         else:
             if "attempt" not in index or folder.name != f"network-{started['attempt']}":
                 raise ValueError("network evidence differs from the original attempt")
-            detail = network(directory, folder, sources, hashes, started_at, closed_at)
+            detail = network(directory, folder, sources, hashes, started_at, closed_at, recovering=recovering)
     return {"run": run, "scenario": scenario, "index_sha256": index_sha, "teardown_sha256": teardown_sha,
-            "indexed_files_verified": len(hashes), "teardown_verified": True, "observed": detail}
+            "indexed_files_verified": len(hashes), "teardown_verified": True, "observed": detail,
+            "index_source": "reviewed_source_index" if recovering else "original_run_journal",
+            "azure_collection_performed": False}
 
 
 def main(argv):
@@ -115,9 +133,11 @@ def main(argv):
     parser.add_argument("--scenario", choices=SCENARIOS, required=True)
     parser.add_argument("--index-sha256", required=True)
     parser.add_argument("--teardown-sha256", required=True)
+    parser.add_argument("--source-index", type=Path, help="reviewed private source index when the original index was lost")
     args = parser.parse_args(argv)
     try:
-        print(json.dumps(review(args.run, args.scenario, args.index_sha256, args.teardown_sha256)))
+        print(json.dumps(review(args.run, args.scenario, args.index_sha256, args.teardown_sha256,
+                                source_index=args.source_index)))
         return 0
     except (OSError, ValueError, TypeError, KeyError, AttributeError) as error:
         parser.exit(2, f"Workload evidence review stopped: {error}\n")

@@ -9,7 +9,7 @@ from receipt_signatures import bounded_file, unique_json
 from scenario import ROOT, RUNS
 
 
-def review(run, index_sha256, teardown_sha256):
+def review(run, index_sha256, teardown_sha256, *, index_path=None):
     if not re.fullmatch(r"eg-[a-f0-9]{12}", run):
         raise ValueError("invalid protected run")
     directory = RUNS / run
@@ -19,7 +19,8 @@ def review(run, index_sha256, teardown_sha256):
     if binding["run"] != run:
         raise ValueError("run binding differs from the requested review")
 
-    index, _ = reviewed(journal / "evidence.json", index_sha256)
+    index_path = index_path or journal / "evidence.json"
+    index, _ = reviewed(index_path, index_sha256)
     source_root = ROOT / "evidence" / run
     for name, expected in index["sha256"].items():
         path = source_root / name
@@ -29,7 +30,8 @@ def review(run, index_sha256, teardown_sha256):
 
     target = {"run": run, "subscription_id": binding["subscription_id"],
               "index_sha256": index_sha256, "teardown_sha256": teardown_sha256}
-    _, _, summary = lane(target, binding["tenant_id"], identity["subjects"], ROOT / "evidence", RUNS)
+    _, _, summary = lane(target, binding["tenant_id"], identity["subjects"], ROOT / "evidence", RUNS,
+                         index_path=index_path)
     return summary | {"indexed_files_verified": len(index["sha256"]),
                       "unapproved_tool_denied_before_forwarding": True,
                       "independent_operator_attestation": "required"}

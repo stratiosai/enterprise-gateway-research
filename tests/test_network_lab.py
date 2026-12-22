@@ -146,7 +146,11 @@ class NetworkLabTest(TestCase):
 
             reindex()
             with patch.object(workload_evidence, "ROOT", root), patch.object(workload_evidence, "RUNS", runs):
-                self.assertEqual(review()["observed"], {"private_http": 200, "public_http": 403, "private_endpoints": 2})
+                self.assertEqual(review()["observed"], {"private_http": 200, "public_http": 403, "private_endpoints": 2,
+                                                        "verification_reconstructed_offline": False})
+                with self.assertRaisesRegex(ValueError, "original evidence index is available"):
+                    workload_evidence.review(RUN, "network-private", digest(index), digest(journal / "teardown.json"),
+                                             source_index=index)
                 result = folder / "verify.json"
                 conclusion = json.loads(result.read_text())
                 conclusion["observed"]["public"]["status"] = 200
@@ -154,6 +158,28 @@ class NetworkLabTest(TestCase):
                 reindex()
                 with self.assertRaisesRegex(ValueError, "differs from the saved"):
                     review()
+                result.unlink()
+                reindex()
+                with self.assertRaisesRegex(ValueError, "all three original observations"):
+                    review()
+                recovered = root / "reviewed-sources.json"
+                index.rename(recovered)
+
+                def recover():
+                    return workload_evidence.review(RUN, "network-private", digest(recovered),
+                                                    digest(journal / "teardown.json"), source_index=recovered)
+
+                reconstructed = recover()
+                self.assertEqual(reconstructed["indexed_files_verified"], 4)
+                self.assertTrue(reconstructed["observed"]["verification_reconstructed_offline"])
+                self.assertFalse(reconstructed["azure_collection_performed"])
+                self.assertFalse(index.exists())
+                self.assertFalse(result.exists())
+                partial = json.loads(recovered.read_text())
+                del partial["sha256"][f"{folder.name}/private.json"]
+                recovered.write_text(json.dumps(partial))
+                with self.assertRaisesRegex(ValueError, "all three original observations"):
+                    recover()
 
     def test_vm_receipt_requires_same_nonce_and_fresh_run(self):
         now = datetime.now(timezone.utc)
