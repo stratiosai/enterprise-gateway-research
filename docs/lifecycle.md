@@ -21,6 +21,20 @@ python3 scripts/lifecycle_replay.py
 
 The script exercises the real Catalog and Records handlers with short-lived, locally signed fixture tokens and a temporary SQLite decision ledger. It applies the subject block through the existing conditional suspension update. The same still-valid Catalog bearer, a newly signed fixture bearer, and direct use of the old Records bearer each return 403. The Catalog forwards zero blocked calls, Records releases zero additional records, and the unrelated control route returns 200. The private receipt records those outcomes and the two control revisions. The script removes its temporary database. [Suspension control](suspension.md)
 
+## Run the combined local scenario
+
+Use a fresh `eg-<12 lowercase hex digits>` alias and a UTC expiry within eight hours. With the service dependencies installed, run the first command to review the local plan, then supply its digest to run the loopback and handler fixtures.
+
+```sh
+python3 scripts/scenario.py write-lifecycle --run "$RUN" --expires-at "$EXPIRES_AT"
+python3 scripts/scenario.py write-lifecycle --run "$RUN" --expires-at "$EXPIRES_AT" \
+  --apply --plan-sha256 "$REVIEWED_WORKLOAD_SHA"
+```
+
+Run `eg-0ab8f2f12d56` committed one write despite a lost response and concurrent retries. Changed and expired approvals were refused. The blocked subject got 403 with unchanged and fresh fixture tokens and on the direct Records call. The control route returned 200 and the blocked calls forwarded zero requests. The synthetic inventory moved from one orphaned route, two stale grants and one stale group link to zero findings while preserving the control grant. The comparison uses the source snapshot timestamp so the fixture can be replayed after its sample grants expire.
+
+The local journal retains the plan, three hashed source receipts and verified scratch cleanup under `evidence/local-write-lifecycle-<run>/`. An invalid plan digest was refused before the journal was created, and a repeat with the completed alias was refused. The run used no Azure resources. Live approval issuance, directory changes and fresh cloud session checks remain open.
+
 ## Collect the operator inventory
 
 1. Start with the approved route contract, ownership register and identity grant approvals. Include each route, expected owner, delegated approval expiry, entitlement sponsor, client, principal and permission. Use stable IDs from the approved systems.

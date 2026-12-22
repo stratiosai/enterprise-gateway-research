@@ -14,6 +14,7 @@ import network_run
 import protected_run
 from scenario import utc
 import workload_plan
+import write_lifecycle
 
 
 RUN = "eg-0123456789ab"
@@ -146,3 +147,24 @@ class WorkloadPlanTest(unittest.TestCase):
         self.assertEqual(json.loads(approved.read_text()), {})
         with self.assertRaisesRegex(ValueError, "changed after workload review"):
             workload_plan.snapshot_input(journal, plan, "sample", self.inputs)
+
+    def test_failed_local_write_keeps_the_plan_and_cleans_scratch(self):
+        journal = self.root / "local-write-lifecycle"
+        journal.mkdir(mode=0o700)
+        source = write_lifecycle.FIXTURE.read_bytes()
+        approved = write_lifecycle.plan(RUN, self.binding["expires_at"], source)
+        workdirs = []
+
+        def fail(path):
+            workdirs.append(path.parent)
+            path.write_text("interrupted")
+            raise RuntimeError("fixture failure")
+
+        with patch("write_replay.replay", side_effect=fail):
+            with self.assertRaisesRegex(RuntimeError, "fixture failure"):
+                write_lifecycle.execute(journal, approved, source)
+        self.assertEqual(len(workdirs), 1)
+        self.assertFalse(workdirs[0].exists())
+        self.assertFalse((journal / "complete.json").exists())
+        self.assertTrue(json.loads((journal / "cleanup.json").read_text())["scratch_removed"])
+        self.assertEqual(json.loads((journal / "plan.json").read_text()), approved)

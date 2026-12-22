@@ -308,6 +308,9 @@ def main():
     if sys.argv[1:2] == ["network-private"]:
         from network_run import main as network_private
         return network_private(sys.argv[2:])
+    if sys.argv[1:2] == ["write-lifecycle"]:
+        from write_lifecycle import main as write_lifecycle
+        return write_lifecycle(sys.argv[2:])
     if sys.argv[1:2] == ["cleanup-inventory"]:
         from cleanup_inventory import main as cleanup_inventory
         return cleanup_inventory(sys.argv[2:])
