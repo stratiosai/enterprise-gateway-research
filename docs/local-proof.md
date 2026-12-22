@@ -324,7 +324,7 @@ The packet includes the 19 indexed evidence files and seven journal files. The t
 
 Run `bash scripts/check-terraform.sh` to exercise the mocked Terraform plans. The suite includes the disposable budget and Free API Center roots and the reusable API Center module. It checks that the budget belongs to the exact disposable group, the notification base cannot be changed, and the Free catalog root rejects a different lease. The stage review also requires the Free tier, correct region and run tags, and no catalog managed identity.
 
-On December 22, Terraform 1.15.7 verified **58 mocked tests across 15 roots** using a local provider mirror. The stricter stage review also accepted the archived Terraform plan for the single Free catalog in run `eg-39d6241dad69`. No Azure calls or deployments were made. A fresh live run under the revised runner remains open.
+On December 22, Terraform 1.15.7 verified **58 mocked tests across 15 roots** using a local provider mirror. The stricter stage review also accepted the archived Terraform plan for the single Free catalog in run `eg-39d6241dad69`. No Azure calls or deployments were made. Linux CI also passed all 58 mocked Terraform tests and 381 Python tests after the disposable roots recorded Linux provider checksums. A fresh live run under the revised runner remains open. [Linux validation](https://github.com/stratiosai/enterprise-gateway-research/actions/runs/51076009352)
 
 ## Offline Free API Center command chain
 
