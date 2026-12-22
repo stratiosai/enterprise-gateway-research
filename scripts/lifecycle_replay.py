@@ -79,10 +79,7 @@ def request(app, path, token, *, payload=None, gateway=None):
     return status[0], json.loads(response) if response else None
 
 
-def replay(work):
-    tenant, catalog, records, client, gateway_client, gateway_oid, departing, control = (
-        str(uuid4()) for _ in range(8)
-    )
+def local_token_issuer(tenant, key_id):
     issued = utc()
     expiry = issued + timedelta(minutes=10)
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
@@ -92,13 +89,21 @@ def replay(work):
         return jwt.encode(
             {"aud": audience, "iss": issuer, "tid": tenant, "sub": subject, "oid": subject, "azp": caller,
              "ver": "2.0", "iat": issued, "nbf": issued, "exp": expiry, **claims},
-            key, algorithm="RS256", headers={"kid": "local-lifecycle"},
+            key, algorithm="RS256", headers={"kid": key_id},
         )
+
+    return token, SimpleNamespace(get_signing_key_from_jwt=lambda _: key.public_key())
+
+
+def replay(work):
+    tenant, catalog, records, client, gateway_client, gateway_oid, departing, control = (
+        str(uuid4()) for _ in range(8)
+    )
+    token, local_key_source = local_token_issuer(tenant, "local-lifecycle")
 
     catalog_verify = DelegatedTokens(tenant, catalog, client, "Catalog.Invoke")
     records_verify = DelegatedTokens(tenant, records, catalog, "Records.Read")
     gateway_verify = GatewayTokens(tenant, catalog, gateway_client, gateway_oid)
-    local_key_source = SimpleNamespace(get_signing_key_from_jwt=lambda _: key.public_key())
     for verifier in (catalog_verify, records_verify, gateway_verify):
         verifier.keys = local_key_source
     gateway = token(gateway_oid, catalog, gateway_client, idtyp="app", roles=["Gateway.Forward"])

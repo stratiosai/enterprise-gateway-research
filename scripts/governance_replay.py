@@ -1,6 +1,7 @@
 """Review a synthetic publication, then verify its policy, discovery and catalog lifecycle."""
 
 from copy import deepcopy
+from secrets import token_urlsafe
 from urllib.parse import urlsplit
 from uuid import NAMESPACE_URL, uuid5
 
@@ -176,6 +177,74 @@ def catalog_lifecycle(run, promotion, baseline, updated):
             "observations": "synthetic_source_and_catalog", "reader_and_invocation_verified": False}
 
 
+def catalog_access(run, work, promotion):
+    from lifecycle_replay import READ, local_token_issuer, request
+    from services.catalog_mcp.app import create_app as catalog_app
+    from services.records.app import Decisions, create_app as records_app
+    from services.shared.entra import DelegatedTokens, Forbidden, GatewayTokens, Unauthorized
+
+    route = next(route for route in promotion["routes"] if route["kind"] == "mcp")
+    auth = route["authorization"]
+    reader, excluded, discovery_audience, gateway_client, gateway_subject = (
+        fixture_id(run + "/" + label) for label in ("reader", "excluded", "directory", "gateway-client", "gateway")
+    )
+    client, = auth["clients"]
+    tenant, runtime_audience, downstream_audience = (auth[key] for key in ("tenant", "audience", "downstream_audience"))
+    mint, keys = local_token_issuer(tenant, "local-governance")
+    discover = DelegatedTokens(tenant, discovery_audience, client, "Catalog.Read", role="Catalog.Reader")
+    invoke = DelegatedTokens(tenant, runtime_audience, client, "Catalog.Invoke")
+    forward = GatewayTokens(tenant, runtime_audience, gateway_client, gateway_subject)
+    records = DelegatedTokens(tenant, downstream_audience, runtime_audience, "Records.Read")
+    for verifier in (discover, invoke, forward, records):
+        verifier.keys = keys
+
+    metadata, = promotion_metadata(promotion)["assets"].values()
+    visible = {key: metadata[key] for key in ("endpoint", "owner", "support")}
+
+    def lookup(token):
+        try:
+            discover.verify("Bearer " + token)
+        except (Unauthorized, Forbidden):
+            return 403, {}
+        return 200, visible
+
+    reader_token = mint(reader, discovery_audience, client, scp="Catalog.Read", roles=["Catalog.Reader"])
+    excluded_token = mint(excluded, discovery_audience, client, scp="Catalog.Read")
+    runtime_read_only = mint(reader, runtime_audience, client, scp="Catalog.Read")
+    runtime_allowed = mint(reader, runtime_audience, client, scp="Catalog.Invoke")
+    backend_token = mint(reader, downstream_audience, runtime_audience, scp="Records.Read")
+    gateway_token = mint(gateway_subject, runtime_audience, gateway_client, roles=["Gateway.Forward"], idtyp="app")
+    ledger = Decisions(work / "catalog-access.sqlite3")
+    origin = records_app(records.verify, reader, excluded, ledger, token_urlsafe(32))
+    downstream_attempts = []
+
+    def local_read(assertion):
+        if assertion != runtime_allowed:
+            raise ValueError("unexpected identity reached the local Records adapter")
+        downstream_attempts.append(reader)
+        status, row = request(origin, "/records/R", backend_token)
+        if status != 200:
+            raise ValueError("the permitted fixture caller did not reach its Records decision")
+        return row["record"], row["request_id"]
+
+    runtime = catalog_app(invoke.verify, local_read, verify_gateway=forward.verify)
+    if lookup(reader_token) != (200, visible) or lookup(excluded_token) != (403, {}):
+        raise ValueError("fixture catalog visibility did not follow the reader grant")
+    wrong_audience = request(runtime, "/mcp", reader_token, payload=READ, gateway=gateway_token)
+    missing_scope = request(runtime, "/mcp", runtime_read_only, payload=READ, gateway=gateway_token)
+    if wrong_audience != (401, None) or missing_scope != (403, None) or downstream_attempts:
+        raise ValueError("catalog-only access reached the protected tool or its origin")
+    status, result = request(runtime, "/mcp", runtime_allowed, payload=READ, gateway=gateway_token)
+    if (status != 200 or result["result"].get("isError")
+            or len(downstream_attempts) != 1 or ledger.counts() != {"attempted": 1, "completed": 1}):
+        raise ValueError("the separate invocation grant did not allow exactly one protected read")
+    return {"discovery_model": "synthetic_catalog_reader_role", "discovered": visible,
+            "catalog_reader_http": 200, "excluded_reader_http": 403, "catalog_token_at_runtime_http": wrong_audience[0],
+            "runtime_token_without_invoke_scope_http": missing_scope[0], "authorized_invocation_http": status,
+            "denied_backend_invocations": 0, "authorized_backend_invocations": len(downstream_attempts),
+            "records_decisions": ledger.counts(), "cloud_evidence": False}
+
+
 def main(argv):
     def prepare(args):
         run = args.run
@@ -189,9 +258,14 @@ def main(argv):
                                        ("publication", "policy", "discovery", "catalog"),
                                        promotion_sha256=publish.digest(promotion),
                                        policy_sha256=guard_policy.sha256(baseline),
-                                       updated_policy_sha256=guard_policy.sha256(updated))
+                                       updated_policy_sha256=guard_policy.sha256(updated),
+                                       catalog_access_fixture=True)
+
+        def catalog(work):
+            return catalog_lifecycle(run, promotion, baseline, updated) | {"local_access": catalog_access(run, work, promotion)}
+
         actions = (lambda _: publication(manifest, registry, promotion), lambda _: policy_controls(baseline, updated),
-                   lambda _: discovery(promotion), lambda _: catalog_lifecycle(run, promotion, baseline, updated))
+                   lambda _: discovery(promotion), catalog)
         return approved, tuple(zip(NAMES, actions, strict=True))
 
     return local_scenario.main(argv, scenario="governance", names=NAMES, prepare=prepare)

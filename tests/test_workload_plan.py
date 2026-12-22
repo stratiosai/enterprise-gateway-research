@@ -10,6 +10,7 @@ from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import catalog_run
+import governance_replay
 import local_scenario
 import network_run
 import protected_run
@@ -387,6 +388,17 @@ class WorkloadPlanTest(unittest.TestCase):
         self.assertFalse((journal / "complete.json").exists())
         self.assertTrue(json.loads((journal / "cleanup.json").read_text())["scratch_removed"])
         self.assertEqual(json.loads((journal / "plan.json").read_text()), approved)
+
+    def test_catalog_discovery_is_separate_from_local_runtime_invocation(self):
+        manifest, registry = governance_replay.fixture()
+        promotion = governance_replay.publish.proposal(manifest, registry)
+        result = governance_replay.catalog_access(RUN, self.root, promotion)
+        self.assertEqual((result["catalog_reader_http"], result["excluded_reader_http"]), (200, 403))
+        self.assertEqual((result["catalog_token_at_runtime_http"], result["runtime_token_without_invoke_scope_http"]),
+                         (401, 403))
+        self.assertEqual((result["denied_backend_invocations"], result["authorized_backend_invocations"]), (0, 1))
+        self.assertEqual(result["records_decisions"], {"attempted": 1, "completed": 1})
+        self.assertFalse(result["cloud_evidence"])
 
     def test_local_evidence_rehash_refuses_tampering_and_links(self):
         journal = self.root / "local-governance"

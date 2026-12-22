@@ -123,3 +123,11 @@ python3 scripts/scenario.py governance --run "$RUN" --verify-evidence \
 Run `eg-04f3b1d3787f` used the existing manifest, policy, discovery and API Center verifiers. The fixture refused a cross-team backend, expanded callers, missing inheritance, unrecognized policy drift, an unapproved tool and a changed tool schema. Synthetic APIM and API Center observations matched revisions 1 and 2 and the rollback to revision 1. The catalog check detected the stale advertised route and verified its removal while retaining the control asset.
 
 The run saved four verified evidence files under `evidence/local-governance-<run>/` and removed its scratch directory. It used no Azure resources. Live team permissions, API Center reader access, protected invocation, and actual source and catalog rollout remain separate acceptance work.
+
+### Verify catalog discovery and invocation separately
+
+The local `governance` scenario now checks the catalog and runtime permissions in the same replay. The discovery fixture models a catalog reader role. Its approved reader can see the endpoint, owner and support queue, while the excluded reader receives HTTP 403. The published endpoint and ownership come from the reviewed manifest.
+
+The same user's catalog-only token receives HTTP 401 from the local Catalog runtime. A token for the runtime audience without `Catalog.Invoke` receives HTTP 403. Neither request reaches Records. With the separate invocation scope and the dedicated gateway credential, the request returns HTTP 200 and creates exactly one completed Records decision. The tests use local signed tokens and the actual Catalog and Records handlers. The Records exchange is simulated locally. Azure API Center portal RBAC, live APIM policy and the live downstream token exchange still need evidence.
+
+Run `eg-44cb83d906e4` passed the four-step governance rehearsal and reverified all four saved files. The access results are in the `local_access` section of `catalog.json`. The complete receipt verified scratch removal and zero Azure resources created.
