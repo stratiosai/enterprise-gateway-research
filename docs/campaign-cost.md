@@ -7,12 +7,14 @@ python3 scripts/campaign_cost.py --out "$PRIVATE_COST_RECEIPT" \
   --next-estimate-usd 8.53
 ```
 
-The optional estimate is the projected cost of the next scenario. Refresh it before deployment. The command reads the Cost Management ActualCost query for the exact resource groups in the campaign ledger. It records the per-run estimate, outstanding reservation, latest posted cost and teardown receipt time. Azure can post usage after resources are removed. [Cost Management Query API](https://learn.microsoft.com/en-us/rest/api/cost-management/query/usage) · [Azure billing data latency](https://learn.microsoft.com/en-us/azure/cost-management-billing/costs/manage-automation#data-latency-and-rate-limits)
+The optional estimate is the projected cost of the next scenario. Refresh it before deployment. The command reads the Cost Management ActualCost query for the exact resource groups in the campaign ledger. It includes verified Free API Center attempts even without a paid reservation. It records the per-run estimate, outstanding reservation, latest posted cost, the bound tenant and subscription, and teardown receipt time. Azure can post usage after resources are removed. [Cost Management Query API](https://learn.microsoft.com/en-us/rest/api/cost-management/query/usage) · [Azure billing data latency](https://learn.microsoft.com/en-us/azure/cost-management-billing/costs/manage-automation#data-latency-and-rate-limits)
 
 | Report field | How to read it |
 |---|---|
 | `posted_pre_tax_usd` | The amount Azure currently reports before tax for the selected groups. A null per-run `posted_usd` means Azure returned no cost row for that group. |
-| `active_estimated_usd` | The estimates associated with runs that lack a verified teardown receipt. |
+| `active_estimated_usd` | The estimates associated with runs that lack a verified teardown receipt. A $0 estimate can still have an open run. |
+| `groups_without_verified_teardown` | The count of groups in the report that still need a verified teardown receipt. |
+| `runs.<alias>.estimate_basis` | Either a reviewed reservation or the $0 estimate for a Free API Center attempt. The posted row remains independent of the estimate. |
 | `notification_levels_usd` | USD $25, $50, and $100 email notifications for each disposable resource group. |
 | `next_estimate.usd` | The current estimate for the next deployment under review. |
 | `verified_teardown_utc` | The timestamp on the run's receipt for absent group and empty Terraform state. |

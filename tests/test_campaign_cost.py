@@ -37,7 +37,7 @@ class CampaignCostTest(TestCase):
     def make_run(self, root, alias, usd):
         directory = root / alias
         directory.mkdir(mode=0o700)
-        write_once(directory / "binding.json", {"run": alias, "subscription_id": "approved-sub"})
+        write_once(directory / "binding.json", {"run": alias, "subscription_id": "approved-sub", "tenant_id": "approved-tenant"})
         write_once(directory / "apply-started.json", {"utc": self.now.isoformat()})
         write_once(directory / "cost-binding.json", {"reserved_usd": usd})
         return directory
@@ -73,3 +73,32 @@ class CampaignCostTest(TestCase):
                 report = campaign_report(root, self.now, query=lambda *_: {})
             self.assertIsNone(report["posted_pre_tax_usd"])
             self.assertEqual(report["groups_with_posted_cost"], 0)
+
+    def test_free_catalog_is_queried_with_no_reservation_and_keeps_unknown_cost_pending(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            run = self.make_run(root, self.alias, "0")
+            (run / "cost-binding.json").unlink()
+            reviewed = {"sha256": "b" * 64, "utc": self.now.isoformat()}
+            write_once(run / "catalog-free.started.json", reviewed)
+            write_once(run / "catalog-free.applied.json", reviewed | {"stage": "catalog-free",
+                                                                       "creates": ["azapi_resource.catalog"]})
+            write_once(run / "catalog-deployment-fixture.started.json", {"run": self.alias, "utc": self.now.isoformat()})
+
+            def verify_scope(binding, groups, start, end):
+                self.assertEqual(groups, {self.group})
+                return {}
+
+            with patch("campaign_cost.federation_boundary"):
+                pending = campaign_report(root, self.now, query=verify_scope)
+                write_once(run / "cleanup.json", {"group_absent": True, "state_empty": True, "utc": self.now.isoformat()})
+                posted = campaign_report(root, self.now, query=lambda *_: {self.group: Decimal("0.03")})
+            self.assertEqual(pending["groups_without_verified_teardown"], 1)
+            self.assertEqual(pending["active_estimated_usd"], "0.00")
+            self.assertIsNone(pending["runs"][self.alias]["posted_usd"])
+            line = posted["runs"][self.alias]
+            self.assertEqual(posted["groups_without_verified_teardown"], 0)
+            self.assertEqual((line["estimate_basis"], line["estimate_usd"], line["posted_usd"]),
+                             ("api_center_free", "0.00", "0.03"))
+            self.assertEqual(line["tenant_id"], "approved-tenant")
+            self.assertEqual(line["subscription_id"], "approved-sub")

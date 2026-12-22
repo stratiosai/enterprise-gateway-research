@@ -207,6 +207,7 @@ Start at the first unchecked, executable task below. Build and demonstrate the s
   - [x] Add plan-first test-only replay for fully staged protected-read, private-network and Free API Center runs. Verify locally that it binds the original stage receipts and inputs, rejects missing or changed stages, and passes no deployment callback. [Test a staged workload](#test-an-already-staged-workload)
   - [x] Report named assertions and outstanding checks for each reviewed compound archive. Reject unmatched protected-read rows in every required request source and reverify the original 26-file reviewer packet. [Workload evidence review](#review-a-workload-plan-and-read-its-closeout)
   - [x] Serialize compound apply, staged replay, evidence resume and scoped cleanup for an immutable run alias. Verify locally that an active child retains the locks after parent loss and that a different workload cannot take over the alias. [Interruption rehearsal](docs/local-proof.md#rehearse-compound-workload-interruption)
+  - [x] Include zero-estimate Free API Center attempts in billing reconciliation. Verify locally that all seven saved catalog groups are eligible for the next billing read, zero and pending posted costs remain distinct, and closeout rejects a mismatched tenant or subscription. [Campaign cost report](docs/campaign-cost.md)
   - [ ] Verify the three guarded resume commands and the scoped teardown checkpoint against interrupted live collection after deployment is authorized. Keep the owning milestone's Azure runtime, tenant and independent review gates open.
 
 **Done when** A retrieves the expected synthetic value, B can use the same tool but cannot retrieve it, a forbidden tool yields zero upstream invocations and every decision has a trusted issuer, principal and record outcome or verified stopping point. Keep this case as the regression test for every milestone.
@@ -454,7 +455,7 @@ python3 scripts/scenario.py workload-closeout --run "$RUN" --scenario protected-
   --cost-receipt "$PRIVATE_COST_RECEIPT"
 ```
 
-Closeout reads the workload approval and verified teardown from the same run. Supply a saved [campaign cost report](docs/campaign-cost.md) to add posted cost when the report covers this run. A blank cost leaves delayed charges with the recorded owner. This command performs no Azure operations. A prior run without a workload approval continues to use its original teardown and cost receipts.
+Closeout reads the workload approval and verified teardown from the same run. Supply a saved [campaign cost report](docs/campaign-cost.md) to add posted cost when the report covers this run. Closeout distinguishes a pending billing row from a reported zero charge. New billing reports also bind the tenant and subscription. A blank cost leaves delayed charges with the recorded owner. This command performs no Azure operations. A prior run without a workload approval continues to use its original teardown and cost receipts.
 
 If an approved run stops before teardown, the explicit recovery command uses the existing scoped destroy runner and verifies its receipt. This command acts on Azure and requires the same approved lab credentials as the original run.
 

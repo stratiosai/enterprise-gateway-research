@@ -230,16 +230,26 @@ def report(directory, scenario, cost_receipt=None):
     verify_subject_cleanup(directory)
     result = closeout(plan, journal) | {"run": plan["run"], "teardown_verified": True,
                                        "teardown_utc": teardown["utc"], "cost_observed_at": None,
+                                       "cost_status": "cost_receipt_not_supplied",
                                        "evidence_index_present": (journal / "evidence.json").is_file()}
     if cost_receipt is not None:
         bill = read(cost_receipt)
-        line = bill["runs"][plan["run"]]
+        line = bill["runs"].get(plan["run"])
+        if line is None:
+            raise ValueError("billing receipt does not include this workload run")
+        target_fields = {"tenant_id", "subscription_id"}
+        target = target_fields.intersection(line)
+        posted = line["posted_usd"]
         if (bill["currency"] != "USD" or bill["invoice_status"] != "posted_cost_only"
                 or line["verified_teardown_utc"] != teardown["utc"]
                 or lab_cost.number(line["estimate_usd"]) != lab_cost.number(plan["estimated_usd"])
-                or lab_cost.timestamp(bill["observed_at"]) < lab_cost.timestamp(teardown["utc"])):
+                or lab_cost.timestamp(bill["observed_at"]) < lab_cost.timestamp(teardown["utc"])
+                or (target and (target != target_fields or any(line[key] != plan[key] for key in target)))
+                or (posted is not None and (not isinstance(posted, str) or not re.fullmatch(r"-?[0-9]+\.[0-9]{2}", posted)))):
             raise ValueError("billing receipt does not match the closed workload")
-        result.update(actual_cost_usd=line["posted_usd"], cost_observed_at=bill["observed_at"])
+        result.update(actual_cost_usd=posted, cost_observed_at=bill["observed_at"],
+                      cost_scope="target_and_teardown" if target else "run_and_teardown",
+                      cost_status="pending_posted_row" if posted is None else "posted_before_tax")
     return result
 
 

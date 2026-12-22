@@ -9,7 +9,7 @@ from pathlib import Path
 import re
 
 import lab_cost
-from protected_stage import campaign_reservations, federation_boundary
+from protected_stage import CATALOG_FREE_ADDRESSES, campaign_reservations, federation_boundary
 from scenario import BUDGET_THRESHOLDS, RUNS, az, read, run_lock, utc, verify_account, write_once
 
 QUERY_API = "2023-03-01"
@@ -55,10 +55,46 @@ def subscription_cost(binding, groups, start, end):
     return posted_amounts(response, groups)
 
 
+def billable_runs(root):
+    reservations = campaign_reservations(root)
+    free_catalogs = set()
+    for marker in root.glob("eg-*/catalog-free.started.json"):
+        directory = marker.parent
+        if directory.name in reservations:
+            continue
+        started = read(marker)
+        fixture = directory / "catalog-deployment-fixture.started.json"
+        if (not re.fullmatch(r"[a-f0-9]{64}", started["sha256"])
+                or any(path.name not in {"apply-started.json", marker.name, fixture.name}
+                       for path in directory.glob("*.started.json"))
+                or any(path.name != "catalog-free.applied.json" for path in directory.glob("*.applied.json"))):
+            raise ValueError("unpriced catalog run has activity outside the Free catalog profile")
+        budget_start = read(directory / "apply-started.json")
+        applied = directory / "catalog-free.applied.json"
+        stage_time = lab_cost.timestamp(started["utc"])
+        if stage_time < lab_cost.timestamp(budget_start["utc"]):
+            raise ValueError("catalog stage predates its budget foundation")
+        if applied.is_file():
+            receipt = read(applied)
+            applied_at = lab_cost.timestamp(receipt["utc"])
+            if (receipt["stage"] != "catalog-free" or receipt["sha256"] != started["sha256"]
+                    or applied_at < stage_time or len(receipt["creates"]) != 1
+                    or receipt["creates"][0] not in CATALOG_FREE_ADDRESSES):
+                raise ValueError("catalog apply receipt differs from its original attempt")
+        if fixture.is_file():
+            test = read(fixture)
+            if (applied_at is None or test["run"] != directory.name
+                    or lab_cost.timestamp(test["utc"]) < applied_at):
+                raise ValueError("catalog test is missing its original Free tier apply")
+        reservations[directory.name] = (Decimal("0"), Decimal("0"))
+        free_catalogs.add(directory.name)
+    return reservations, free_catalogs
+
+
 def campaign_report(root, now, *, next_estimate=None, query=subscription_cost):
     runs, scopes = {}, defaultdict(list)
     with run_lock(root / ".campaign"):
-        reservations = campaign_reservations(root)
+        reservations, free_catalogs = billable_runs(root)
         for alias, (estimate, reserved) in reservations.items():
             if not re.fullmatch(r"eg-[0-9a-f]{12}", alias):
                 raise ValueError("unexpected alias in the campaign ledger")
@@ -75,6 +111,8 @@ def campaign_report(root, now, *, next_estimate=None, query=subscription_cost):
             runs[alias] = {
                 "estimate_usd": f"{estimate:.2f}", "reserved_usd": f"{reserved:.2f}",
                 "posted_usd": None, "budget_only_release": estimate != reserved,
+                "subscription_id": binding["subscription_id"], "tenant_id": binding["tenant_id"],
+                "estimate_basis": "api_center_free" if alias in free_catalogs else "reviewed_reservation",
                 "verified_teardown_utc": cleanup["utc"] if (
                     cleanup.get("group_absent") is True and cleanup.get("state_empty") is True
                 ) else None,
@@ -102,6 +140,7 @@ def campaign_report(root, now, *, next_estimate=None, query=subscription_cost):
         "observed_at": now.isoformat(), "query_from": start.isoformat(), "currency": "USD",
         "posted_pre_tax_usd": f"{total:.2f}" if groups_with_cost else None,
         "groups_with_posted_cost": groups_with_cost, "groups_in_ledger": len(runs),
+        "groups_without_verified_teardown": sum(row["verified_teardown_utc"] is None for row in runs.values()),
         "notification_levels_usd": BUDGET_THRESHOLDS, "active_estimated_usd": f"{active_estimate:.2f}",
         "invoice_status": "posted_cost_only", "runs": runs,
     }

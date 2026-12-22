@@ -160,6 +160,20 @@ class WorkloadPlanTest(unittest.TestCase):
                 "runs": {RUN: {"estimate_usd": "0", "posted_usd": "0.07", "verified_teardown_utc": teardown["utc"]}}}
         save(cost, bill)
         self.assertEqual(workload_plan.report(self.run, scenario, cost)["actual_cost_usd"], "0.07")
+        line = bill["runs"][RUN]
+        line.update(posted_usd=None, tenant_id=self.binding["tenant_id"], subscription_id=self.binding["subscription_id"])
+        save(cost, bill)
+        pending = workload_plan.report(self.run, scenario, cost)
+        self.assertEqual((pending["cost_scope"], pending["cost_status"], pending["actual_cost_usd"]),
+                         ("target_and_teardown", "pending_posted_row", None))
+        line["posted_usd"] = "0.00"
+        save(cost, bill)
+        self.assertEqual(workload_plan.report(self.run, scenario, cost)["cost_status"], "posted_before_tax")
+        line["subscription_id"] = "wrong"
+        save(cost, bill)
+        with self.assertRaisesRegex(ValueError, "billing receipt does not match"):
+            workload_plan.report(self.run, scenario, cost)
+        line["subscription_id"] = self.binding["subscription_id"]
         bill["runs"][RUN]["verified_teardown_utc"] = None
         save(cost, bill)
         with self.assertRaisesRegex(ValueError, "billing receipt does not match"):
