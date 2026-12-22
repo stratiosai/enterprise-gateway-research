@@ -270,7 +270,38 @@ def verify_subject_cleanup(directory):
             raise ValueError("disposable subject cleanup is incomplete")
 
 
-def report(directory, scenario, cost_receipt=None):
+
+def verify_compound_closeout(directory, scenario, plan, index_sha, teardown_sha, *, require_recollected=False):
+    from workload_evidence import private, review
+
+    journal = directory / scenario
+    run = plan["run"]
+    started = private(journal / "started.json")
+    if started["run"] != run or started.get("workload_plan_sha256") != plan["plan_sha256"]:
+        raise ValueError("evidence belongs to an attempt without the original outer workload approval")
+    observed = review(run, scenario, index_sha, teardown_sha)
+    resume_mode = None
+    receipt = journal / "resume-completed.json"
+    if receipt.exists() or receipt.is_symlink():
+        resume = private(receipt)
+        teardown_started = private(journal / "teardown-started.json")
+        mode = resume["mode"]
+        if (resume["run"] != run or resume["attempt"] != started["attempt"]
+                or resume["workload_plan_sha256"] != plan["plan_sha256"] or resume["index_sha256"] != index_sha
+                or teardown_started["run"] != run or teardown_started["attempt"] != started["attempt"]
+                or mode not in {"reused_index", "collected_saved_sources"}
+                or not lab_cost.timestamp(started["started_utc"]) <= lab_cost.timestamp(resume["utc"])
+                <= lab_cost.timestamp(teardown_started["utc"]) <= lab_cost.timestamp(observed["teardown_utc"])):
+            raise ValueError("resume receipt differs from the approved attempt or teardown order")
+        resume_mode = mode
+    if require_recollected and resume_mode != "collected_saved_sources":
+        raise ValueError("no verified collection-only rebuild for this approved attempt")
+    return {"evidence_verified": True, "indexed_files_verified": observed["indexed_files_verified"],
+            "observed": observed["observed"], "resume_mode": resume_mode}
+
+def report(directory, scenario, cost_receipt=None, *, evidence_pins=None, require_recollected=False):
+    if require_recollected and evidence_pins is None:
+        raise ValueError("reviewed evidence and teardown digests are required")
     journal = directory / scenario
     plan = approved_plan(directory, scenario)
     teardown = read(journal / "teardown.json")
@@ -303,6 +334,9 @@ def report(directory, scenario, cost_receipt=None):
         result.update(actual_cost_usd=posted, cost_observed_at=bill["observed_at"],
                       cost_scope="target_and_teardown" if target else "run_and_teardown",
                       cost_status="pending_posted_row" if posted is None else "posted_before_tax")
+    if evidence_pins is not None:
+        result.update(verify_compound_closeout(directory, scenario, plan, *evidence_pins,
+                                               require_recollected=require_recollected))
     return result
 
 
@@ -348,7 +382,14 @@ def main(argv, *, cleanup=False):
         parser.add_argument("--local-only", action="store_true", help="restore closeout from verified local cleanup receipts")
     else:
         parser.add_argument("--cost-receipt", type=Path, help="saved campaign_cost.py report when available")
+        parser.add_argument("--index-sha256", help="reviewed evidence index digest")
+        parser.add_argument("--teardown-sha256", help="reviewed teardown digest")
+        parser.add_argument("--require-recollected", action="store_true",
+                            help="require evidence collection from a resumed attempt with no existing index")
     args = parser.parse_args(argv)
+    if not cleanup and (bool(args.index_sha256) != bool(args.teardown_sha256)
+                        or (args.require_recollected and not args.index_sha256)):
+        parser.error("provide both independently reviewed digests to verify workload evidence")
     if not re.fullmatch(r"eg-[0-9a-f]{12}", args.run):
         parser.error("invalid run alias")
     try:
@@ -356,7 +397,9 @@ def main(argv, *, cleanup=False):
             from protected_run import child
             result = recover(RUNS / args.run, args.scenario, invoke=child, local_only=args.local_only)
         else:
-            result = report(RUNS / args.run, args.scenario, args.cost_receipt)
+            pins = (args.index_sha256, args.teardown_sha256) if args.index_sha256 else None
+            result = report(RUNS / args.run, args.scenario, args.cost_receipt,
+                            evidence_pins=pins, require_recollected=args.require_recollected)
         print(json.dumps(result))
         return 0
     except KeyboardInterrupt:

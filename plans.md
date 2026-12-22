@@ -212,6 +212,7 @@ Start at the first unchecked, executable task below. Build and demonstrate the s
   - [x] Bind durable protected-read closeout to the original evidence index, cost controls, export approval when saved, and matched teardown. Rehearse lost acknowledgement with the original archive bytes against a local transport and reject a self-consistent replacement archive. [Evidence delivery closeout](infra/lab/protected/README.md#sign-the-delivery-and-teardown-closeout)
   - [x] Add the disposable budget and Free API Center roots and the reusable API Center module to mocked Terraform validation. Recheck the saved Free-tier plan against the exact group, lease tags, tier and identity controls. [Terraform rehearsal](docs/local-proof.md#offline-terraform-validation)
   - [x] Verify local command prerequisites before apply or collection-only resume on all three compound runners. Exercise the public offline preflight and verify that a failed preflight stops before starting an approved run. [Local prerequisites](#check-local-workload-prerequisites)
+  - [x] Verify approval, evidence, resume outcome, optional billing and teardown together through workload closeout. Rehearse a hard stop before indexing and verify that an index rebuilt on resume satisfies the check while a reused or altered receipt does not. [Combined closeout](#review-a-workload-plan-and-read-its-closeout)
   - [ ] Verify the three guarded resume commands and the scoped teardown checkpoint against interrupted live collection after deployment is authorized. Keep the owning milestone's Azure runtime, tenant and independent review gates open.
 
 **Done when** A retrieves the expected synthetic value, B can use the same tool but cannot retrieve it, a forbidden tool yields zero upstream invocations and every decision has a trusted issuer, principal and record outcome or verified stopping point. Keep this case as the regression test for every milestone.
@@ -460,6 +461,15 @@ python3 scripts/scenario.py workload-closeout --run "$RUN" --scenario protected-
 ```
 
 Closeout reads the workload approval and verified teardown from the same run. Supply a saved [campaign cost report](docs/campaign-cost.md) to add posted cost when the report covers this run. Closeout distinguishes a pending billing row from a reported zero charge. New billing reports also bind the tenant and subscription. A blank cost leaves delayed charges with the recorded owner. This command performs no Azure operations. A prior run without a workload approval continues to use its original teardown and cost receipts.
+
+For the next authorized live verification, preserve the reviewed outer plan, original attempt and evidence index, teardown receipts, and any posted-cost readback. Verify them together after closeout.
+
+```sh
+python3 scripts/scenario.py workload-closeout --run "$RUN" --scenario "$SCENARIO" \
+  --index-sha256 "$EXPECTED_INDEX_SHA256" --teardown-sha256 "$EXPECTED_TEARDOWN_SHA256"
+```
+
+Add `--require-recollected` for the interrupted-collection check. It requires a matching resume receipt showing that collection finished from the original saved sources before teardown. A reused index still supports ordinary closeout. Start with the Free API Center profile for the shared approval and closeout check, and verify each other profile on its own disposable run once authorized. Record posted cost separately with `--cost-receipt` when it becomes available. The combined verifier was exercised offline, including a hard stop before indexing.
 
 If an approved run stops before teardown, the explicit recovery command uses the existing scoped destroy runner and verifies its receipt. This command acts on Azure and requires the same approved lab credentials as the original run.
 

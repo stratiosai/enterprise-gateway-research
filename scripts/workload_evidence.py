@@ -176,7 +176,8 @@ def review(run, scenario, index_sha, teardown_sha, *, source_index=None):
                                   "public_access_disabled_403"],
                    "open_checks": ["partner_listener", "approved_public_listener", "streaming_and_reconnect_on_azure"]}
     return {"run": run, "scenario": scenario, "index_sha256": index_sha, "teardown_sha256": teardown_sha,
-            "indexed_files_verified": len(hashes), "teardown_verified": True, "observed": detail,
+            "indexed_files_verified": len(hashes), "teardown_verified": True, "teardown_utc": teardown["utc"],
+            "observed": detail,
             "index_source": ("original_recovery_journal" if archived_recovery else
                              "reviewed_source_index" if recovering else "original_run_journal"),
             "azure_collection_performed": False}

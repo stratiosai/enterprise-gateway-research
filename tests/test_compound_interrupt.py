@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 import signal
 import subprocess
@@ -5,10 +6,12 @@ import sys
 from tempfile import TemporaryDirectory
 from time import monotonic, sleep
 import unittest
+from unittest.mock import patch
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 import scenario
+import workload_evidence
 import workload_plan
 import workload_progress
 
@@ -22,13 +25,17 @@ from datetime import timedelta
 from pathlib import Path
 import signal
 import sys
+import catalog_run
 import protected_run
-from scenario import checkpoint_once, digest, read, utc
+from scenario import checkpoint_once, read, utc
+import workload_evidence
 import workload_plan
 
 root, mode, run, workload = sys.argv[1:]
 root = Path(root)
 protected_run.ROOT = root
+catalog_run.ROOT = workload_evidence.ROOT = root
+catalog_run.RUNS = root
 directory = root / run
 journal = directory / workload
 
@@ -51,7 +58,7 @@ def replay(binding, attempt):
 def collect(binding, attempt, *, invoke):
     path = root / "request.json"
     assert read(path) == {"run": run, "attempt": attempt, "submitted": True}
-    return {path.name: digest(path)}
+    return catalog_run.collect_saved(binding, attempt, invoke=invoke)
 
 signal.signal(signal.SIGTERM, protected_run.interrupt)
 try:
@@ -78,14 +85,26 @@ except KeyboardInterrupt:
 
 PROBE = """
 import json
+import os
 from pathlib import Path
 import signal
 import sys
 from time import sleep
+
+sys.path.insert(0, os.environ["PYTHONPATH"])
+from catalog_run import CHECKPOINTS
+from scenario import checkpoint_once, utc
+
 root, mode, run, attempt = sys.argv[1:]
 root = Path(root)
 with (root / "request.json").open("x") as receipt:
     json.dump({"run": run, "attempt": attempt, "submitted": True}, receipt)
+folder = root / "evidence" / run / f"catalog-deployment-{attempt}"
+folder.mkdir(parents=True, mode=0o700)
+checkpoint_once(root / run / "catalog-deployment-fixture.started.json",
+                {"run": run, "evidence": str(folder.relative_to(root)), "utc": utc().isoformat()})
+for name, outcome in CHECKPOINTS.items():
+    checkpoint_once(folder / name, outcome | {"run": run, "utc": utc().isoformat()})
 if mode in {"submitted", "orphaned"}:
     signal.alarm(8)
     (root / "ready.json").touch()
@@ -139,6 +158,9 @@ class CompoundInterruptTest(unittest.TestCase):
                 while not (self.root / "ready.json").exists() and process.poll() is None and monotonic() < deadline:
                     sleep(0.01)
                 if not (self.root / "ready.json").exists():
+                    if process.poll() is not None:
+                        _, stderr = process.communicate(timeout=2)
+                        self.fail(f"fixture exited before the interruption point for {mode}: {stderr}")
                     self.fail(f"fixture did not reach the interruption point for {mode}")
                 process.send_signal(sig)
                 _, stderr = process.communicate(timeout=10)
@@ -181,7 +203,20 @@ class CompoundInterruptTest(unittest.TestCase):
         self.assertTrue(self.assert_closed()["evidence_index_present"])
         self.assertEqual(scenario.digest(request), original)
         saved = scenario.read(self.journal / "evidence.json")
-        self.assertEqual((saved["attempt"], saved["sha256"]), (started["attempt"], {"request.json": original}))
+        self.assertEqual(saved["attempt"], started["attempt"])
+        self.assertEqual(len(saved["sha256"]), 6)
+        pins = (scenario.digest(self.journal / "evidence.json"), scenario.digest(self.journal / "teardown.json"))
+        with patch.object(workload_evidence, "ROOT", self.root), patch.object(workload_evidence, "RUNS", self.root):
+            result = workload_plan.report(self.directory, WORKLOAD, evidence_pins=pins, require_recollected=True)
+            self.assertEqual((result["resume_mode"], result["indexed_files_verified"]), ("collected_saved_sources", 6))
+            receipt = self.journal / "resume-completed.json"
+            original_resume = scenario.read(receipt)
+            receipt.write_text(json.dumps(original_resume | {"mode": "reused_index"}))
+            with self.assertRaisesRegex(ValueError, "no verified collection-only rebuild"):
+                workload_plan.report(self.directory, WORKLOAD, evidence_pins=pins, require_recollected=True)
+            receipt.write_text(json.dumps(original_resume | {"index_sha256": "0" * 64}))
+            with self.assertRaisesRegex(ValueError, "resume receipt differs"):
+                workload_plan.report(self.directory, WORKLOAD, evidence_pins=pins, require_recollected=True)
         steps = workload_progress.report(self.directory, WORKLOAD)["steps"]
         self.assertEqual([(row["script"], row["mode"]) for row in steps],
                          [("probe.py", "apply"), ("protected_stage.py", "resume")])

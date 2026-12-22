@@ -228,7 +228,8 @@ def execute(binding, journal, *, provision=None, replay=run_replay, invoke=child
                 if preflight != {"run": run, "approval_sha256": export["sha256"], "destination_verified": True}:
                     raise ValueError("durable evidence destination preflight failed")
             index = journal / "evidence.json"
-            if resume and index.exists():
+            existing_index = resume and index.exists()
+            if existing_index:
                 saved = read(evidence_file(journal, index))
                 evidence = saved["sha256"]
                 root = ROOT / "evidence" / run
@@ -241,6 +242,19 @@ def execute(binding, journal, *, provision=None, replay=run_replay, invoke=child
                 collector = resume_collect or collect_replay
                 evidence = collector(binding, attempt, invoke=invoke) if resume else replay(binding, attempt)
                 checkpoint_once(index, {"run": run, "attempt": attempt, "sha256": evidence})
+            if resume and approved_plan_sha256 is not None:
+                receipt = journal / "resume-completed.json"
+                confirmation = {"run": run, "attempt": attempt, "workload_plan_sha256": approved_plan_sha256,
+                                "index_sha256": digest(index)}
+                if receipt.exists() or receipt.is_symlink():
+                    prior_resume = read(evidence_file(journal, receipt))
+                    if any(prior_resume[key] != value for key, value in confirmation.items()):
+                        raise ValueError("resume completion differs from the original approved attempt")
+                else:
+                    checkpoint_once(receipt, confirmation | {
+                        "mode": "reused_index" if existing_index else "collected_saved_sources",
+                        "utc": utc().isoformat(),
+                    })
             if export:
                 delivery = journal / "durable-export.json"
                 receipt = (read(evidence_file(journal, delivery)) if delivery.exists() else

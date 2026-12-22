@@ -157,7 +157,11 @@ class FreeCatalogWorkflowTest(TestCase):
                     report = campaign_cost.campaign_report(runs, utc(), query=lambda *_: {"rg-" + RUN: Decimal("0.01")})
                 checkpoint_once(invoices, report)
                 closeout = command("workload-closeout", "--scenario", "catalog-deployment", "--run", RUN,
-                                   "--cost-receipt", str(invoices))
+                                   "--cost-receipt", str(invoices),
+                                   "--index-sha256", digest(journal / "evidence.json"),
+                                   "--teardown-sha256", digest(journal / "teardown.json"))
+                self.assertTrue(closeout["evidence_verified"])
+                self.assertIsNone(closeout["resume_mode"])
                 self.assertEqual((closeout["estimated_usd"], closeout["actual_cost_usd"], closeout["cost_scope"]),
                                  ("0", "0.01", "target_and_teardown"))
                 self.assertEqual(closeout["residual_cost_owner"], "Lab Platform")
