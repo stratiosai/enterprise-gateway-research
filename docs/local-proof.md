@@ -371,6 +371,7 @@ The rehearsal uses the compound executor, approval and attempt checks, subproces
 | Provision finished, before submitting a request | A termination signal exits the runner with status 130, removes the fixture resource, saves teardown and creates no request receipt. |
 | Request submitted, while its subprocess is waiting | A termination signal interrupts and reaps the child, retains the submitted request receipt, completes teardown and leaves the evidence index absent. |
 | Request submitted and exited, before collection | A hard stop leaves the original approval, attempt and request on disk. Collection-only resume uses the same run and attempt, keeps the request digest unchanged, creates the evidence index and verifies teardown. |
+| Parent killed while its probe remains active | The probe keeps the compound and scenario locks until it exits. A second apply or recovery cannot acquire those locks. After the probe exits, collection-only resume can use the original request. The run alias stays assigned to the original scenario. |
 
 This checks how the runner responds to process interruption. The interrupted-run check against deployed Azure services remains open.
 

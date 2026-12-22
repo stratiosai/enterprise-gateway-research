@@ -10,7 +10,7 @@ import sys
 
 from protected_run import child, evidence_file, execute, interrupt, lease_limit, review_digest
 from protected_stage import CATALOG_FREE_ADDRESSES
-from scenario import BUDGET_AMOUNT_USD, BUDGET_THRESHOLDS, ROOT, RUNS, digest, lab_cost, read, run_lock, utc, write_once
+from scenario import BUDGET_AMOUNT_USD, BUDGET_THRESHOLDS, ROOT, RUNS, digest, lab_cost, read, utc, write_once
 from workload_evidence import catalog, private
 import workload_plan
 
@@ -125,7 +125,7 @@ def main(argv):
             raise ValueError("run binding mismatch")
         lease_limit(binding, 1)
         if args.resume_evidence:
-            with run_lock(journal):
+            with workload_plan.compound_lock(journal):
                 plan = workload_plan.resume_plan(directory, "catalog-deployment", binding, "api-center-free")
                 result = execute(binding, journal, resume=True, resume_collect=collect_saved,
                                  approved_plan_sha256=plan["plan_sha256"])
@@ -146,7 +146,7 @@ def main(argv):
         if not args.apply:
             print(json.dumps(plan))
             return 0
-        with run_lock(journal):
+        with workload_plan.compound_lock(journal):
             if (directory / "catalog-deployment-fixture.started.json").exists():
                 raise ValueError("the catalog test was already attempted in this run")
             provision_workload = None

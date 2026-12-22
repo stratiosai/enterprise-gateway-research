@@ -14,7 +14,7 @@ from protected_stage import (
     EDGE_STAGE, NETWORK_PROFILE, NETWORK_STAGES, federation_boundary, outputs, verify_network_client,
     verify_network_client_cost,
 )
-from scenario import ROOT, RUNS, checkpoint_once, digest, lab_cost, read, run_lock, utc, write_once
+from scenario import ROOT, RUNS, checkpoint_once, digest, lab_cost, read, utc, write_once
 from workload_evidence import network_observations, private
 import workload_plan
 
@@ -118,7 +118,7 @@ def main(argv):
             raise ValueError("run binding mismatch")
         federation_boundary(binding)
         if args.resume_evidence:
-            with run_lock(journal):
+            with workload_plan.compound_lock(journal):
                 plan = workload_plan.resume_plan(directory, "network-private", binding, NETWORK_PROFILE)
                 result = execute(binding, journal, resume=True, resume_collect=collect_saved,
                                  approved_plan_sha256=plan["plan_sha256"])
@@ -141,7 +141,7 @@ def main(argv):
         if not args.apply:
             print(json.dumps(plan))
             return 0
-        with run_lock(journal):
+        with workload_plan.compound_lock(journal):
             provision = None
             if args.replay_only:
                 workload_plan.record_replay(journal, plan, directory, binding, NETWORK_STAGES, {},

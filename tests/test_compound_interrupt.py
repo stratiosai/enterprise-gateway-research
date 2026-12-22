@@ -23,7 +23,7 @@ from pathlib import Path
 import signal
 import sys
 import protected_run
-from scenario import checkpoint_once, digest, read, run_lock, utc
+from scenario import checkpoint_once, digest, read, utc
 import workload_plan
 
 root, mode, run, workload = sys.argv[1:]
@@ -55,7 +55,7 @@ def collect(binding, attempt, *, invoke):
 
 signal.signal(signal.SIGTERM, protected_run.interrupt)
 try:
-    with run_lock(journal):
+    with workload_plan.compound_lock(journal):
         if mode == "resume":
             binding = read(directory / "binding.json")
             plan = workload_plan.resume_plan(directory, workload, binding, "api-center-free")
@@ -81,15 +81,16 @@ import json
 from pathlib import Path
 import signal
 import sys
+from time import sleep
 root, mode, run, attempt = sys.argv[1:]
 root = Path(root)
 with (root / "request.json").open("x") as receipt:
     json.dump({"run": run, "attempt": attempt, "submitted": True}, receipt)
-if mode == "submitted":
+if mode in {"submitted", "orphaned"}:
     signal.alarm(8)
     (root / "ready.json").touch()
-    while True:
-        signal.pause()
+    while not (root / "release.json").exists():
+        sleep(0.01)
 print("{}")
 """
 
@@ -184,3 +185,31 @@ class CompoundInterruptTest(unittest.TestCase):
         steps = workload_progress.report(self.directory, WORKLOAD)["steps"]
         self.assertEqual([(row["script"], row["mode"]) for row in steps],
                          [("probe.py", "apply"), ("protected_stage.py", "resume")])
+
+    def test_orphaned_probe_keeps_the_run_lock_until_it_exits(self):
+        with self.run_fixture("orphaned") as process:
+            try:
+                deadline = monotonic() + 5
+                while not (self.root / "ready.json").exists():
+                    self.assertIsNone(process.poll())
+                    self.assertLess(monotonic(), deadline, "fixture did not submit the request")
+                    sleep(0.01)
+                process.kill()
+                self.assertEqual(process.wait(timeout=2), -signal.SIGKILL)
+                with self.assertRaisesRegex(ValueError, "operator holds this run lock"):
+                    with workload_plan.compound_lock(self.journal):
+                        self.fail("recovery overlapped the existing probe")
+            finally:
+                (self.root / "release.json").touch()
+                if process.poll() is None:
+                    process.kill()
+                process.communicate(timeout=10)
+        with workload_plan.compound_lock(self.journal):
+            self.assertTrue((self.root / "request.json").is_file())
+        with self.assertRaisesRegex(ValueError, "already belongs to the catalog-deployment workload"):
+            with workload_plan.compound_lock(self.directory / "network-private"):
+                self.fail("another scenario reused the same run alias")
+        with self.run_fixture("resume") as process:
+            _, stderr = process.communicate(timeout=10)
+            self.assertEqual(process.returncode, 0, stderr)
+        self.assertTrue(self.assert_closed()["evidence_index_present"])

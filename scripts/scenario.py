@@ -86,7 +86,7 @@ def run_lock(directory):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as error:
             raise ValueError("another operator holds this run lock") from error
-        yield
+        yield lock.fileno()
 
 
 def verify_account(manifest, account):

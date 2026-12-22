@@ -1,6 +1,8 @@
 """Bind compound scenario execution to a locally reviewed plan."""
 
 import argparse
+from contextlib import contextmanager
+from contextvars import ContextVar
 from hashlib import sha256
 import json
 import os
@@ -14,6 +16,7 @@ from receipt_signatures import bounded_file, unique_json
 from scenario import BUDGET_AMOUNT_USD, BUDGET_THRESHOLDS, RUNS, checkpoint_once, guid, lab_cost, read, run_lock, utc
 
 SCENARIOS = ("protected-read", "network-private", "catalog-deployment")
+CHILD_RUN_LOCKS = ContextVar("compound_child_run_locks", default=())
 
 
 def arguments(parser):
@@ -22,6 +25,30 @@ def arguments(parser):
     parser.add_argument("--apply", action="store_true", help="run the reviewed plan after validating its digest")
     parser.add_argument("--plan-sha256", help="digest from the offline workload plan")
     parser.add_argument("--residual-cost-owner", help="team or operator responsible for delayed charges")
+
+
+@contextmanager
+def compound_lock(journal):
+    directory = journal.parent
+    if directory.resolve() != directory.absolute():
+        raise ValueError("compound run directory must be a real path")
+    with run_lock(directory / ".compound") as compound_fd:
+        # The workload plan is saved before provisioning. A legacy journal may
+        # only retain its start or recovery receipt after an interruption.
+        for scenario in SCENARIOS:
+            if scenario == journal.name:
+                continue
+            other = directory / scenario
+            for name in ("workload-plan.json", "started.json", "recovery-started.json", "teardown-started.json"):
+                marker = other / name
+                if marker.exists() or marker.is_symlink():
+                    raise ValueError(f"run alias already belongs to the {scenario} workload")
+        with run_lock(journal) as journal_fd:
+            token = CHILD_RUN_LOCKS.set((compound_fd, journal_fd))
+            try:
+                yield
+            finally:
+                CHILD_RUN_LOCKS.reset(token)
 
 
 def file_hash(path):
@@ -218,7 +245,7 @@ def report(directory, scenario, cost_receipt=None):
 
 def recover(directory, scenario, *, invoke=None, local_only=False):
     journal = directory / scenario
-    with run_lock(journal):
+    with compound_lock(journal):
         plan = approved_plan(directory, scenario)
         marker = journal / "recovery-started.json"
         if not local_only and not marker.exists():

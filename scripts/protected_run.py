@@ -12,7 +12,7 @@ import sys
 from uuid import uuid4
 
 from protected_evidence import known_cases
-from scenario import ROOT, RUNS, checkpoint_once, digest, lab_cost, read, run_lock, utc
+from scenario import ROOT, RUNS, checkpoint_once, digest, lab_cost, read, utc
 import workload_plan
 import workload_progress
 
@@ -35,7 +35,8 @@ def child(script, *args, timeout):
     outcome = "could_not_start"
     try:
         with subprocess.Popen([sys.executable, str(ROOT / "scripts" / script), *args],
-                              cwd=ROOT, stdout=subprocess.PIPE, text=True, start_new_session=True) as process:
+                              cwd=ROOT, stdout=subprocess.PIPE, text=True, start_new_session=True,
+                              pass_fds=workload_plan.CHILD_RUN_LOCKS.get()) as process:
             try:
                 stdout, _ = process.communicate(timeout=timeout)
             except subprocess.TimeoutExpired:
@@ -370,7 +371,7 @@ def main(argv):
                 print(json.dumps(plan))
                 return 0
         check_local_commands(resume=args.resume_evidence, synthetic_subjects=synthetic_subjects)
-        with run_lock(journal):
+        with workload_plan.compound_lock(journal):
             if ((directory / "cleanup.json").exists() or (journal / "teardown-started.json").exists()
                     or (journal / "recovery-started.json").exists()):
                 raise ValueError("cleanup started. Verify its receipts or rerun the scoped cleanup")
