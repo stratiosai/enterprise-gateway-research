@@ -288,6 +288,26 @@ python3 scripts/protected_review.py --run eg-32f177244e06 \
 
 The saved teardown receipts confirmed an absent Azure group, empty Terraform state, and removal of the two test users, three registrations and their service principals. The pre-review Cost Management read at 12:43 UTC showed $8.69 posted before tax across the campaign, $0.07 for this replay, and $0 in active lab estimates. No resources were deployed for the review.
 
+### Portable M01.09 review packet
+
+Create a new private review directory using the two expected digests from the approved run handoff.
+
+```sh
+python3 scripts/protected_review.py --run "$RUN" \
+  --index-sha256 "$EXPECTED_INDEX_SHA256" --teardown-sha256 "$EXPECTED_TEARDOWN_SHA256" \
+  --prepare-packet "$NEW_PRIVATE_DIRECTORY"
+```
+
+Transfer the packet only through the approved private handoff. The reviewer needs the repository code, the private directory and the three expected digests from the approved handoff. The packet inventory digest appears in the preparation result as `packet_sha256`. Preserve private file permissions when transferring the directory.
+
+```sh
+python3 scripts/protected_review.py --run "$RUN" \
+  --index-sha256 "$EXPECTED_INDEX_SHA256" --teardown-sha256 "$EXPECTED_TEARDOWN_SHA256" \
+  --packet "$PRIVATE_DIRECTORY" --packet-sha256 "$EXPECTED_PACKET_SHA256"
+```
+
+The packet includes the 19 indexed evidence files and seven journal files. The two binding files include only the fields used to verify the run, tenant, subscription and synthetic subject IDs. The packet includes neither the full lab directory nor its authentication material. The command rehashes the inventory, reconstructs the eight control outcomes, and checks the saved Azure and synthetic account cleanup receipts. The separate operator must still attest to provenance and outcomes.
+
 ## Offline recovery scenario
 
 Review a fresh local run alias and a UTC expiry within eight hours. Repeat the plan command with `--apply --plan-sha256 "$REVIEWED_WORKLOAD_SHA"` to execute it. The evidence mode rehashes the saved results without fault injection or replay.

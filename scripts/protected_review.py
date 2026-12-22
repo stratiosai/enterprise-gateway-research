@@ -2,17 +2,21 @@
 
 import argparse
 import json
+import os
+from pathlib import Path
 import re
 
 from protected_pair import lane, reviewed
 from receipt_signatures import bounded_file, unique_json
-from scenario import ROOT, RUNS
+from scenario import ROOT, RUNS, checkpoint_once, digest, lab_cost
 
 
-def review(run, index_sha256, teardown_sha256, *, index_path=None):
+def review(run, index_sha256, teardown_sha256, *, index_path=None, evidence_root=None, run_root=None):
     if not re.fullmatch(r"eg-[a-f0-9]{12}", run):
         raise ValueError("invalid protected run")
-    directory = RUNS / run
+    run_root = run_root if run_root is not None else RUNS
+    evidence_root = evidence_root if evidence_root is not None else ROOT / "evidence"
+    directory = run_root / run
     journal = directory / "protected-read"
     binding = unique_json(bounded_file(directory / "binding.json", 16 * 1024, private=True))
     identity = unique_json(bounded_file(directory / "identity.inputs.json", 16 * 1024, private=True))
@@ -21,7 +25,7 @@ def review(run, index_sha256, teardown_sha256, *, index_path=None):
 
     index_path = index_path or journal / "evidence.json"
     index, _ = reviewed(index_path, index_sha256)
-    source_root = ROOT / "evidence" / run
+    source_root = evidence_root / run
     for name, expected in index["sha256"].items():
         path = source_root / name
         if not path.resolve().is_relative_to(source_root):
@@ -30,11 +34,90 @@ def review(run, index_sha256, teardown_sha256, *, index_path=None):
 
     target = {"run": run, "subscription_id": binding["subscription_id"],
               "index_sha256": index_sha256, "teardown_sha256": teardown_sha256}
-    _, _, summary = lane(target, binding["tenant_id"], identity["subjects"], ROOT / "evidence", RUNS,
+    _, _, summary = lane(target, binding["tenant_id"], identity["subjects"], evidence_root, run_root,
                          index_path=index_path)
     return summary | {"indexed_files_verified": len(index["sha256"]),
                       "unapproved_tool_denied_before_forwarding": True,
                       "independent_operator_attestation": "required"}
+
+
+RUN_FILES = ("binding.json", "identity.inputs.json", "protected-read/evidence.json",
+             "protected-read/started.json", "protected-read/teardown.json", "cleanup.json", "subjects/cleanup.json")
+
+
+def safe_file(root, name):
+    relative = Path(name)
+    path = root / relative
+    if (relative.is_absolute() or ".." in relative.parts or path.resolve() != path
+            or not path.is_relative_to(root)):
+        raise ValueError("review packet path is outside its private root")
+    return path
+
+
+def inventory(run, index):
+    hashes = index["sha256"]
+    if (index["run"] != run or not isinstance(hashes, dict) or not 1 <= len(hashes) <= 100):
+        raise ValueError("invalid protected-run evidence inventory")
+    return {f"evidence/{run}/{name}" for name in hashes} | {f"runs/{run}/{name}" for name in RUN_FILES}
+
+
+def review_packet(packet, run, index_sha, teardown_sha, packet_sha):
+    root = packet.absolute()
+    if root.resolve() != root or root.stat().st_mode & 0o077:
+        raise ValueError("review packet must be in a private directory")
+    manifest, _ = reviewed(root / "packet.json", packet_sha)
+    index, _ = reviewed(safe_file(root, f"runs/{run}/protected-read/evidence.json"), index_sha)
+    sources = manifest["sha256"]
+    if manifest["run"] != run or set(sources) != inventory(run, index):
+        raise ValueError("review packet inventory differs from the original run")
+    files = {name: reviewed(safe_file(root, name), expected)[0] for name, expected in sources.items()}
+    prefix = f"runs/{run}/"
+    started = files[prefix + "protected-read/started.json"]
+    teardown = files[prefix + "protected-read/teardown.json"]
+    foundation = files[prefix + "cleanup.json"]
+    subjects = files[prefix + "subjects/cleanup.json"]
+    if (started["run"] != run or started["attempt"] != index["attempt"]
+            or any(foundation[key] != teardown[key] for key in ("group_absent", "state_empty", "utc"))
+            or subjects["run"] != run or type(subjects["active_subjects_remaining"]) is not int
+            or subjects["active_subjects_remaining"] != 0 or subjects["local_credential_files_removed"] is not True
+            or lab_cost.timestamp(started["started_utc"]) > lab_cost.timestamp(teardown["utc"])
+            or lab_cost.timestamp(started["started_utc"]) > lab_cost.timestamp(subjects["verified_utc"])):
+        raise ValueError("review packet teardown evidence differs from the original attempt")
+    return review(run, index_sha, teardown_sha, evidence_root=root / "evidence", run_root=root / "runs") | {
+        "packet_files_verified": len(files), "subject_cleanup_verified": True,
+    }
+
+
+def prepare_packet(packet, run, index_sha, teardown_sha):
+    review(run, index_sha, teardown_sha)
+    index, _ = reviewed(RUNS / run / "protected-read/evidence.json", index_sha)
+    root = packet.absolute()
+    if root.parent.resolve() != root.parent:
+        raise ValueError("review packet parent must be a real directory")
+    root.mkdir(mode=0o700)
+    hashes = {}
+    for name in sorted(inventory(run, index)):
+        target = safe_file(root, name)
+        parts = Path(name).parts
+        base = ROOT / "evidence" if parts[0] == "evidence" else RUNS
+        original = safe_file(base, str(Path(*parts[1:])))
+        raw = bounded_file(original, 2 * 1024 * 1024, private=True)
+        target.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+        if parts[0] == "runs" and parts[-1] in {"binding.json", "identity.inputs.json"}:
+            data = unique_json(raw)
+            fields = ("run", "tenant_id", "subscription_id") if parts[-1] == "binding.json" else ("subjects",)
+            checkpoint_once(target, {key: data[key] for key in fields})
+        else:
+            fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            with os.fdopen(fd, "wb") as output:
+                output.write(raw)
+        hashes[name] = digest(target)
+    manifest = root / "packet.json"
+    checkpoint_once(manifest, {"run": run, "sha256": hashes})
+    packet_sha = digest(manifest)
+    return review_packet(root, run, index_sha, teardown_sha, packet_sha) | {
+        "packet": str(root), "packet_sha256": packet_sha,
+    }
 
 
 def main():
@@ -42,9 +125,23 @@ def main():
     parser.add_argument("--run", required=True)
     parser.add_argument("--index-sha256", required=True, help="expected private evidence-index digest")
     parser.add_argument("--teardown-sha256", required=True, help="expected teardown receipt digest")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--prepare-packet", type=Path, help="create a private review folder from the saved run")
+    mode.add_argument("--packet", type=Path, help="review a private packet from an approved handoff")
+    parser.add_argument("--packet-sha256", help="expected digest of the packet inventory")
     args = parser.parse_args()
+    if not re.fullmatch(r"eg-[a-f0-9]{12}", args.run) or bool(args.packet) != bool(args.packet_sha256):
+        parser.error("provide a valid run and both packet inputs for a portable review")
+    details = args.run, args.index_sha256, args.teardown_sha256
+    os.umask(0o077)
     try:
-        print(json.dumps(review(args.run, args.index_sha256, args.teardown_sha256), indent=2))
+        if args.prepare_packet:
+            result = prepare_packet(args.prepare_packet, *details)
+        elif args.packet:
+            result = review_packet(args.packet, *details, args.packet_sha256)
+        else:
+            result = review(*details)
+        print(json.dumps(result, indent=2))
     except (OSError, ValueError, TypeError, KeyError, AttributeError) as error:
         parser.exit(2, f"Protected evidence review failed: {error}\n")
 
