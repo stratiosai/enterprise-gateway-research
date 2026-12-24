@@ -6,12 +6,15 @@ import re
 from urllib.parse import urlsplit
 
 from catalog import API, ARM, advertised, expected_routes, inventory
+from lab_cost import timestamp
 from scenario import az, guid, rg_scope, verify_account
 from tool_contract import reviewed_schemas
 
 APIM_API = "2025-09-01-preview"
 NAME = re.compile(r"[a-zA-Z0-9-]{3,90}")
 SHA = re.compile(r"[a-f0-9]{64}")
+MAX_OBSERVATION_BYTES = 12 * 1024 * 1024
+MAX_OBSERVATION_READS = 1500
 APIM_ROUTE = re.compile(
     r"/subscriptions/([0-9a-f-]{36})/resourceGroups/[a-z0-9_.()-]{1,90}"
     r"/providers/Microsoft\.ApiManagement/service/[a-z0-9-]{1,50}/apis/[a-z0-9_-]{1,80}",
@@ -214,3 +217,62 @@ def verify(manifest, plan, release, fetch=az):
     if "release_evidence" in release:
         receipt["release_evidence"] = release["release_evidence"]
     return receipt
+
+
+def observation_scope(scope):
+    return {key: guid(scope[key]) for key in ("tenant_id", "subscription_id")}
+
+
+def observe(manifest, plan, release, fetch=az):
+    """Verify the release and retain the scoped control-plane inputs read by that verifier."""
+    requests = []
+    total = 0
+
+    def capture(scope, *args):
+        nonlocal total
+        if len(requests) >= MAX_OBSERVATION_READS:
+            raise ValueError("catalog observation exceeded its read limit")
+        response = fetch(scope, *args)
+        if args == ("account", "show"):
+            response = {key: response[key] for key in ("id", "tenantId", "state", "environmentName")}
+        record = {"scope": observation_scope(scope), "request": list(args), "response": response}
+        raw = json.dumps(record, separators=(",", ":"), allow_nan=False).encode()
+        total += len(raw)
+        if total > MAX_OBSERVATION_BYTES // 2:
+            raise ValueError("catalog observation exceeded its size limit")
+        requests.append(json.loads(raw))
+        return response
+
+    receipt = verify(manifest, plan, release, capture)
+    observation = {"run": receipt["run"], "observed_at": receipt["utc"],
+                   "binding_sha256": document_hash(manifest), "release_sha256": receipt["release_sha256"],
+                   "source_mode": "azure_control_plane" if fetch is az else "fixture", "requests": requests}
+    if len(json.dumps(observation, indent=2).encode()) + 1 > MAX_OBSERVATION_BYTES:
+        raise ValueError("catalog observation exceeded its export size limit")
+    return receipt, observation
+
+
+def verify_observation(manifest, plan, release, observation):
+    if (observation["run"] != manifest["run"] or observation["binding_sha256"] != document_hash(manifest)
+            or observation["release_sha256"] != document_hash(release)
+            or observation["source_mode"] not in {"azure_control_plane", "fixture"}
+            or not isinstance(observation["requests"], list)
+            or not 1 <= len(observation["requests"]) <= MAX_OBSERVATION_READS):
+        raise ValueError("catalog observation differs from the reviewed run binding or release")
+    if timestamp(observation["observed_at"]) > datetime.now(timezone.utc):
+        raise ValueError("catalog observation time is in the future")
+    pending = iter(observation["requests"])
+    exhausted = object()
+
+    def replay(scope, *args):
+        record = next(pending, exhausted)
+        if not isinstance(record, dict) or record["scope"] != observation_scope(scope) or record["request"] != list(args):
+            raise ValueError("saved control-plane read differs from the required scoped request")
+        return record["response"]
+
+    receipt = verify(manifest, plan, release, replay)
+    if next(pending, exhausted) is not exhausted:
+        raise ValueError("catalog observation contains an unmatched control-plane read")
+    return receipt | {"observed_at": observation["observed_at"], "azure_collection_performed": False,
+                      "observation_source_mode": observation["source_mode"],
+                      "control_plane_reads_verified": len(observation["requests"])}

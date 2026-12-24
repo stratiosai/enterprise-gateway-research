@@ -74,6 +74,19 @@ python3 scripts/catalog.py plan-release --binding "$PRIVATE_RUN_BINDING" --plan 
 
 This command reads local files and prepares a verification binding. It refuses an active whole-server security hold, an applied receipt from another handoff, or a readback with a different ETag or policy. After reviewing the binding, use the printed release digest with `catalog.py verify --reviewed-sha256 "$REVIEWED_RELEASE_SHA256"` alongside the run, promotion, release and output arguments above. The local Service Desk rehearsal refused the held policy and prepared the binding from a separate simulated publication after release. Live catalog publication and authorized invocation still need their own evidence.
 
+### Reverify a saved release observation offline
+
+Add `--observation-out "$PRIVATE_CATALOG_OBSERVATION"` to an authorized `catalog.py verify` run to retain the exact APIM and API Center control-plane responses used by the verifier. Keep the file in the approved private evidence store because it includes policy XML and ARM metadata. Have the reviewer pin the observation's SHA-256 alongside the approved release digest.
+
+```sh
+python3 scripts/catalog.py verify-observation --binding "$PRIVATE_RUN_BINDING" --plan "$PROMOTION_JSON" \
+  --release "$RELEASE_JSON" --reviewed-sha256 "$REVIEWED_RELEASE_SHA256" \
+  --observation "$PRIVATE_CATALOG_OBSERVATION" --observation-sha256 "$REVIEWED_OBSERVATION_SHA256" \
+  --out "$PRIVATE_EVIDENCE/catalog-offline-review.json"
+```
+
+The offline command reconstructs the exact scoped read sequence from the approved observation. It checks the advertised deployment, version, definition, current source revision and policy through the same validators used for live verification. An extra or missing read, a changed subscription, or a policy mismatch fails review. The local Service Desk fixture reverified 10 control-plane reads and remains labeled as fixture evidence. Reader permissions and a fresh client invocation still require their own proof.
+
 ## Rehearse deployment readback and withdrawal
 
 Use a fresh, disposable Free catalog under the checked budget. This fixture writes three metadata schemas, one test environment and one asset. It creates and verifies two successive version and definition references and withdraws each deployment. The URL uses the reserved `.invalid` domain. The fixture never contacts it. It preserves the catalog's original sample and checks that it can no longer see each deployment after withdrawal.

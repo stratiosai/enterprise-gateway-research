@@ -1,3 +1,4 @@
+from copy import deepcopy
 from hashlib import sha256
 from pathlib import Path
 import sys
@@ -6,7 +7,7 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from catalog_release import document_hash, draft_team_release, promotion_metadata, verify
+from catalog_release import document_hash, draft_team_release, observe, promotion_metadata, verify, verify_observation
 import guard_policy
 
 
@@ -163,6 +164,33 @@ class CatalogReleaseTest(unittest.TestCase):
             prepare(snapshot=readback | {"etag": '"different"'})
         with self.assertRaisesRegex(ValueError, "active security hold"):
             prepare(publication | {"preserved_server_blocks": 1})
+
+    def test_saved_observation_replays_the_same_scoped_control_plane_reads(self):
+        def fetch(scope, *args):
+            response = self.fetch(scope, *args)
+            return response | {"user": "synthetic-operator"} if args == ("account", "show") else response
+
+        before, observation = observe(self.manifest, self.plan, self.release, fetch)
+        self.assertTrue(all("user" not in row["response"] for row in observation["requests"]
+                            if row["request"] == ["account", "show"]))
+        self.azure.clear()
+        receipt = verify_observation(self.manifest, self.plan, self.release, observation)
+        self.assertEqual(before["verified"], receipt["verified"])
+        self.assertFalse(receipt["azure_collection_performed"])
+        self.assertEqual(receipt["observation_source_mode"], "fixture")
+
+        changed = deepcopy(observation)
+        changed["requests"][0]["scope"]["subscription_id"] = str(uuid4())
+        with self.assertRaisesRegex(ValueError, "differs from the required scoped request"):
+            verify_observation(self.manifest, self.plan, self.release, changed)
+        with self.assertRaisesRegex(ValueError, "unmatched control-plane read"):
+            verify_observation(self.manifest, self.plan, self.release, observation | {"requests": observation["requests"] + [None]})
+
+        stale = deepcopy(observation)
+        policy = next(row for row in stale["requests"] if row["response"].get("id") == self.policy)
+        policy["response"]["properties"]["value"] += "<!-- new revision -->"
+        with self.assertRaisesRegex(ValueError, "policy differs"):
+            verify_observation(self.manifest, self.plan, self.release, stale)
 
 
 class MockPolicy:
