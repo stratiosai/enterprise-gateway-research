@@ -73,3 +73,11 @@ The binding includes `tenant_id`, approved `subscriptions`, target `workspace`, 
 | Expected telemetry missing | Compare an independently recorded, mature probe with a matching lifecycle response and a probe with no matching response in the query. Confirm source completeness before concluding that telemetry was lost. |
 
 Use Azure Activity Log, gateway logs and App Insights coverage checks before interpreting an empty result. The tool caps the review at 500 rows and asks for a narrower scope on overflow. Synthetic requests belong in a disposable workspace. An empty view, missing table, or generic authentication refusal does not establish that the tenant is free of unwanted access.
+
+### Verify a saved Sentinel and Defender incident packet
+
+For an authorized read of the scoped incident, add `--capture-snapshot "$PRIVATE_SNAPSHOT"` to the existing `verify_sentinel.py` command. Keep the captured workspace, alert, incident and optional Defender records in the approved private evidence store. Record the exact snapshot file SHA-256 for the review.
+
+To review offline, repeat the same incident arguments and replace the capture flag with `--snapshot "$PRIVATE_SNAPSHOT" --snapshot-sha256 "$REVIEWED_SNAPSHOT_SHA256" --out "$PRIVATE_REVIEW_RECEIPT"`. The verifier checks the saved account scopes, policy decision, gateway 403 and forwarding state, analytic rule, Sentinel alert, and Defender incident and account when those IDs are supplied. It requires a separate source review and does not query Azure or Graph.
+
+The local rehearsal verified the synthetic Defender record as Sentinel-sourced and rejected a changed product source and duplicate alert links. The archived benign live Sentinel replay has only its own synthetic signal. A fresh protected gateway denial, its Defender linkage, and the live no-match control remain open.

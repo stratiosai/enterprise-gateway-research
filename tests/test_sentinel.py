@@ -1,9 +1,12 @@
 import copy
+from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 import sys
 import unittest
-from uuid import uuid4
+from types import SimpleNamespace
+from unittest.mock import Mock
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import verify_sentinel as sentinel
@@ -25,6 +28,58 @@ class SentinelTest(unittest.TestCase):
             "Entities": json.dumps([{"Type": "account", "AadTenantId": self.decision["tenant"],
                                      "AadUserId": self.decision["principal"]}]),
         }
+
+    def incident_packet(self):
+        subscription, domain, incident_id = (str(uuid4()) for _ in range(3))
+        workspace = (f"/subscriptions/{subscription}/resourceGroups/security/providers/"
+                     "Microsoft.OperationalInsights/workspaces/central")
+        now = datetime.now(timezone.utc)
+        args = SimpleNamespace(run="eg-0123456789ab", tenant=self.decision["tenant"], subscription=subscription,
+                               source_subscription=domain, workspace=workspace, request=self.decision["request"],
+                               incident=incident_id, defender_incident="1842", defender_alert="sn-evidence_123",
+                               start=(now - timedelta(hours=1)).isoformat(), end=(now - timedelta(minutes=1)).isoformat())
+        rule_id = uuid5(NAMESPACE_URL, f"{workspace.lower()}|enterprise-mcp-denials|{args.request}")
+        prefix = workspace + "/providers/Microsoft.SecurityInsights"
+        common = {"tenantId": args.tenant, "state": "Enabled", "environmentName": "AzureCloud"}
+        observed = (now - timedelta(minutes=5)).isoformat()
+        stamp = {"request_id": args.request, "observed_utc": observed}
+        sources = {
+            "account_1": common | {"id": subscription}, "account_2": common | {"id": domain},
+            "workspace": {"id": workspace, "properties": {"customerId": str(uuid4())}},
+            "policy_decisions": [self.decision | stamp | {"event": "mcp_pre_forward_denial", "outcome": "unapproved_tool",
+                                                   "tool": "unapproved"}],
+            "gateway_logs": [stamp | {"status": 403, "forwarded": False}],
+            "sentinel_incident": {"id": f"{prefix}/incidents/{incident_id}",
+                                  "properties": {"relatedAnalyticRuleIds": [f"{prefix}/alertRules/{rule_id}"]}},
+            "incident_alert_links": {"value": [{"name": self.alert_id, "properties": {"systemAlertId": self.alert_id}}]},
+            "security_alerts": [self.alert | {"TimeGenerated": observed}],
+            "defender_alert": {"id": args.defender_alert, "incidentId": args.defender_incident,
+                               "tenantId": args.tenant, "serviceSource": "microsoftSentinel",
+                               "providerAlertId": self.alert_id, "evidence": [{
+                                   "@odata.type": "#microsoft.graph.security.userEvidence",
+                                   "userAccount": {"azureAdUserId": self.decision["principal"], "tenantId": args.tenant},
+                               }]},
+            "defender_incident": {"id": args.defender_incident},
+        }
+        return args, sources
+
+    def test_offline_incident_replay_checks_exact_sources_without_network(self):
+        args, sources = self.incident_packet()
+        remote = Mock(side_effect=AssertionError("no network reads"))
+        review = sentinel.verify(args, remote, remote, snapshot=sources)
+        self.assertTrue(review["gateway_pre_forward_403"])
+        self.assertEqual(review["defender"]["service_source"], "microsoftSentinel")
+        with self.assertRaisesRegex(ValueError, "unexpected evidence sources"):
+            sentinel.verify(args, remote, remote, snapshot=sources | {"unreviewed": {}})
+        logs = sources["gateway_logs"]
+        sources["gateway_logs"] = [logs[0] | {"request_id": str(uuid4())}]
+        with self.assertRaisesRegex(ValueError, "outside the reviewed request"):
+            sentinel.verify(args, remote, remote, snapshot=sources)
+        sources["gateway_logs"] = logs
+        sources["incident_alert_links"]["value"] *= 2
+        with self.assertRaisesRegex(ValueError, "duplicated"):
+            sentinel.verify(args, remote, remote, snapshot=sources)
+        remote.assert_not_called()
 
     def test_matches_incident_linked_alert_and_account(self):
         self.assertEqual(sentinel.verify_alert([self.alert], {self.alert_id}, self.decision), self.alert)
