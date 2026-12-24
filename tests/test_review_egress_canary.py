@@ -25,7 +25,8 @@ class CanaryPlanTest(unittest.TestCase):
 
     def collection(self, kind, address, rule, **extra):
         return {"mode": "managed", "type": kind, "address": address, "values": {
-            "resource_group_name": "rg-example", "azure_firewall_name": "scr", "action": "Allow", "rule": [rule],
+            "name": address.rsplit(".", 1)[-1], "resource_group_name": "rg-example",
+            "azure_firewall_name": "scr", "action": "Allow", "rule": [rule],
         } | extra}
 
     def run_review(self, existing, changes=()):

@@ -47,3 +47,42 @@ python3 scripts/review_egress_canary.py --plan "$PRIVATE_SCR_PLAN_JSON" \
 The reviewer includes unchanged collections from Terraform's planned state. It checks overlapping source CIDRs and IP groups, detects TCP 80/443 network allows that would terminate before the application rules, and reports other overlapping HTTP/S application allows. Scoped DNS and database rules remain separate. Reconcile the planned collections with the live firewall inventory before approval so portal-created and external rules are included in the review. If a required HTTPS dependency needs a network-layer policy, give that flow its own approved source or use a separately reviewed rule model. The plan checker only covers classic collections on the bound firewall.
 
 The collector and Terraform plan review have local fixtures for wrong tenant, out-of-scope rows, result caps and overlapping allows. Completing M04.04 requires a real scoped firewall export, dependency ownership review and SCR replay and rollback receipts.
+
+## Verify the canary and rollback packet offline
+
+The [service-level diagram](../diagrams/milestones/M04.04-egress-canary-rollback.png) shows the three phase windows and the independent firewall and Private Link paths. Use the Private Link projection when the approved flow bypasses the firewall.
+
+Use the same private plan-review output, one reviewed binding, and a packet with all three phases. Approval of a plan review covers its exact rules and scope. The production owner still needs to confirm the effective rule snapshot, route and workload actions.
+
+| Phase | Canary workload | Control workload | Change record |
+| --- | --- | --- | --- |
+| Baseline | Complete the DNS, Entra token, certificate, telemetry and model probes. Make an approved read to the synthetic exclusion host while the baseline permits it. | Complete the same selected control read on its original rule. | Project the effective baseline rule snapshot with its reviewed digest and source reference. |
+| Canary | Repeat the required reads and show at least one actual allow on the reviewed canary application collection. The approved synthetic exclusion request must receive a firewall denial. | Repeat the control read on its original rule. | Read back the distinct canary revision before starting the probes. |
+| Rollback | Restore the baseline revision and repeat all reads, including the synthetic host. | Repeat the unchanged control read. | Read back the original baseline digest again after the canary phase and before rollback probes. |
+
+Build a private binding with the exact `tenant_id`, run, firewall and workspace IDs, `sources.canary` and `sources.control`, the byte digest of the plan-review JSON, the two reviewed rule snapshot digests under `revisions`, and the approved case map. The [complete synthetic fixture](../tests/test_verify_egress_replay.py) shows each record. Add cases for Key Vault or vendor dependencies where applicable. For certificate lifecycle, use the certificate owner's controlled renewal probe or evidence of the actual required operation. A generic TCP connection establishes transport only.
+
+Each phase includes a timed effective-configuration reference and exactly one service receipt and a separate witness for each case. For firewall witnesses, query the exact firewall ARM ID, probe time window, source IPv4 and source port plus destination port. In `AZFWApplicationRule`, use `Fqdn` with the expected HTTP/S protocol. In `AZFWNetworkRule`, use `DestinationIp` and TCP/UDP. Select the rule, collection, action and action reason. Preserve the matching-row count and require one row. Use a fresh socket to avoid confusing overlapping connections or retries with the probe. Label a private endpoint outcome with its separate route and DNS evidence and compare the actual destination peer to the approved endpoint. Keep original event and route records for independent review. [Application rule columns](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/azfwapplicationrule) · [Network rule columns](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/azfwnetworkrule)
+
+```bash
+python3 scripts/verify_egress_replay.py \
+  --binding "$PRIVATE_REPLAY_BINDING" --reviewed-binding-sha256 "$REVIEWED_BINDING_SHA" \
+  --packet "$PRIVATE_REPLAY_PACKET" --reviewed-packet-sha256 "$REVIEWED_PACKET_SHA" \
+  --plan-review "$PRIVATE_EGRESS_PLAN_REVIEW" --out "$PRIVATE_REPLAY_RECEIPT"
+```
+
+For one HTTPS application-rule witness, run this query in the bound workspace. Substitute only the approved probe's original values. Keep every matching row.
+
+```kusto
+AZFWApplicationRule
+| where _ResourceId =~ "<firewall-arm-id>"
+| where TimeGenerated between (datetime(<probe-start>) .. datetime(<probe-end>))
+| where SourceIp == "<probe-source-ip>" and SourcePort == <probe-source-port>
+| where Fqdn =~ "<approved-hostname>" and DestinationPort == 443 and Protocol =~ "HTTPS"
+| project TimeGenerated, _ResourceId, SourceIp, SourcePort, Fqdn, DestinationPort,
+          Protocol, Action, ActionReason, RuleCollection, Rule
+```
+
+For a network-rule probe use `AZFWNetworkRule`, replace the `Fqdn` predicate and projection with `DestinationIp`, and bind the tested destination port and protocol. Keep the workspace ARM ID with the private projection.
+
+The receipt reports counts and whether the packet shows restoration of the baseline. It stays offline and leaves production acceptance open pending the original Azure and workload evidence.

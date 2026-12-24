@@ -118,11 +118,14 @@ def inspect(plan, firewall_id, canary_cidr, collection_address):
     if len(candidates) != 1 or candidates[0]["action"] != "Allow" or not candidates[0]["rule"]:
         raise ValueError("the proposed exact canary application collection is absent")
     expected = set()
+    reviewed_rules = []
     for rule in candidates[0]["rule"]:
         targets = application_targets(rule)
         if rule.get("source_addresses") != [str(canary)] or rule.get("source_ip_groups") or not targets:
             raise ValueError("canary collection must contain exact approved web targets for this subnet only")
         expected.update(targets)
+        reviewed_rules.extend({"rule": rule["name"], "target": host, "protocol": protocol, "port": port}
+                              for host, protocol, port in sorted(targets))
 
     for row in relevant:
         values = row["values"]
@@ -139,7 +142,9 @@ def inspect(plan, firewall_id, canary_cidr, collection_address):
                     findings.append({"collection": row["address"], "rule": rule["name"], "reason": "other_app_allow"})
     return {"state": "overlapping_allow_rules" if findings else "plan_has_no_overlapping_web_allow",
             "findings": findings, "firewall_id": firewall_id, "canary_cidr": str(canary),
-            "reviewed_targets": len(expected), "live_rule_inventory_and_replay_required": True}
+            "reviewed_targets": len(expected), "reviewed_collection_name": candidates[0]["name"],
+            "reviewed_web_rules": reviewed_rules,
+            "live_rule_inventory_and_replay_required": True}
 
 
 def main():
