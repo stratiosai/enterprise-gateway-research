@@ -39,6 +39,7 @@ run "initial_foundation_has_no_probe" {
       length(azurerm_api_management_api_operation.probe) == 0 &&
       length(azurerm_linux_virtual_machine.runner) == 0 &&
       length(module.employee_edge) == 0 &&
+      length(azurerm_container_app_environment.stream_runtime) == 0 &&
       azurerm_subnet.endpoints.private_endpoint_network_policies == "Disabled"
     )
     error_message = "Use one Standard v2 unit and private storage. Start with the deny policy and no probe."
@@ -107,6 +108,60 @@ run "employee_edge_attaches_to_closed_gateway" {
     )
     error_message = "The employee edge must attach only to the private run-owned gateway."
   }
+}
+
+run "employee_stream_runtime_has_private_ingress_and_scoped_publishing" {
+  command = plan
+
+  variables {
+    edge_perimeter = true
+    private_only   = true
+    publish_probe  = true
+    employee_edge = {
+      hostname              = "employee.example.com"
+      certificate_secret_id = "https://pilot-example.vault.azure.net/secrets/employee"
+      identity_id           = "/subscriptions/cccccccc-cccc-cccc-cccc-cccccccccccc/resourceGroups/rg-approved/providers/Microsoft.ManagedIdentity/userAssignedIdentities/edge"
+      workspace_id          = "/subscriptions/cccccccc-cccc-cccc-cccc-cccccccccccc/resourceGroups/rg-approved/providers/Microsoft.OperationalInsights/workspaces/edge"
+    }
+    stream_runtime = { image_publisher_id = "11111111-1111-1111-1111-111111111111" }
+  }
+
+  assert {
+    condition = (
+      one(azurerm_subnet.stream_runtime).address_prefixes == tolist(["10.84.25.128/27"]) &&
+      one(one(one(azurerm_subnet.stream_runtime).delegation).service_delegation).name == "Microsoft.App/environments" &&
+      one(azurerm_container_app_environment.stream_runtime).internal_load_balancer_enabled &&
+      one(azurerm_container_app_environment.stream_runtime).public_network_access == "Disabled" &&
+      one(azurerm_container_app_environment.stream_runtime).log_analytics_workspace_id == var.employee_edge.workspace_id &&
+      one(azurerm_container_app_environment.stream_runtime).infrastructure_resource_group_name == "rg-eg-123456789abc-stream-infra" &&
+      one(one(azurerm_container_app_environment.stream_runtime).workload_profile).workload_profile_type == "Consumption"
+    )
+    error_message = "Use the internal Consumption environment with a dedicated subnet and approved edge workspace."
+  }
+
+  assert {
+    condition = (
+      !one(azurerm_private_dns_zone_virtual_network_link.stream_runtime).registration_enabled &&
+      one(azurerm_private_dns_a_record.stream_runtime).name == "*" &&
+      one(azurerm_container_registry.stream_runtime).sku == "Basic" &&
+      !one(azurerm_container_registry.stream_runtime).admin_enabled &&
+      !one(azurerm_container_registry.stream_runtime).anonymous_pull_enabled &&
+      one(azurerm_container_registry.stream_runtime).role_assignment_mode == "LegacyRegistryPermissions" &&
+      one(azurerm_role_assignment.stream_publisher).role_definition_name == "AcrPush" &&
+      one(azurerm_role_assignment.stream_publisher).principal_id == var.stream_runtime.image_publisher_id
+    )
+    error_message = "Use private environment DNS and scope authenticated publishing to the reviewed registry."
+  }
+}
+
+run "reject_stream_runtime_without_employee_edge" {
+  command = plan
+
+  variables {
+    stream_runtime = { image_publisher_id = "11111111-1111-1111-1111-111111111111" }
+  }
+
+  expect_failures = [azurerm_container_app_environment.stream_runtime]
 }
 
 run "disable_gateway_public_access_without_probe" {

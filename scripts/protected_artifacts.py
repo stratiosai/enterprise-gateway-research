@@ -14,7 +14,9 @@ import requests
 from azure.core.exceptions import AzureError
 from azure.identity import AzureCliCredential
 
-from protected_stage import cloud_preflight, cost_check, outputs, protected_profile, scoped_federation_stage
+from protected_stage import (
+    EDGE_PROFILE, EDGE_RUNTIME_STAGE, cloud_preflight, cost_check, outputs, protected_profile, scoped_federation_stage,
+)
 from scenario import ROOT, RUNS, az, command, guid, lab_cost, provider_override, read, rg_scope, run_lock, utc, write_once
 
 GRAPH = "https://graph.microsoft.com/v1.0"
@@ -29,7 +31,7 @@ def build(image):
         raise ValueError("runtime image architecture must be Linux AMD64")
 
 
-def verify_registry(binding, bootstrap):
+def verify_registry(binding, bootstrap, *, private_streaming=False):
     run = binding["run"]
     scope = rg_scope(binding).lower()
     registry_name = f"eg{run[3:]}acr"
@@ -41,6 +43,9 @@ def verify_registry(binding, bootstrap):
             or registry["loginServer"] != server or registry["adminUserEnabled"] is not False
             or registry["sku"]["name"] != "Basic"):
         raise ValueError("live registry does not match the run's Basic scoped registry")
+    if private_streaming and (registry.get("anonymousPullEnabled", False) is not False
+                              or registry.get("roleAssignmentMode") not in {"LegacyRegistryPermissions", "rbac"}):
+        raise ValueError("private streaming image publication requires authenticated registry-scoped RBAC")
     return registry_name, server
 
 
@@ -186,15 +191,23 @@ def prepare_federation(directory, binding):
     return output
 
 
-def prepare_transport(directory, binding):
-    scoped_federation_stage(directory, binding, "transport")
+def prepare_transport(directory, binding, *, private=False):
+    profile = EDGE_PROFILE if private else "apim-developer-mcp"
+    scoped_federation_stage(directory, binding, EDGE_RUNTIME_STAGE if private else "transport")
     expiry = lab_cost.timestamp(binding["expires_at"])
     before_expiry(expiry, 1800)
-    cost_check(directory, binding)
+    cost_check(directory, binding, profile)
     cloud_preflight(binding)
-    if not outputs(directory, "identity").get("transport"):
-        raise ValueError("the run has no approved transport identity")
-    registry, server = verify_registry(binding, outputs(directory, "runtime")["bootstrap"])
+    if private:
+        bootstrap = outputs(directory, EDGE_RUNTIME_STAGE)["employee_stream_runtime"]
+        registry_id = f"{rg_scope(binding)}/providers/Microsoft.ContainerRegistry/registries/eg{binding['run'][3:]}acr"
+        if bootstrap["registry_id"].lower() != registry_id.lower():
+            raise ValueError("private runtime output must identify the run's registry")
+    else:
+        if not outputs(directory, "identity").get("transport"):
+            raise ValueError("the run has no approved transport identity")
+        bootstrap = outputs(directory, "runtime")["bootstrap"]
+    registry, server = verify_registry(binding, bootstrap, private_streaming=private)
     output = directory / "transport-image.json"
     started = directory / "transport-image-started.json"
     if started.exists() or output.exists() or (directory / "transport.started.json").exists():
@@ -202,7 +215,7 @@ def prepare_transport(directory, binding):
     image = f"{server}/{REPOSITORY}:lab"
     build(image)
     before_expiry(expiry, 900)
-    cost_check(directory, binding)
+    cost_check(directory, binding, profile)
     cloud_preflight(binding)
     write_once(started, {"run": binding["run"], "started_utc": utc().isoformat()})
     image_digest = publish_image(binding, registry, server, image)
@@ -219,6 +232,7 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--federation", action="store_true")
     mode.add_argument("--transport", action="store_true")
+    mode.add_argument("--private-transport", action="store_true")
     args = parser.parse_args()
     if not re.fullmatch(r"eg-[0-9a-f]{12}", args.run):
         parser.error("invalid run alias")
@@ -231,7 +245,8 @@ def main():
             if binding["run"] != args.run or (directory / "cleanup.json").exists():
                 raise ValueError("run is not active")
             preparation = prepare_transport if args.transport else prepare_federation if args.federation else prepare
-            output = preparation(directory, binding)
+            output = (prepare_transport(directory, binding, private=True) if args.private_transport
+                      else preparation(directory, binding))
         relative = str(output.relative_to(ROOT))
         print(json.dumps({"inputs": relative}) if args.json else relative)
     except (OSError, ValueError, TypeError, AttributeError, KeyError, subprocess.SubprocessError,

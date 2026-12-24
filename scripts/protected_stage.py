@@ -157,6 +157,7 @@ TYPES["federation-publish-runtime"] = REQUIRED_TYPES["federation-publish-runtime
 NETWORK_PROFILE = "apim-standard-v2-network"
 EDGE_PROFILE = lab_cost.WAF_PROFILE
 EDGE_STAGE = "network-employee-edge"
+EDGE_RUNTIME_STAGE = "network-stream-runtime"
 EDGE_FOUNDATION_CREATES = {
     "azurerm_subnet.edge[0]", "azurerm_network_security_group.edge_endpoints[0]",
     "azurerm_subnet_network_security_group_association.edge_endpoints[0]",
@@ -202,6 +203,17 @@ STAGES[EDGE_STAGE] = STAGES["network-foundation"]
 CLOUD_PREREQUISITE[EDGE_STAGE] = "network-publish-probe"
 ROOT_FIELDS[EDGE_STAGE] = {"hostname", "certificate_secret_id", "identity_id", "workspace_id"}
 TYPES[EDGE_STAGE] = REQUIRED_TYPES[EDGE_STAGE] = {address.split(".")[2] for address in EDGE_STAGE_CREATES}
+EDGE_RUNTIME_CREATES = {
+    "azurerm_subnet.stream_runtime[0]", "azurerm_container_app_environment.stream_runtime[0]",
+    "azurerm_private_dns_zone.stream_runtime[0]", "azurerm_private_dns_zone_virtual_network_link.stream_runtime[0]",
+    "azurerm_private_dns_a_record.stream_runtime[0]", "azurerm_container_registry.stream_runtime[0]",
+    "azurerm_role_assignment.stream_publisher[0]",
+}
+STAGES[EDGE_RUNTIME_STAGE] = STAGES[EDGE_STAGE]
+CLOUD_PREREQUISITE[EDGE_RUNTIME_STAGE] = EDGE_STAGE
+ROOT_FIELDS[EDGE_RUNTIME_STAGE] = {"image_publisher_id"}
+TYPES[EDGE_RUNTIME_STAGE] = REQUIRED_TYPES[EDGE_RUNTIME_STAGE] = {address.split(".")[0] for address in EDGE_RUNTIME_CREATES}
+NETWORK_LAB_STAGES = {*NETWORK_STAGES, EDGE_STAGE, EDGE_RUNTIME_STAGE}
 
 
 def federation_boundary(manifest):
@@ -223,14 +235,14 @@ def scoped_federation_stage(directory, manifest, stage):
         incompatible = ("federation-identity", FOUNDATION_STAGE, "catalog-free", "sentinel-fixture")
     elif stage in {"identity", "gateway", "runtime", "publish-runtime", "publish-gateway"}:
         incompatible = ("federation-identity", FOUNDATION_STAGE)
-    elif stage in NETWORK_STAGES or stage == EDGE_STAGE:
+    elif stage in NETWORK_LAB_STAGES:
         federation_boundary(manifest)
         incompatible = ("identity", "federation-identity", FOUNDATION_STAGE, "catalog-free", "sentinel-fixture")
     elif stage in {"catalog-free", "sentinel-fixture"}:
         incompatible = ()
     else:
         return
-    if stage not in NETWORK_STAGES and stage != EDGE_STAGE:
+    if stage not in NETWORK_LAB_STAGES:
         incompatible += ("network-foundation",)
     if any((directory / f"{name}.inputs.json").exists() for name in incompatible):
         raise ValueError("protected-read, foundation, federation and private-network proofs must use separate run state")
@@ -416,6 +428,47 @@ def review_transport_stage(address, attrs, parameters, manifest):
         raise ValueError("transport can publish only the exact probe and its metadata")
 
 
+def review_edge_stream_runtime(address, attrs, manifest, parameters):
+    run = manifest["run"]
+    scope = rg_scope(manifest)
+    vnet = f"{scope}/providers/Microsoft.Network/virtualNetworks/{run}-network"
+    subnet = vnet + "/subnets/employee-stream-runtime"
+    registry = f"eg{run[3:]}acr"
+    if address == "azurerm_subnet.stream_runtime[0]":
+        ranges = list(ip_network(parameters["address_space"]).subnets(new_prefix=27))
+        delegation, = attrs["delegation"]
+        service, = delegation["service_delegation"]
+        if (attrs["name"] != "employee-stream-runtime" or attrs["virtual_network_name"] != run + "-network"
+                or attrs["address_prefixes"] != [str(ranges[4])] or service["name"] != "Microsoft.App/environments"):
+            raise ValueError("streaming runtime requires the dedicated delegated subnet")
+    elif address == "azurerm_container_app_environment.stream_runtime[0]":
+        profile, = attrs["workload_profile"]
+        if (attrs["name"] != run + "-stream-apps" or attrs["infrastructure_subnet_id"].lower() != subnet.lower()
+                or attrs["infrastructure_resource_group_name"] != f"rg-{run}-stream-infra"
+                or attrs["internal_load_balancer_enabled"] is not True or attrs["public_network_access"] != "Disabled"
+                or attrs["logs_destination"] != "log-analytics"
+                or attrs["log_analytics_workspace_id"].lower() != parameters["employee_edge"]["workspace_id"].lower()
+                or (profile["name"], profile["workload_profile_type"]) != ("Consumption", "Consumption")
+                or attrs["tags"] != run_tags(manifest)):
+            raise ValueError("streaming runtime must use the internal Consumption environment and approved workspace")
+    elif address == "azurerm_private_dns_zone_virtual_network_link.stream_runtime[0]":
+        if attrs["virtual_network_id"].lower() != vnet.lower() or attrs["registration_enabled"]:
+            raise ValueError("streaming DNS may link only to the lab VNet without registration")
+    elif address == "azurerm_private_dns_a_record.stream_runtime[0]":
+        if attrs["name"] != "*" or attrs["ttl"] != 30:
+            raise ValueError("streaming DNS requires the reviewed environment wildcard record")
+    elif address == "azurerm_container_registry.stream_runtime[0]":
+        if (attrs["name"] != registry or attrs["sku"] != "Basic" or attrs["admin_enabled"]
+                or attrs["anonymous_pull_enabled"] or attrs["role_assignment_mode"] != "LegacyRegistryPermissions"
+                or attrs["tags"] != run_tags(manifest)):
+            raise ValueError("streaming runtime requires the run-owned Basic registry and authenticated registry-scoped RBAC")
+    elif address == "azurerm_role_assignment.stream_publisher[0]":
+        if (attrs["scope"].lower() != (f"{scope}/providers/Microsoft.ContainerRegistry/registries/{registry}").lower()
+                or attrs["role_definition_name"] != "AcrPush"
+                or attrs["principal_id"] != parameters["stream_runtime"]["image_publisher_id"]):
+            raise ValueError("grant image publishing only on the run registry to the approved principal")
+
+
 def review(plan, stage, manifest, parameters):
     planned = {name: entry["value"] for name, entry in plan["variables"].items()}
     if planned != parameters:
@@ -507,6 +560,8 @@ def review(plan, stage, manifest, parameters):
                 or attrs["body"] != {"properties": {"publicNetworkAccess": "Disabled"}}
             ):
                 raise ValueError("the only authorized gateway patch disables public access on the run gateway")
+        if stage == EDGE_RUNTIME_STAGE:
+            review_edge_stream_runtime(item["address"], attrs, manifest, parameters)
         if stage == EDGE_STAGE:
             review_employee_edge(item["type"], attrs, parameters, manifest["run"])
         if stage == "network-client":
@@ -590,6 +645,8 @@ def review(plan, stage, manifest, parameters):
             raise ValueError("network stage differs from the reviewed isolated resources")
     if stage == EDGE_STAGE and set(added) != EDGE_STAGE_CREATES:
         raise ValueError("employee edge stage differs from the three approved resources")
+    if stage == EDGE_RUNTIME_STAGE and set(added) != EDGE_RUNTIME_CREATES:
+        raise ValueError("streaming runtime stage differs from the approved private foundation")
     if stage == TRANSPORT_STAGE and set(added) != TRANSPORT_CREATES:
         raise ValueError("transport stage differs from the approved one-app route and identity resources")
     if stage == FOUNDATION_STAGE and set(added) != FOUNDATION_CREATES:
@@ -638,8 +695,8 @@ def outputs(directory, stage):
 
 def network_profile_for_stage(directory, stage):
     profile = read(directory / "cost-binding.json").get("profile")
-    if stage in {EDGE_STAGE, "network-client"}:
-        expected = EDGE_PROFILE if stage == EDGE_STAGE else NETWORK_PROFILE
+    if stage in {EDGE_STAGE, EDGE_RUNTIME_STAGE, "network-client"}:
+        expected = NETWORK_PROFILE if stage == "network-client" else EDGE_PROFILE
         if profile != expected:
             raise ValueError(f"{stage} requires its own {expected} cost reservation")
     if profile not in {NETWORK_PROFILE, EDGE_PROFILE}:
@@ -770,7 +827,7 @@ def stage_inputs(directory, manifest, stage, supplied):
     common |= {"subscription_id": manifest["subscription_id"], "expires_at": manifest["expires_at"]}
     if stage in {"catalog-free", "sentinel-fixture"}:
         return common
-    if stage in NETWORK_STAGES or stage == EDGE_STAGE:
+    if stage in NETWORK_LAB_STAGES:
         address = supplied["address_space"] if stage == "network-foundation" else read(
             directory / "network-foundation.inputs.json"
         )["address_space"]
@@ -779,13 +836,21 @@ def stage_inputs(directory, manifest, stage, supplied):
         params = common | {
             "region": manifest["region"], "publisher_email": manifest["contact_email"], "address_space": address,
             "private_only": stage != "network-foundation",
-            "publish_probe": stage in {"network-publish-probe", "network-client", EDGE_STAGE},
+            "publish_probe": stage in {"network-publish-probe", "network-client", EDGE_STAGE, EDGE_RUNTIME_STAGE},
             "runner": supplied | {"vm_size": network_vm_size(supplied)} if stage == "network-client" else None,
         }
         if (directory / STAGES[stage] / "edge.tf").is_file():
             profile = network_profile_for_stage(directory, stage)
-            params |= {"edge_perimeter": profile == EDGE_PROFILE,
-                       "employee_edge": supplied if stage == EDGE_STAGE else None}
+            employee_edge = supplied if stage == EDGE_STAGE else None
+            has_stream_runtime = (directory / STAGES[stage] / "stream-runtime.tf").is_file()
+            if has_stream_runtime:
+                params["stream_runtime"] = None
+            if stage == EDGE_RUNTIME_STAGE:
+                if not has_stream_runtime:
+                    raise ValueError("use a network root prepared with the private streaming Terraform")
+                employee_edge = read(directory / f"{EDGE_STAGE}.inputs.json")["employee_edge"]
+                params["stream_runtime"] = {"image_publisher_id": guid(supplied["image_publisher_id"])}
+            params |= {"edge_perimeter": profile == EDGE_PROFILE, "employee_edge": employee_edge}
         if stage == EDGE_STAGE:
             if not params.get("edge_perimeter"):
                 raise ValueError("start the edge lifecycle in a fresh edge-specific network root")
@@ -1152,12 +1217,29 @@ def cleanup_generated_action_group(directory, manifest, stage):
     return {action_group}
 
 
+def check_stream_managed_group_absent(manifest, *, attempts=1, pause=time.sleep):
+    for attempt in range(attempts):
+        if az(manifest, "group", "exists", "--name", f"rg-{manifest['run']}-stream-infra") is False:
+            return
+        if attempt + 1 < attempts:
+            pause(5)
+    raise ValueError("the Azure-managed streaming infrastructure group still exists")
+
+
+def verify_stream_runtime_reservation(directory):
+    components = read(directory / "cost-estimate.json")["components"]
+    if any(not lab_cost.number(components[name]["usd"]) for name in
+           ("runtime", "registry", "private_dns", "diagnostics")):
+        raise ValueError("reserve private runtime, registry, DNS and diagnostics costs before applying the streaming stage")
+
+
 def cleanup_network(directory, manifest):
     work = directory / STAGES["network-foundation"]
     active = terraform_state(work)
     destroy_plan = work / "cleanup-network.tfplan"
     if active:
-        stages = [stage for stage in (*NETWORK_STAGES, EDGE_STAGE) if (directory / f"{stage}.inputs.json").exists()]
+        stages = [stage for stage in (*NETWORK_STAGES, EDGE_STAGE, EDGE_RUNTIME_STAGE)
+                  if (directory / f"{stage}.inputs.json").exists()]
         variables = directory / f"{stages[-1]}.inputs.json"
         command("terraform", "plan", "-input=false", f"-var-file={variables}", "-destroy",
                 f"-out={destroy_plan.name}", cwd=work)
@@ -1166,7 +1248,7 @@ def cleanup_network(directory, manifest):
     if destroy_plan.is_file():
         plan = terraform_json(work, "show", "-json", destroy_plan.name)
         allowed = set().union(*(addresses for _, _, addresses in NETWORK_STAGES.values()))
-        allowed |= EDGE_FOUNDATION_CREATES | EDGE_STAGE_CREATES
+        allowed |= EDGE_FOUNDATION_CREATES | EDGE_STAGE_CREATES | EDGE_RUNTIME_CREATES
         scope = rg_scope(manifest).lower() + "/providers/"
         for item in managed_rows(plan, "delete"):
             resource_id = item["change"]["before"]["id"].lower()
@@ -1179,6 +1261,8 @@ def cleanup_network(directory, manifest):
         if terraform_state(work):
             raise ValueError("managed network resources remain after teardown")
 
+    if (directory / f"{EDGE_RUNTIME_STAGE}.started.json").is_file():
+        check_stream_managed_group_absent(manifest, attempts=36)
     from scenario import cleanup as budget_cleanup
     result = budget_cleanup(directory / "infra/lab/bootstrap", directory, manifest,
                             settling_ids=settling, settling_attempts=36)
@@ -1388,15 +1472,18 @@ def main():
                     amount = sentinel_fixture.cost_check(directory, manifest)
                 else:
                     profile = "apim-developer-mcp"
-                    if args.stage in NETWORK_STAGES or args.stage == EDGE_STAGE:
+                    if args.stage in NETWORK_LAB_STAGES:
                         profile = network_profile_for_stage(directory, args.stage)
                     elif args.stage in PROTECTED_WORKLOAD_STAGES:
                         profile = protected_profile(directory)
                     amount = cost_check(directory, manifest, profile)
                 cloud_preflight(manifest)
-                if (args.stage in NETWORK_STAGES or args.stage == EDGE_STAGE) and profile == EDGE_PROFILE:
+                if (args.stage in NETWORK_LAB_STAGES) and profile == EDGE_PROFILE:
                     federation_boundary(manifest)
                     edge_feature_preflight(manifest)
+                if args.stage == EDGE_RUNTIME_STAGE:
+                    verify_stream_runtime_reservation(directory)
+                    check_stream_managed_group_absent(manifest)
                 if args.action == "plan":
                     result = plan_stage(directory, manifest, args.stage, read(args.inputs) if args.inputs else {})
                 else:

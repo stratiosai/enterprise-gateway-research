@@ -116,6 +116,27 @@ python3 scripts/protected_stage.py apply --run "$RUN" --stage network-employee-e
   --plan-sha256 "$REVIEWED_EDGE_DIGEST"
 ```
 
+### Prepare the private streaming runtime
+
+[Runtime foundation architecture](../../../diagrams/milestones/M04.06-private-runtime-foundation.png)
+
+The `network-stream-runtime` stage follows `network-employee-edge` in the same reviewed `edge-waf` run. Include positive line items for `runtime`, `registry`, `private_dns`, and `diagnostics` in the estimate. Price any Azure-managed Container Apps infrastructure and egress alongside the runtime, as the WAF frontend itself remains private. The lab still uses one Standard v2 unit. [Container Apps network and managed infrastructure](https://learn.microsoft.com/en-us/azure/container-apps/custom-virtual-networks)
+
+From the private input file, supply `image_publisher_id` as the approved Entra object ID. The stage carries forward the existing listener and workspace settings. It adds an internal Consumption workload-profiles environment on a dedicated delegated /27, a lab VNet DNS link and a wildcard A record for the environment's private VIP. The Basic registry uses authenticated registry RBAC and grants `AcrPush` only on that disposable registry. [Internal Container Apps DNS](https://learn.microsoft.com/azure/container-apps/private-endpoints-with-dns) · [ACR repository authorization modes](https://learn.microsoft.com/en-us/azure/container-registry/container-registry-rbac-abac-repository-permissions)
+
+```bash
+python3 scripts/protected_stage.py plan --run "$RUN" --stage network-stream-runtime \
+  --inputs "$PRIVATE_RUNTIME_INPUTS"
+python3 scripts/protected_stage.py apply --run "$RUN" --stage network-stream-runtime \
+  --plan-sha256 "$REVIEWED_RUNTIME_PLAN"
+python3 scripts/verify_private_stream_runtime.py --run "$RUN" --out "$PRIVATE_RUNTIME_RECEIPT"
+python3 scripts/protected_artifacts.py --run "$RUN" --private-transport
+```
+
+The readback binds the exact lab subnet, private VIP, DNS record and link, approved logging workspace, and closed Standard v2 APIM. Image publication verifies the registry's RBAC mode and records the pushed manifest digest. These stages prepare the foundation and image for a subsequent application and authenticated route deployment. The current Developer transport stage remains bound to its own topology.
+
+Normal `protected_stage.py cleanup` removes the runtime through the network state. A successful closeout also requires Azure to remove the dedicated infrastructure group it creates for the internal environment. Leave that provider-managed group under Azure's control while the environment is deleting.
+
 ### Verify the employee edge
 
 The [proof sequence diagram](../../../diagrams/milestones/M04.02-forwarding-proof.png) shows which requests reach APIM and how the receipt verifier joins the WAF evidence.
