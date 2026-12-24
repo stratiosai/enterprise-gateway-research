@@ -15,6 +15,7 @@ from tool_contract import reviewed_schemas
 APIM_API = "2025-09-01-preview"
 NAME = re.compile(r"[a-zA-Z0-9-]{3,90}")
 SHA = re.compile(r"[a-f0-9]{64}")
+RUNTIME_REVISION = re.compile(r"(?:[a-f0-9]{16}|[a-f0-9]{64})")
 MAX_OBSERVATION_BYTES = 12 * 1024 * 1024
 MAX_OBSERVATION_READS = 1500
 APIM_ROUTE = re.compile(
@@ -48,6 +49,12 @@ def promotion_metadata(plan, *, allow_empty=False):
     return {"promotion_sha256": document_hash(plan), "assets": assets}
 
 
+def verify_runtime_marker(policy, expected):
+    markers = {node.get("value") for node in policy.iter("metadata") if node.get("name") == "policy_revision"}
+    if not RUNTIME_REVISION.fullmatch(expected) or markers != {expected}:
+        raise ValueError("reviewed runtime policy marker is absent or ambiguous in the APIM policy")
+
+
 def binding(manifest, plan, release):
     """Turn protected review inputs into an exact, read-only catalog contract."""
     promotion = promotion_metadata(plan)
@@ -73,6 +80,9 @@ def binding(manifest, plan, release):
                 or not re.fullmatch(r"[1-9][0-9]{0,9}", route["apim_revision"])
                 or route["version_lifecycle"] not in ("preview", "production")):
             raise ValueError(f"{key}: invalid release source or catalog references")
+        marker = route.get("runtime_policy_revision")
+        if marker is not None and not RUNTIME_REVISION.fullmatch(marker):
+            raise ValueError(f"{key}: invalid reviewed runtime policy marker")
         if route["version_lifecycle"] != plan["lifecycle"]:
             raise ValueError(f"{key}: catalog version lifecycle differs from promotion")
         reviewed[key] = expected[key] | {field: route[field] for field in identifiers} | {
@@ -80,6 +90,8 @@ def binding(manifest, plan, release):
             "apim_subscription": guid(source[1]), "policy_sha256": route["policy_sha256"],
             "apim_revision": route["apim_revision"], "backend_id": route["backend_id"],
         }
+        if marker is not None:
+            reviewed[key]["runtime_policy_revision"] = marker
     if len({row["apim_api_id"].lower() for row in reviewed.values()}) != len(reviewed):
         raise ValueError("same APIM route selected for multiple catalog assets")
     return workspace, reviewed
@@ -116,7 +128,7 @@ def draft_team_release(manifest, plan, handoff, handoff_sha, policy_plan, policy
     if publication["preserved_server_blocks"] != 0 or any(block(node) for node in applied.iter("return-response")):
         raise ValueError("the source API has an active security hold")
     target_fields = {"apim_revision", "environment", "deployment", "version", "definition"}
-    if not target_fields <= target.keys() <= target_fields | {"unrelated_assets"}:
+    if not target_fields <= target.keys() <= target_fields | {"unrelated_assets", "runtime_policy_revision"}:
         raise ValueError("catalog target must identify the reviewed version and deployment references")
     asset, = handoff["catalog"]
     workspace = rg_scope(manifest) + (f"/providers/Microsoft.ApiCenter/services/{manifest['run']}-inventory/workspaces/default")
@@ -127,6 +139,9 @@ def draft_team_release(manifest, plan, handoff, handoff_sha, policy_plan, policy
                    "policy_sha256": digest, "version_lifecycle": plan["lifecycle"]}},
                "release_evidence": evidence | {"policy_plan_sha256": policy_plan_sha,
                                               "policy_publication_sha256": publication_sha}}
+    if "runtime_policy_revision" in target:
+        verify_runtime_marker(applied, target["runtime_policy_revision"])
+        release["routes"][asset]["runtime_policy_revision"] = target["runtime_policy_revision"]
     binding(manifest, plan, release)
     return release
 
@@ -157,7 +172,7 @@ def verify_source(scope, reviewed, fetch, *, refuse_hold=False):
     policy = arm_get(scope, source + "/policies/policy", APIM_API, fetch, format="rawxml")
     if policy["format"] != "rawxml" or sha256(policy["value"].encode()).hexdigest() != reviewed["policy_sha256"]:
         raise ValueError("APIM policy differs from the reviewed raw policy digest")
-    if refuse_hold:
+    if refuse_hold or "runtime_policy_revision" in reviewed:
         from guard_policy import block, policy as parse_policy
 
         try:
@@ -166,6 +181,8 @@ def verify_source(scope, reviewed, fetch, *, refuse_hold=False):
             raise ValueError("invalid APIM policy XML") from error
         if any(block(node) for node in parsed.iter("return-response")):
             raise ValueError("catalog source is under an active gateway hold")
+        if "runtime_policy_revision" in reviewed:
+            verify_runtime_marker(parsed, reviewed["runtime_policy_revision"])
     return props["apiRevision"]
 
 
@@ -222,6 +239,8 @@ def verify(manifest, plan, release, fetch=az):
         rows.append({"key": key, "source_api": contract["apim_api_id"], "source_revision": revision,
                      "deployment": deployment, "policy_sha256": contract["policy_sha256"],
                      "tool_contract_sha256": contract["tool_contract_sha256"]})
+        if "runtime_policy_revision" in contract:
+            rows[-1]["runtime_policy_revision"] = contract["runtime_policy_revision"]
     unrelated = sorted(asset["key"] for asset in assets if asset["key"] not in reviewed)
     if unrelated != sorted(release.get("unrelated_assets", [])):
         raise ValueError("API Center inventory contains missing, duplicate or unexpected unrelated assets")

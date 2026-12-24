@@ -66,6 +66,20 @@ def verify_journey(promotion, release, catalog_review, discovery, incident_bindi
             or allowed["tool"] != denied["tool"] or allowed["tool"] not in reviewed_tools
             or guid(allowed["client_id"]) not in {guid(value) for value in mcp["authorization"]["clients"]}):
         raise ValueError("runtime proof differs from the approved reader, client or read tool")
+    version_evidence = {}
+    if (runtime_marker := route.get("runtime_policy_revision")) is not None:
+        version = route["version"]
+        definition = route["definition"]
+        if (row.get("runtime_policy_revision") != runtime_marker or discovery.get("version") != version
+                or discovery.get("definition") != definition
+                or any(attempt["policy_revision"] != runtime_marker for attempt in attempts.values())):
+            raise ValueError("discovery or runtime policy marker differs from the verified catalog version")
+        version_evidence = {
+            "catalog_version": version, "catalog_definition": definition,
+            "source_api_id": source_api, "source_revision": route["apim_revision"],
+            "source_policy_sha256": route["policy_sha256"], "runtime_policy_revision": runtime_marker,
+            "tool_contract_sha256": metadata["tool_contract_sha256"],
+        }
     if any(discovery["source_ref"] == row["source_ref"] for rows in incident_packet.values() for row in rows):
         raise ValueError("catalog discovery and runtime require independent source records")
     reconciled = reconcile(incident_binding, incident_packet, approved_source_api=source_api)
@@ -88,13 +102,17 @@ def verify_journey(promotion, release, catalog_review, discovery, incident_bindi
     return {"run": run, "catalog_asset": asset, "observation_source_mode": source_mode,
             "tenant_id": tenant, "workspace_id": workspace, "deployment_id": deployment,
             "endpoint": metadata["endpoint"], "reader_id": reader, "authorized_invoker_id": invoker,
+            "release_sha256": catalog_review["release_sha256"], "catalog_observed_at": catalog_review["observed_at"],
+            "version_evidence": version_evidence,
             "discovery_observed_at": observed.isoformat(), "discovery_source_ref": discovery["source_ref"],
             "catalog_only_probe": {"request_id": guid(edges[guid(denied["case_ref"])]["request_id"]),
                                    "http_status": 403, "backend_calls": 0,
-                                   "sent_utc": clients[guid(denied["case_ref"])]["sent_utc"]},
+                                   "sent_utc": clients[guid(denied["case_ref"])]["sent_utc"],
+                                   "completed_utc": clients[guid(denied["case_ref"])]["utc"]},
             "authorized_probe": {"request_id": guid(edges[guid(allowed["case_ref"])]["request_id"]),
                                  "http_status": 200, "backend_calls": 1,
-                                 "sent_utc": clients[guid(allowed["case_ref"])]["sent_utc"]},
+                                 "sent_utc": clients[guid(allowed["case_ref"])]["sent_utc"],
+                                 "completed_utc": clients[guid(allowed["case_ref"])]["utc"]},
             "azure_collection_performed": False, "independent_source_review_required": True}
 
 

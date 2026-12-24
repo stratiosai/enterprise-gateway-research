@@ -122,6 +122,19 @@ class CatalogReleaseTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "asset kind, ownership, URL or reviewed tool digest differs"):
             verify(self.manifest, self.plan, self.release, self.fetch)
 
+    def test_collects_only_the_runtime_marker_read_back_in_the_apim_policy(self):
+        xml = ('<policies><inbound><trace source="catalog"><message>decision</message>'
+               '<metadata name="policy_revision" value="0123456789abcdef"/></trace></inbound>'
+               '<backend/><outbound/><on-error/></policies>')
+        route = self.release["routes"]["catalog-tools"]
+        self.azure[self.policy]["properties"]["value"] = xml
+        route.update(policy_sha256=sha256(xml.encode()).hexdigest(), runtime_policy_revision="0123456789abcdef")
+        result = verify(self.manifest, self.plan, self.release, self.fetch)
+        self.assertEqual(result["verified"][0]["runtime_policy_revision"], "0123456789abcdef")
+        route["runtime_policy_revision"] = "0123456789abcdee"
+        with self.assertRaisesRegex(ValueError, "runtime policy marker"):
+            verify(self.manifest, self.plan, self.release, self.fetch)
+
     def test_detects_policy_drift_even_with_unchanged_catalog_url(self):
         self.azure[self.policy]["properties"]["value"] += "\n<!-- changed -->"
         with self.assertRaisesRegex(ValueError, "policy differs"):
