@@ -103,14 +103,24 @@ class TransportTests(unittest.TestCase):
         self.assertEqual(len({item["params"]["arguments"]["nonce"] for item in calls}), 3)
 
     def test_service_fixture_runs_through_real_http(self):
-        app = create_app(lambda _: None, lambda _: None, "https://example.invalid/meta")
-        with make_server("127.0.0.1", 0, app) as server:
+        app = create_app(lambda _: None, lambda _: None, "https://example.invalid/meta",
+                         require_gateway_request_id=True)
+
+        def simulated_gateway(request, start):
+            request_id = str(uuid4())
+
+            def with_gateway_id(status, headers, exc_info=None):
+                return start(status, [*headers, ("X-MCP-Request-Id", request_id)], exc_info)
+
+            return app(request | {"HTTP_X_TRANSPORT_GATEWAY_REQUEST_ID": request_id}, with_gateway_id)
+
+        with make_server("127.0.0.1", 0, simulated_gateway) as server:
             thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
             thread.start()
             try:
                 parts = transport.target(f"http://127.0.0.1:{server.server_port}/mcp", True)
                 with self.assertLogs("services.transport_mcp.app", "INFO") as logs:
-                    receipt = transport.verify(parts, "", 4, .2, 1, 1, False)
+                    receipt = transport.verify(parts, "", 4, .2, 1, 1, False, require_gateway_id=True)
                 self.assertEqual(receipt["first"]["progress_events"], 2)
                 self.assertEqual(receipt["fresh_request"]["heartbeats"], 2)
                 resource = f"/subscriptions/{uuid4()}/resourceGroups/lab/providers/Microsoft.App/containerApps/probe"
@@ -118,6 +128,11 @@ class TransportTests(unittest.TestCase):
                     "app": "probe", "resource_id": resource,
                     "event_utc": datetime.fromtimestamp(record.created, timezone.utc).isoformat(),
                 } for record in logs.records]
+                gateway_by_request = {row["request_id"]: row["gateway_request_id"] for row in rows}
+                for case in ("first", "client_disconnect", "fresh_request"):
+                    attempt = receipt[case]
+                    self.assertEqual(gateway_by_request[attempt["request_id"]], attempt["gateway_request_id"])
+                self.assertEqual(len(set(gateway_by_request.values())), 3)
                 joined = verify_runtime(receipt, rows, resource, "probe")
                 self.assertTrue(joined["server_cancellation_verified"], joined)
                 thresholds = {"hold": 200, "first_max": 1000, "gap_max": 1000, "timeout": 4000}

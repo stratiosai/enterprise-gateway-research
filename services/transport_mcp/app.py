@@ -4,6 +4,7 @@ import logging
 import os
 import re
 import time
+from uuid import UUID
 
 from services.catalog_mcp.app import parse, rpc, send
 from services.shared.entra import DelegatedTokens, Forbidden, GatewayTokens, SigningKeysUnavailable, Unauthorized
@@ -27,7 +28,10 @@ def sse(body):
     return b"data: " + json.dumps(body, separators=(",", ":")).encode() + b"\n\n"
 
 
-def timed_response(request_id, nonce, hold):
+def timed_response(request_id, nonce, hold, gateway_request_id=None):
+    event = {"event": "transport_probe_terminal", "request_id": request_id}
+    if gateway_request_id:
+        event["gateway_request_id"] = gateway_request_id
     try:
         for count in (1, 2):
             yield sse({"jsonrpc": "2.0", "method": "notifications/progress",
@@ -36,16 +40,14 @@ def timed_response(request_id, nonce, hold):
             yield b": heartbeat\n\n"
             time.sleep(hold / 2)
     except GeneratorExit:
-        LOG.info(json.dumps({"event": "transport_probe_terminal", "request_id": request_id,
-                             "outcome": "stream_closed_before_result"}))
+        LOG.info(json.dumps(event | {"outcome": "stream_closed_before_result"}))
         raise
-    LOG.info(json.dumps({"event": "transport_probe_terminal", "request_id": request_id,
-                         "outcome": "result_yielded"}))
+    LOG.info(json.dumps(event | {"outcome": "result_yielded"}))
     yield sse({"jsonrpc": "2.0", "id": request_id,
                "result": {"content": [], "structuredContent": {"nonce": nonce}}})
 
 
-def create_app(verify, verify_gateway, metadata_url):
+def create_app(verify, verify_gateway, metadata_url, *, require_gateway_request_id=False):
     if not re.fullmatch(r'https://[^\s"\\]+', metadata_url):
         raise ValueError("use the approved HTTPS resource metadata URL")
     challenge = f'Bearer resource_metadata="{metadata_url}"'
@@ -88,6 +90,11 @@ def create_app(verify, verify_gateway, metadata_url):
                 return rpc(start, request_id, result={"tools": [TOOL]})
             if rpc_method != "tools/call":
                 return rpc(start, request_id, error={"code": -32601, "message": "Method not found"})
+            gateway_request_id = environ.get("HTTP_X_TRANSPORT_GATEWAY_REQUEST_ID", "")
+            if gateway_request_id or require_gateway_request_id:
+                if not re.fullmatch(r"[0-9a-f-]{36}", gateway_request_id, re.I):
+                    raise ValueError("missing or malformed gateway request ID")
+                gateway_request_id = str(UUID(gateway_request_id))
             args = params["arguments"]
             nonce, hold_ms = args["nonce"], args["holdMs"]
             if (params["name"] != NAME or environ.get("HTTP_MCP_NAME") != NAME
@@ -99,7 +106,7 @@ def create_app(verify, verify_gateway, metadata_url):
             return send(start, "400 Bad Request")
         start("200 OK", [("Content-Type", "text/event-stream"), ("Cache-Control", "no-store"),
                          ("X-Accel-Buffering", "no")])
-        return timed_response(request_id, nonce, hold_ms / 1000)
+        return timed_response(request_id, nonce, hold_ms / 1000, gateway_request_id)
 
     return application
 
@@ -110,4 +117,5 @@ def from_environment():
     caller = DelegatedTokens(tenant, fixture, client, "Transport.Probe")
     gateway = GatewayTokens(tenant, fixture, os.environ["GATEWAY_CLIENT_ID"], os.environ["GATEWAY_PRINCIPAL_ID"])
     logging.basicConfig(level=logging.INFO)
-    return create_app(caller.verify, gateway.verify, os.environ["TRANSPORT_RESOURCE_METADATA"])
+    return create_app(caller.verify, gateway.verify, os.environ["TRANSPORT_RESOURCE_METADATA"],
+                      require_gateway_request_id=True)

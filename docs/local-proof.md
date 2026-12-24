@@ -344,6 +344,14 @@ If the current fixture stops after both exact withdrawals and before `complete.j
 
 The final test joins a simulated posted charge to the same run, tenant, subscription and teardown, while preserving the separately reviewed zero estimate and cost owner. This rehearsal incurred no Azure charges. Live validation of the revised command chain and the portal reader and API invocation checks remain open.
 
+## Live Free API Center approval and closeout
+
+Run `eg-e68386fddb11` used Post Proof Development in East US on December 24, 2026. The reviewed foundation created one disposable resource group and one budget with actual-spend notifications at **$25, $50, and $100**. Azure verified the exact group scope and recipient before the Terraform stage deployed one API Center **Free** instance. The run did not deploy an APIM gateway or runtime.
+
+The compound closeout verified the original workload and Terraform approval, the two exact version, definition and deployment readbacks, both withdrawals, preservation of unrelated inventory, and all six evidence files. It found the same teardown attempt and two empty scoped Terraform states at **18:59:55 UTC**. At **19:00 UTC**, a separate Azure read confirmed `rg-eg-e68386fddb11` absent and zero tagged lab groups or resources across both approved subscriptions.
+
+The estimate was **$0**. Azure's last successful read at **18:55 UTC** showed **$8.69 posted before tax** for the earlier campaign. Cost Management rate-limited the post-run read. The catalog portal reader, authorized APIM invocation, catalog-only denial, and interrupted collection remain open. [Azure API Center Free pricing](https://azure.microsoft.com/en-us/pricing/details/api-management/#api-center)
+
 ## Offline recovery scenario
 
 Review a fresh local run alias and a UTC expiry within eight hours. Repeat the plan command with `--apply --plan-sha256 "$REVIEWED_WORKLOAD_SHA"` to execute it. The evidence mode rehashes the saved results without fault injection or replay.

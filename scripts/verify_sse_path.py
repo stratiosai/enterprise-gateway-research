@@ -176,6 +176,8 @@ def verify(binding, binding_digest, packet, now):
             other.append(identity)
     require(verified, "inventory contains no SSE operation to verify")
     return {"binding_sha256": binding_digest, "source_mode": packet["source_mode"],
+            "run": binding["run"], "tenant_id": guid(binding["tenant_id"]),
+            "starts_utc": start.isoformat(), "ends_utc": end.isoformat(),
             "sse_operations_with_verified_settings": sorted(verified), "other_operations_inventoried": sorted(other),
             "stream_delivery_verified": False, "independent_source_review_required": True,
             "azure_operations_performed": False}

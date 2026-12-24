@@ -232,3 +232,8 @@ python3 scripts/scenario.py agent-audit --run "$REVIEW_RUN" --verify-sources \
 Add `--dependencies` if the original plan included it. The verifier checks the private source digests, reruns the APIM-to-audit and incident joins, and compares the complete report with the archived result. The regional verifier checks a digest pointer to the retained artifact. Share the approved count-only export through the regional review handoff.
 
 For `eg-603157010603`, both regenerated receipts matched their original bytes, and the expired run reproduced its saved combined report. Q06 kept the unresolved link and Q19 kept all eight owner handoffs open.
+
+
+## December 24 lab entitlement readback
+
+Microsoft Graph reported the existing `AGENT_365` SKU enabled with **two assigned units** and the Agent 365 service plan enabled in the lab tenant. Both Microsoft service principals read back as enabled. Graph denied the catalog read to the current login. This lookup used existing access, required no Azure deployment or license purchase, and did not change tenant configuration. The Stryker tenant, Agent 365 catalog access and end-to-end telemetry still need their own evidence.

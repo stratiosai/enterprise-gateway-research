@@ -11,7 +11,7 @@ import socket
 from threading import Timer
 import time
 from urllib.parse import urlsplit
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 
 VERSION = "2026-07-28"
@@ -126,13 +126,21 @@ def stream_events(response, wire, started, timeout):
             data.append(line[5:].removeprefix(b" "))
 
 
-def stream_call(parts, credential, timeout, hold, first_max, gap_max, *, disconnect=False):
+def stream_call(parts, credential, timeout, hold, first_max, gap_max, *, disconnect=False,
+                require_gateway_id=False):
     nonce = uuid4().hex
     params = {"name": TOOL, "arguments": {"nonce": nonce, "holdMs": round(hold * 1000)},
               "_meta": {"progressToken": nonce}}
     progress = []
     heartbeats = []
+    attempt_start = datetime.now(timezone.utc)
     with post(parts, "tools/call", params, credential, timeout) as (response, wire, request_id, started):
+        observation = {"request_id": request_id, "started_utc": attempt_start.isoformat()}
+        if require_gateway_id:
+            ids = response.headers.get_all("X-MCP-Request-Id", [])
+            require(len(ids) == 1 and re.fullmatch(r"[0-9a-f-]{36}", ids[0], re.I),
+                    "expected one APIM request ID on the SSE response")
+            observation["gateway_request_id"] = str(UUID(ids[0]))
         require("Mcp-Session-Id" not in response.headers, "unexpected legacy session header")
         for kind, arrived, body in stream_events(response, wire, started, timeout):
             if kind == "heartbeat":
@@ -149,8 +157,8 @@ def stream_call(parts, credential, timeout, hold, first_max, gap_max, *, disconn
                 require(progress[0][0] <= first_max, "first progress missed latency target")
                 if disconnect:
                     stop_reading(wire)
-                    return {"request_id": request_id, "disconnect_after_progress": True,
-                            "first_progress_ms": round(arrived * 1000)}
+                    return observation | {"disconnect_after_progress": True, "first_progress_ms": round(arrived * 1000),
+                                          "finished_utc": datetime.now(timezone.utc).isoformat()}
                 continue
             result = rpc_result(body, request_id)
             require(not result.get("isError") and result.get("structuredContent") == {"nonce": nonce},
@@ -164,7 +172,8 @@ def stream_call(parts, credential, timeout, hold, first_max, gap_max, *, disconn
             max_gap = max(b - a for a, b in zip(arrivals, arrivals[1:]))
             require(max_gap <= gap_max, "stream exceeded maximum idle gap")
             arrival_ms = [round(stamp * 1000) for stamp in arrivals]
-            return {"request_id": request_id, "progress_events": len(progress), "heartbeats": len(heartbeats),
+            return observation | {"progress_events": len(progress), "heartbeats": len(heartbeats),
+                                 "finished_utc": datetime.now(timezone.utc).isoformat(),
                     "first_progress_ms": round(progress[0][0] * 1000),
                     "max_gap_ms": max(b - a for a, b in zip(arrival_ms, arrival_ms[1:])),
                     "completion_ms": round(arrived * 1000),
@@ -173,7 +182,7 @@ def stream_call(parts, credential, timeout, hold, first_max, gap_max, *, disconn
     raise ProbeError("SSE ended without a correlated tool result")
 
 
-def verify(parts, credential, timeout, hold, first_max, gap_max, require_challenge):
+def verify(parts, credential, timeout, hold, first_max, gap_max, require_challenge, *, require_gateway_id=False):
     started = datetime.now(timezone.utc)
     if require_challenge:
         with post(parts, "tools/list", {}, "", timeout) as (response, _, _, _):
@@ -187,10 +196,11 @@ def verify(parts, credential, timeout, hold, first_max, gap_max, require_challen
         require(isinstance(tools, list) and len(tools) == 1 and tools[0].get("name") == TOOL
                 and tools[0].get("annotations", {}).get("readOnlyHint") is True and not result.get("nextCursor"),
                 "expected an isolated route exposing only the synthetic read-only probe")
-    first = stream_call(parts, credential, timeout, hold, first_max, gap_max)
-    cancelled = stream_call(parts, credential, timeout, hold, first_max, gap_max, disconnect=True)
-    retry = stream_call(parts, credential, timeout, hold, first_max, gap_max)
-    return {"protocol": VERSION, "challenge_verified": require_challenge,
+    first = stream_call(parts, credential, timeout, hold, first_max, gap_max, require_gateway_id=require_gateway_id)
+    cancelled = stream_call(parts, credential, timeout, hold, first_max, gap_max, disconnect=True,
+                            require_gateway_id=require_gateway_id)
+    retry = stream_call(parts, credential, timeout, hold, first_max, gap_max, require_gateway_id=require_gateway_id)
+    return {"protocol": VERSION, "challenge_verified": require_challenge, "url": parts.geturl(),
             "started_utc": started.isoformat(), "finished_utc": datetime.now(timezone.utc).isoformat(),
             "first": first, "client_disconnect": cancelled, "fresh_request": retry,
             "server_cancellation_verified": False}
@@ -200,6 +210,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--url", required=True, help="Pre-approved isolated MCP fixture URL")
     parser.add_argument("--loopback", action="store_true", help="Permit HTTP on 127.0.0.1 only, without credentials")
+    parser.add_argument("--require-apim-correlation", action="store_true",
+                        help="Require one gateway-assigned response request ID per streaming attempt")
     parser.add_argument("--hold", type=float, default=2)
     parser.add_argument("--first-max", type=float, default=1.5)
     parser.add_argument("--gap-max", type=float, default=2)
@@ -214,7 +226,8 @@ def main():
     try:
         parts = target(args.url, args.loopback)
         require(not args.loopback or parts.scheme == "http", "loopback mode requires local HTTP")
-        evidence = verify(parts, credential, args.timeout, args.hold, args.first_max, args.gap_max, not args.loopback)
+        evidence = verify(parts, credential, args.timeout, args.hold, args.first_max, args.gap_max, not args.loopback,
+                          require_gateway_id=args.require_apim_correlation)
         print(json.dumps({"utc": datetime.now(timezone.utc).isoformat(), "fixture_scope": "local" if args.loopback else "remote",
                           "threshold_ms": {"hold": round(args.hold * 1000), "first_max": round(args.first_max * 1000),
                                            "gap_max": round(args.gap_max * 1000), "timeout": round(args.timeout * 1000)}}

@@ -75,3 +75,49 @@ python3 scripts/verify_transport_runtime.py --probe "$PRIVATE_EVIDENCE/transport
 ```
 
 6. Separately record the active gateway and edge policy, verify direct origin refusal, repeat on supported real client paths, and compare longer streaming durations to the service target. Preserve evidence and remove the disposable resources. M04.06 requires a cloud run, a supported client inventory and a joined cancellation receipt from the live runtime.
+
+## Join the client, APIM and runtime
+
+The [sequence diagram](../diagrams/milestones/M04.06-stream-correlation.png) shows the two request identifiers and the three stream outcomes validated by this proof.
+
+On the isolated streaming operation, place these policies in the corresponding sections of the effective policy. The existing gateway identity policy supplies the separately signed workload token. APIM replaces both correlation header values with its own request ID. The Container Apps fixture validates the gateway token before using the private header and logs only the JSON-RPC request ID, gateway request ID and terminal outcome.
+
+```xml
+<!-- inbound, before sending the request to Container Apps -->
+<set-header name="X-Transport-Gateway-Request-Id" exists-action="override">
+  <value>@(context.RequestId.ToString())</value>
+</set-header>
+<!-- outbound, on the streaming response -->
+<set-header name="X-MCP-Request-Id" exists-action="override">
+  <value>@(context.RequestId.ToString())</value>
+</set-header>
+```
+
+Run the approved client command with `--require-apim-correlation`. It requires one valid APIM ID per streaming response and records an attempt-specific UTC window. Retain the URL used by the client. When Application Gateway rewrites Host, its client-facing URL can differ from the APIM URL that Azure logs. The binding records both explicitly.
+
+In the approved Log Analytics workspace, query the exact APIM resource and the three gateway request IDs from the client receipt. Retain duplicate rows. Project only these fields for the gateway evidence.
+
+```kusto
+ApiManagementGatewayLogs
+| where TimeGenerated between (datetime(<start>) .. datetime(<finish-plus-30s>))
+| where _ResourceId =~ "<apim-arm-id>"
+| where tolower(CorrelationId) in ("<first-apim-id>", "<disconnect-apim-id>", "<fresh-apim-id>")
+| project gateway_request_id=tolower(CorrelationId), resource_id=_ResourceId, api_id=ApiId,
+          operation=OperationId, api_revision=ApiRevision, method=Method, url=Url, event_utc=TimeGenerated,
+          response_status=ResponseCode, backend_status=BackendResponseCode
+```
+
+Add `gateway_request_id=tostring(d.gateway_request_id)` to the existing runtime projection. Bind the approved Container App resource ID and the actual log resource scope. Some Container Apps queries project the managed environment ARM ID as `_ResourceId`; in that case bind the environment and verify the app name alongside it. [APIM gateway log columns](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/apimanagementgatewaylogs)
+
+Use the [fixture](../tests/test_verify_transport_path.py) as the field reference for the binding. Pin the six evidence artifact hashes in `source_sha256` using the input names `probe`, `gateway`, `runtime`, `timing`, `configuration`, and `configuration_binding`. Save each file privately.
+
+```bash
+python3 scripts/verify_transport_path.py \
+  --binding "$PRIVATE_PATH_BINDING" --reviewed-binding-sha256 "$REVIEWED_PATH_SHA" \
+  --probe "$PRIVATE_PROBE" --gateway "$PRIVATE_GATEWAY_PROJECTION" \
+  --runtime "$PRIVATE_RUNTIME_PROJECTION" --timing "$REVIEWED_TIMING_TARGETS" \
+  --configuration "$PRIVATE_SSE_CONFIGURATION_RECEIPT" \
+  --configuration-binding "$PRIVATE_SSE_BINDING" --out "$PRIVATE_PATH_RECEIPT"
+```
+
+This check verifies the APIM operation and revision, the previously reviewed SSE topology, all three gateway IDs, the runtime's cancellation, and the timing thresholds. The fixture exercises the join. Crediting the Azure path requires original logs and client evidence from the live run, including the cancellation response and one successful synthetic result from each complete attempt.
