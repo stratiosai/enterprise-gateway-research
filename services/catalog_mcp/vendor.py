@@ -1,19 +1,42 @@
 """Read-only vendor adapter contract with separate delegated and workload paths."""
 
+import json
+from pathlib import Path
+
 from azure.core.exceptions import AzureError
 
 from services.catalog_mcp.app import parse, rpc, send
 from services.shared.entra import Forbidden, SigningKeysUnavailable, Unauthorized, distinct_exchange_token
+from services.shared.tool_contract import complete_tool_list, schema_digest, verify_tool_list
 
 DELEGATED_SCOPE = "Vendor.Invoke"
 WORKLOAD_ROLE = "Vendor.Metadata.Read"
 RECORD_TOOL = "vendor_read_record"
 HEALTH_TOOL = "vendor_read_health"
 RECORD_ID = "restricted-fixture"
+CONTRACT = json.loads(Path(__file__).with_name("vendor_contract.json").read_bytes())
+CONTRACT_REVISION = CONTRACT["revision"]
+APPROVED_SCHEMAS = [
+    {
+        "name": tool["name"],
+        "schema_sha256": schema_digest(tool["inputSchema"]),
+        "output_schema_sha256": schema_digest(tool["outputSchema"]),
+    }
+    for tool in CONTRACT["tools"]
+]
 
 
-def create_app(verify_user, verify_workload, consent_active, exchange, read_sensitive, read_health):
-    """Bind the adapter to one reviewed resource and a public status operation."""
+def create_app(verify_user, verify_workload, consent_active, exchange, read_sensitive, read_health, *, discover):
+    """Require fresh complete discovery and pass the verified revision to each source read.
+
+    The connector must enforce the revision at the source and fail if it changes.
+    """
+    def verify_source_contract():
+        revision, pages = discover()
+        if revision != CONTRACT_REVISION:
+            raise ValueError("vendor contract revision differs from the reviewed version")
+        verify_tool_list(APPROVED_SCHEMAS, complete_tool_list(pages))
+        return revision
 
     def application(environ, start):
         if environ["PATH_INFO"] != "/mcp":
@@ -39,7 +62,7 @@ def create_app(verify_user, verify_workload, consent_active, exchange, read_sens
                 claims = verify_workload(authorization)
                 if claims["roles"] != [WORKLOAD_ROLE]:
                     raise Forbidden("only the adapter metadata role is approved")
-                status = read_health()
+                status = read_health(verify_source_contract())
                 if status not in ("ready", "degraded"):
                     raise ValueError("invalid reviewed health result")
                 record = {"status": status}
@@ -59,10 +82,11 @@ def create_app(verify_user, verify_workload, consent_active, exchange, read_sens
     def delegated_read(subject, assertion, client):
         if consent_active(subject, client) is not True:
             raise Forbidden("active consent is required")
+        revision = verify_source_contract()
         credential = exchange(assertion)
         if not distinct_exchange_token(credential, assertion):
             raise ValueError("invalid vendor exchange result")
-        record = read_sensitive(credential, RECORD_ID)
+        record = read_sensitive(credential, RECORD_ID, revision)
         if record is None:
             return None
         if record["id"] != RECORD_ID or not isinstance(record["summary"], str):

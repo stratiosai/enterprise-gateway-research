@@ -63,6 +63,16 @@ The receipt records parity and authorization outcomes using synthetic user alias
 }
 ```
 
+## Runtime contract enforcement
+
+![Numbered delegated vendor flow through APIM and the adapter, with discovery, a revision-bound read and result JSON](../../diagrams/milestones/M03.06-vendor-runtime-contract.png)
+
+The [versioned tool inventory](../../services/catalog_mcp/vendor_contract.json) defines the exact local adapter tool names and input and output schema digests. The local scenario plan binds those digests, the contract revision, the delegated scope and the metadata-only application role. The adapter and release pipeline share the same discovery verifier.
+
+For an authorized call, the adapter first checks user consent or the workload application's exact role. It then retrieves fresh vendor discovery on that call and verifies the revision, complete cursor chain, unique request IDs, and the exact input and output schemas. Unknown tool names and unapproved arguments receive 403 before discovery. A discovery error or changed revision or schema receives 503 before delegated credential exchange and record access. [MCP tools and pagination](https://modelcontextprotocol.io/specification/2025-11-25/server/tools)
+
+The connector also supplies the reviewed revision when requesting the source record. The synthetic source checks that precondition before its record ACL and returns 412 if the source revision moved between discovery and the read. The adapter reports 503 and returns no record. A production connector needs an authenticated discovery identity, the exact approved source endpoint, and an enforceable revision boundary at the source. A provider that cannot enforce the revision must remain outside this profile. Configure a nonempty `allowed_tools` list on the relevant Foundry connection. [Foundry MCP connection](https://learn.microsoft.com/en-us/azure/foundry/agents/how-to/tools/model-context-protocol)
+
 ## Run the offline comparison
 
 ```sh
@@ -73,6 +83,6 @@ python3 scripts/scenario.py vendor-entitlements --run "$RUN" --verify-evidence \
   --plan-sha256 "$REVIEWED_WORKLOAD_SHA"
 ```
 
-Rehearsal `eg-34130888aa3f` matched two users against separate direct and adapter client credentials. Revoking A at the source made both paths return 403. After restoring the source ACL, withdrawing consent only for the adapter stopped its request and left direct access available. The app-only and unapproved record attempts made zero sensitive source calls. The run created no Azure resources.
+Rehearsal `eg-34130888aa3f` matched two users against separate direct and adapter client credentials. Revoking A at the source made both paths return 403. After restoring the source ACL, withdrawing consent only for the adapter stopped its request and left direct access available. The app-only and unapproved record attempts made zero sensitive source calls. The run created no Azure resources. The follow-up rehearsal `eg-83cbb4c51788` also verified input schema drift, a changed inventory revision and a source revision race. Its separate unknown-tool attempt was refused before discovery, and the local evidence reverified after scratch cleanup.
 
 To credit Q22's vendor metric, the data owner must approve an actual vendor integration and independently verify the two-user comparison against its live source records. The synthetic receipt leaves `vendor_acl_verified` false.

@@ -1,0 +1,30 @@
+{
+  "revision": "vendor-fixture-v1",
+  "tools": [
+    {
+      "name": "vendor_read_record",
+      "inputSchema": {
+        "type": "object",
+        "properties": {"record_id": {"type": "string", "enum": ["restricted-fixture"]}},
+        "required": ["record_id"],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {"id": {"type": "string", "enum": ["restricted-fixture"]}, "summary": {"type": "string"}},
+        "required": ["id", "summary"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "vendor_read_health",
+      "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false},
+      "outputSchema": {
+        "type": "object",
+        "properties": {"status": {"type": "string", "enum": ["ready", "degraded"]}},
+        "required": ["status"],
+        "additionalProperties": false
+      }
+    }
+  ]
+}
