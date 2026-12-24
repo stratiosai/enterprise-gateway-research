@@ -8,6 +8,7 @@ from subprocess import SubprocessError
 
 from catalog import API
 from catalog_preflight import APIM, CENTER, read_arm, scoped_id
+from catalog_release import document_hash
 from federation_access import RBAC_VERSION, review_access
 from scenario import az, checkpoint_once, guid, utc, verify_account
 
@@ -101,7 +102,8 @@ def main():
         checkpoint_once(args.out, result)
     except (AttributeError, KeyError, OSError, SubprocessError, TypeError, ValueError) as error:
         parser.exit(1, f"Catalog role review failed ({type(error).__name__}). Check the private scope and read access.\n")
-    print(json.dumps({"receipt": str(args.out), "visible_read_without_policy_writes": result["visible_read_without_policy_writes"]}))
+    print(json.dumps({"receipt": str(args.out), "sha256": document_hash(result),
+                      "visible_read_without_policy_writes": result["visible_read_without_policy_writes"]}))
 
 
 if __name__ == "__main__":

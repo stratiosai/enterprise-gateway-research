@@ -40,6 +40,30 @@ def normalized_region(value):
     return re.sub(r"\s+", "", value.lower())
 
 
+def source_inventory(scope, center_id, fetch):
+    source_path = center_id + "/workspaces/default/apiSources"
+    source_rows = {}
+    for source in pages(scope, source_path, fetch, api=SOURCE_API):
+        source_id = source["id"]
+        if (
+            source_id.lower() != (source_path + "/" + source["name"]).lower()
+            or not re.fullmatch(r"[a-zA-Z0-9-]{1,90}", source["name"])
+            or source_id.lower() in source_rows
+        ):
+            raise ValueError("duplicate or out-of-scope API source")
+        props = source["properties"]
+        apim = (props.get("azureApiManagementSource") or {}).get("resourceId")
+        if apim is not None and not APIM.fullmatch(apim):
+            raise ValueError("API Management integration contains an invalid resource ID")
+        source_rows[source_id.lower()] = {
+            "id": source_id, "apim_id": apim,
+            "link_state": (props.get("linkState") or {}).get("state"),
+            "import_specification": props.get("importSpecification"),
+            "target_environment_id": props.get("targetEnvironmentId"),
+        }
+    return sorted(source_rows.values(), key=lambda item: item["id"].lower())
+
+
 def collect(tenant, subscriptions, approved_apim, fetch=az):
     tenant = guid(tenant)
     subs = {guid(value) for value in subscriptions}
@@ -66,29 +90,10 @@ def collect(tenant, subscriptions, approved_apim, fetch=az):
             center_id = center["id"]
             if scoped_id(center_id, CENTER, {sub}) != sub or center_id.lower() in centers:
                 raise ValueError("API Center service list contains a duplicate or out-of-scope center")
-            source_path = center_id + "/workspaces/default/apiSources"
-            source_rows = {}
-            for source in pages(scope, source_path, fetch, api=SOURCE_API):
-                source_id = source["id"]
-                if (
-                    source_id.lower() != (source_path + "/" + source["name"]).lower()
-                    or not re.fullmatch(r"[a-zA-Z0-9-]{1,90}", source["name"])
-                    or source_id.lower() in source_rows
-                ):
-                    raise ValueError("duplicate or out-of-scope API source")
-                props = source["properties"]
-                apim = (props.get("azureApiManagementSource") or {}).get("resourceId")
-                if apim is not None and not APIM.fullmatch(apim):
-                    raise ValueError("API Management integration contains an invalid resource ID")
-                source_rows[source_id.lower()] = {
-                    "id": source_id, "apim_id": apim,
-                    "link_state": (props.get("linkState") or {}).get("state"),
-                    "import_specification": props.get("importSpecification"),
-                }
             centers[center_id.lower()] = {
                 "id": center_id, "tier": center["sku"]["name"],
                 "location": normalized_region(center["location"]),
-                "sources": sorted(source_rows.values(), key=lambda item: item["id"].lower()),
+                "sources": source_inventory(scope, center_id, fetch),
             }
     for apim, sub in apim_scopes.items():
         item = read_arm(scopes[sub], apim, "2024-05-01", fetch)
