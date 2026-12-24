@@ -290,6 +290,7 @@ def verify_retirement(binding, plan, publication, before, after, side, plan_sha)
     return observed | {"tenant_id": plan["tenant_id"], "retired_side": side, "registration_plan_sha256": plan_sha,
                        "retired_source_api": entries[retired]["source_api"],
                        "preserved_source_api": entries[preserved]["source_api"],
+                       "preserved_endpoint": entries[preserved]["endpoint"], "lease_expires_at": plan["expires_at"],
                        "independent_source_review_required": True}
 
 

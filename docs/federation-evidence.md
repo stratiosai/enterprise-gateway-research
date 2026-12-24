@@ -321,3 +321,11 @@ Use the same private journal and approved native connection settings. Select com
 Collect gateway and backend receipts for the selected calls, then add `--progress` to `federation_handoff.py assemble` and `federation_native.py`. For the live collectors, include a successful control in each gateway so the backend windows have independent positive witnesses. The progress report records exact native matches, missing gateway primaries, missing native receipts, unmatched retries and pending attempts. It retains the same source and identity checks for every supplied match.
 
 The offline command-chain rehearsal used two synthetic gateway primaries, one native receipt and a separate pending attempt. The final verification commands require the regular complete export, all 18 native calls and no unresolved retries. Progress artifacts cannot close Q20.
+
+### Verify client discovery and a fresh call after withdrawal
+
+Use an approved catalog reader to look up both assets after the withdrawal converges. Save a protected discovery projection containing `workspace_id`, `catalog_retirement_sha256`, `reader_id`, `observed_at`, `source_ref`, `searched_assets` and `asset_endpoints`. List both asset names in `searched_assets` and only the surviving advertised endpoint in `asset_endpoints`. Use the test Reader bound to the federation campaign.
+
+From a verified native connection, send a fresh Reader lookup using the discovered endpoint. Produce a separate progress bundle and native receipt for that one call. Include the client result, matching gateway event and independently verified backend completion. Add `--post-withdrawal-discovery "$PRIVATE_DISCOVERY"`, `--post-withdrawal-bundle "$FOLLOWUP_BUNDLE"` and `--post-withdrawal-native "$FOLLOWUP_NATIVE_RECEIPT"` to the federation offline review along with `--catalog-retirement`. Use the [native replay progress workflow](#review-native-client-evidence-during-the-replay) for the follow-up projections.
+
+The verifier pins all three inputs and checks the exact endpoint, Reader, new request ID and sequence inside the lease. The offline rehearsal linked one synthetic Foundry call after withdrawal. Its follow-up receipt stays separate from the original 18-call native matrix and does not close live acceptance.

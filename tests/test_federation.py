@@ -104,6 +104,43 @@ class FederationTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "binding mismatch"):
             verify_incident(bundle, receipt)
 
+    def test_surviving_client_requires_post_withdrawal_discovery_and_distinct_backend_verified_read(self):
+        from federation_review import verify_surviving_client
+
+        binding, plan, bundle = fixture()
+        slot = "foundry/domain/reader-lookup"
+        old = next(row for row in bundle["attempts"] if row["slot"] == slot)["request_id"]
+        new, case = ident(812), ident(813)
+        after = {key: [copy.deepcopy(next(row for row in bundle[key] if row["request_id"] == old))]
+                 for key in ("attempts", "gateway", "backend")}
+        for rows in after.values():
+            rows[0].update(request_id=new, case_ref=case)
+        after |= {"environment": "synthetic", "review_mode": "progress"}
+        endpoint = "https://domain.example.com/hf-lab/mcp"
+        sources = {"bindings": binding, "bundle": bundle, "post_withdrawal_bundle": after,
+                   "catalog_retirement": {"retired_side": "platform", "workspace_id": "/test/catalog",
+                                          "withdrawn_asset": "federation-platform", "preserved_endpoint": endpoint,
+                                          "after_utc": "2026-12-19T17:58:59Z", "lease_expires_at": "2026-12-19T18:02:00Z"},
+                   "post_withdrawal_discovery": {"catalog_retirement_sha256": "c" * 64,
+                                                 "workspace_id": "/test/catalog", "reader_id": binding["actors"]["reader"],
+                                                 "source_ref": "catalog-discovery", "observed_at": "2026-12-19T17:59:25Z",
+                                                 "searched_assets": ["federation-platform", "federation-domain"],
+                                                 "asset_endpoints": {"federation-domain": [endpoint]}},
+                   "post_withdrawal_native": {"review_mode": "progress", "binding_sha256": "a" * 64,
+                                              "bundle_sha256": "b" * 64, "verified_primary_receipts": 1,
+                                              "independent_source_review_required": True,
+                                              "connections": {"domain/foundry": {"endpoint": endpoint}},
+                                              "native": {slot: {"request_id": new, "invoked_utc": "2026-12-19T17:59:58Z"}}}}
+        pins = {"bindings": "a" * 64, "post_withdrawal_bundle": "b" * 64,
+                "catalog_retirement": "c" * 64, "post_withdrawal_discovery": "d" * 64}
+        self.assertTrue(verify_surviving_client(sources, pins, plan)["post_withdrawal_client_verified"])
+        sources["post_withdrawal_native"]["native"][slot]["invoked_utc"] = "2026-12-19T17:59:20Z"
+        with self.assertRaisesRegex(ValueError, "does not follow catalog discovery"):
+            verify_surviving_client(sources, pins, plan)
+        sources["post_withdrawal_discovery"]["asset_endpoints"]["federation-platform"] = ["https://old.example.com"]
+        with self.assertRaisesRegex(ValueError, "client discovery differs"):
+            verify_surviving_client(sources, pins, plan)
+
     def test_requires_different_subscriptions_and_connection_references(self):
         binding, _, _ = fixture()
         binding["gateways"]["domain"] = copy.deepcopy(binding["gateways"]["platform"])

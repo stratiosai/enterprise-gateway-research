@@ -8,6 +8,7 @@ from receipt_signatures import HEX_DIGEST, bounded_file, unique_json
 from verify_sentinel import SENTINEL_PRODUCTS
 
 NAMES = ("federation-review.json",)
+POST_WITHDRAWAL = ("post_withdrawal_bundle", "post_withdrawal_native", "post_withdrawal_discovery")
 
 
 def verify_incident(bundle, incident):
@@ -68,6 +69,49 @@ def verify_ownership(binding, access):
             "cross_scope_policy_denials": 2, "cross_scope_query_denials": 4}
 
 
+def verify_surviving_client(sources, fingerprints, matrix):
+    retirement = sources["catalog_retirement"]
+    discovery = sources["post_withdrawal_discovery"]
+    bundle = sources["post_withdrawal_bundle"]
+    native = sources["post_withdrawal_native"]
+    other, = set(GATEWAYS) - {retirement["retired_side"]}
+    key = f"federation-{other}"
+    endpoint = retirement["preserved_endpoint"]
+    discovered = timestamp(discovery["observed_at"])
+    expires = timestamp(retirement["lease_expires_at"])
+    require(discovery["workspace_id"].lower() == retirement["workspace_id"].lower()
+            and discovery["catalog_retirement_sha256"] == fingerprints["catalog_retirement"]
+            and guid(discovery["reader_id"]) == guid(sources["bindings"]["actors"]["reader"])
+            and sorted(discovery["searched_assets"]) == sorted((retirement["withdrawn_asset"], key))
+            and discovery["asset_endpoints"] == {key: [endpoint]}
+            and timestamp(retirement["after_utc"]) <= discovered < expires
+            and isinstance(discovery["source_ref"], str) and discovery["source_ref"].strip(),
+            "client discovery differs from the surviving catalog entry, approved reader or withdrawal window")
+    require(bundle.get("review_mode") == native.get("review_mode") == "progress"
+            and not bundle.get("pending_attempt_ids")
+            and native["binding_sha256"] == fingerprints["bindings"]
+            and native["bundle_sha256"] == fingerprints["post_withdrawal_bundle"]
+            and native["verified_primary_receipts"] == 1 and native["independent_source_review_required"] is True,
+            "client invocation requires one exact post-withdrawal native receipt")
+    attempt, = bundle["attempts"]
+    slot, request = attempt["slot"], guid(attempt["request_id"])
+    case = matrix["cases"][slot]
+    require(attempt["primary"] is True and case["route"] == other and slot.endswith("/reader-lookup")
+            and set(native["native"]) == {slot} and guid(native["native"][slot]["request_id"]) == request
+            and native["connections"][f"{other}/{case['surface']}"]["endpoint"] == endpoint,
+            "client call is outside the approved surviving Reader endpoint")
+    require(not any(row["request_id"] and guid(row["request_id"]) == request
+                    for row in sources["bundle"]["attempts"]), "client call reused a pre-withdrawal request")
+    gateway, = bundle["gateway"]
+    require(discovered <= timestamp(native["native"][slot]["invoked_utc"]) <= timestamp(gateway["timestamp"]) < expires,
+            "surviving gateway call does not follow catalog discovery within the lease")
+    status = reconcile(matrix | {"cases": {slot: case}}, bundle)
+    require(status["status"] == "reconciled" and status["primary_grants"] == 1,
+            "the surviving client invocation lacks its backend completion")
+    return {"post_withdrawal_client_verified": True, "surviving_route": other, "client_slot": slot,
+            "request_id": request, "discovery_source_sha256": fingerprints["post_withdrawal_discovery"]}
+
+
 def prepare(args):
     if args.bindings is None or args.bundle is None:
         raise ValueError("provide private federation bindings and a normalized evidence bundle")
@@ -75,6 +119,10 @@ def prepare(args):
              "incident_receipt": getattr(args, "incident_receipt", None),
              "catalog_retirement": getattr(args, "catalog_retirement", None),
              "access_review": getattr(args, "access_review", None)}
+    related = {key: getattr(args, key, None) for key in POST_WITHDRAWAL}
+    if any(related.values()) and (not all(related.values()) or not paths["catalog_retirement"]):
+        raise ValueError("post-withdrawal client review requires discovery, gateway and native evidence plus catalog retirement")
+    paths.update(related)
     raw = {name: bounded_file(path, 8_000_000, private=True) for name, path in paths.items() if path is not None}
     sources = {name: unique_json(value) for name, value in raw.items()}
     fingerprints = {name: sha256(value).hexdigest() for name, value in raw.items()}
@@ -100,6 +148,8 @@ def prepare(args):
         if "catalog_retirement" in sources:
             receipt.update(verify_catalog_retirement(sources["bindings"], fingerprints["bindings"],
                                                      sources["catalog_retirement"]))
+        if "post_withdrawal_discovery" in sources:
+            receipt.update(verify_surviving_client(sources, fingerprints, matrix))
         if "access_review" in sources:
             receipt.update(verify_ownership(sources["bindings"], sources["access_review"]))
         return receipt
@@ -109,4 +159,5 @@ def prepare(args):
 
 def main(argv):
     return local_scenario.main(argv, scenario="federation", names=NAMES, prepare=prepare,
-                               inputs=("bindings", "bundle", "native_receipt", "incident_receipt", "catalog_retirement", "access_review"), lane="offline-review")
+                               inputs=("bindings", "bundle", "native_receipt", "incident_receipt", "catalog_retirement", "access_review",
+                                       *POST_WITHDRAWAL), lane="offline-review")

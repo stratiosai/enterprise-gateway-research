@@ -52,7 +52,7 @@ def verify_settings(binding, pair, rows, identify):
         require(timestamp(pair["verified_at"]) <= timestamp(row["observed_utc"])
                 <= min(utc(), timestamp(pair["expires_at"])), "native setup evidence is outside the approved lease")
         verified[key] = {"runtime": row["runtime"], "settings_sha256": identify(row["source"]),
-                         "observed_utc": row["observed_utc"]}
+                         "observed_utc": row["observed_utc"], "endpoint": endpoint}
     require(set(verified) == expected, "expected all six native connection settings")
     return verified
 
@@ -100,7 +100,8 @@ def verify_calls(binding, pair, settings, native, bundle, identify, *, progress=
             value = row.get(field)
             require(value is None or (isinstance(value, str) and 0 < len(value.strip()) <= 200),
                     "agent and model observations must have short references or be recorded as unknown")
-        results[slot] = {"request_id": request, "runtime": row["runtime"], "source_sha256": runtime_hash,
+        results[slot] = {"request_id": request, "runtime": row["runtime"], "invoked_utc": row["invoked_utc"],
+                         "source_sha256": runtime_hash,
                          "bridge_sha256": bridge_hash, "agent_observed": bool(row.get("agent_ref")),
                          "model_observed": bool(row.get("model_ref"))}
     require(progress or set(results) == set(primary), "expected a matching native invocation for all 18 primary cases")
