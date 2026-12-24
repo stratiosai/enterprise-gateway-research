@@ -304,6 +304,14 @@ class WorkloadPlanTest(unittest.TestCase):
         with self.assertRaises(FileNotFoundError):
             recover()
 
+    def test_scoped_teardown_receipt_accepts_the_streaming_stage(self):
+        foundation = {"state_empty": True, "group_absent": True, "utc": utc().isoformat()}
+        save(self.run / "cleanup.json", foundation)
+        stages = ["transport", "runtime", "gateway", "identity"]
+        saved = workload_plan.stage_cleanup_receipt(self.run, foundation | {"workload_stages_deleted": stages})
+        self.assertEqual(saved["workload_stages_deleted"], stages)
+        self.assertEqual(workload_plan.stage_cleanup_receipt(self.run), saved)
+
     def test_all_compound_closeouts_require_original_intent_when_it_is_saved(self):
         from datetime import timedelta
 

@@ -57,10 +57,14 @@ def main():
     parser.add_argument("--timing-targets", type=Path)
     parser.add_argument("--identity-only", action="store_true",
                         help="Verify the delegated user before deploying APIM or the runtime")
+    parser.add_argument("--identity-timeout", type=int, default=180, metavar="30..600",
+                        help="Browser sign-in timeout in seconds for the identity-only preflight")
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     if not re.fullmatch(r"eg-[a-f0-9]{12}", args.run):
         parser.error("use the bound disposable run alias")
+    if not 30 <= args.identity_timeout <= 600 or (not args.identity_only and args.identity_timeout != 180):
+        parser.error("use a 30 to 600 second identity timeout on the identity-only preflight")
     if (args.timing_targets is None) != args.identity_only:
         parser.error("reviewed timing targets are required for the live probe only")
     try:
@@ -95,7 +99,7 @@ def main():
                     raise ValueError("the metadata endpoint advertises unexpected authorization")
                 if not observe_origin_denial(endpoint["origin"], args.run):
                     raise ValueError("an unauthenticated direct-origin request did not receive HTTP 403")
-        credential = sign_in(token_config, args.as_subject, transport=True)
+        credential = sign_in(token_config, args.as_subject, timeout=args.identity_timeout, transport=True)
         if args.identity_only:
             checkpoint_once(args.out, {"run": args.run, "subject": args.as_subject,
                                        "delegated_transport_token_verified": True, "observed_utc": utc().isoformat()})

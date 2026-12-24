@@ -12,8 +12,10 @@ Before starting, build the container locally and prepare the timing targets and 
 
    ```bash
    python3 scripts/transport_live.py --run "$RUN" --as-subject A \
-     --identity-only --out "$PRIVATE_EVIDENCE/transport-identity.json"
+     --identity-only --identity-timeout 600 --out "$PRIVATE_EVIDENCE/transport-identity.json"
    ```
+
+   Complete enrollment with the approved authenticator for the disposable account. Keep the enrollment QR and setup value out of all captured output. Require the signed transport token receipt before moving to the metered stages.
 
 2. Review and apply `gateway` and `runtime` on the Developer profile. The gateway starts with the default-deny policy. The runtime stage supplies the registry and environment. The streaming slice uses the `transport` stage in place of the protected Catalog application and publication stages.
 3. Publish the locally built service image using the approved Docker endpoint. The publisher checks the run and reserve, reads the exact Basic registry, creates no client credentials, and saves the digest. Review and apply the resulting transport plan.
@@ -39,11 +41,14 @@ Before starting, build the container locally and prepare the timing targets and 
 
    Each collection attempt that finds the six source rows gets a new private `logs-*` directory. The script prints the path to `path-verified.json` only after matching the three gateway request IDs to the three runtime outcomes and checking the approved timing targets. If ingestion is delayed, rerun only the `logs` command within the approved lease using the original probe receipt. [Correlation fields and manual collection](../../../docs/transport-proof.md#join-the-client-apim-and-runtime)
 
-5. Preserve the evidence and invoke scoped cleanup on success or failure. The reviewed transport root is destroyed before the gateway, runtime foundation and Entra app. Confirm group absence and empty Terraform state before starting the next batch.
+5. Preserve the evidence and invoke scoped cleanup on success or failure. The reviewed transport root is destroyed before the gateway, runtime foundation and Entra app. Keep any run-owned subjects available until Terraform cleanup succeeds because the identity root reads them during planning. After group absence and empty Terraform state are verified, remove the disposable subjects and verify they are absent from the active directory.
 
    ```bash
-   python3 scripts/protected_stage.py cleanup --run "$RUN"
+   python3 scripts/protected_stage.py cleanup --run "$RUN" && \
+     python3 scripts/protected_subjects.py cleanup --run "$RUN"
    ```
+
+   Run the second command only for subjects created by this run.
 
 The operation policy verifies the delegated tenant, resource audience, approved public client, scope and caller role. It preserves the validated caller bearer when APIM obtains an independent `Gateway.Forward` token for the origin. It overwrites the correlation headers, leaves response buffering disabled, and uses metadata-only API diagnostics. The Container Apps origin validates both tokens independently. The discovery operation returns only static protected-resource metadata.
 

@@ -137,6 +137,9 @@ resource "azuread_service_principal" "resource" {
   client_id                    = azuread_application.resource.client_id
   owners                       = [var.owner]
   app_role_assignment_required = true
+
+  # Delete the principal before changing the backing application identifier URI.
+  depends_on = [azuread_application_identifier_uri.resource]
 }
 
 resource "azuread_app_role_assignment" "caller" {

@@ -1331,7 +1331,7 @@ def stage_cleanup_receipt(directory, result=None):
     else:
         saved = unique_json(bounded_file(marker, 2 * 1024 * 1024, private=True))
     stages = saved["workload_stages_deleted"]
-    allowed = {"catalog-free", "sentinel-fixture", "detach", "runtime", "gateway", "identity", "network"}
+    allowed = {"catalog-free", "sentinel-fixture", "detach", "runtime", "gateway", "identity", "network", TRANSPORT_STAGE}
     if (any(saved[key] != value for key, value in scope.items())
             or not lab_cost.timestamp(saved_foundation["utc"]) <= lab_cost.timestamp(saved["verified_utc"]) <= utc()
             or not isinstance(stages, list) or len(stages) != len(set(stages)) or bool(set(stages) - allowed)):
