@@ -31,9 +31,19 @@ python3 scripts/scenario.py governance --run "$RUN" --verify-evidence --plan-sha
 
 The rehearsal uses local APIM and catalog observations and the actual Catalog and Records handlers with synthetic tokens. The Service Desk run `eg-699ad24bb695` verified revisions 1, 2 and 1 for publication, upgrade and rollback. It exercised the allowed read and rejected catalog-only runtime access. It withdrew `service-desk-tools` in the fixture while retaining the unrelated catalog control. The same commands reverified the four saved evidence files after scratch cleanup. The actual team handoff, live gateway and catalog publication, and time to the first live authorized call remain open.
 
+## Verify the handoff
+
+Use the reviewed `promotion_sha256` from the self-check as `PROMOTION_SHA`. The command below rebuilds the promotion from the submitted files and checks it against the approved rehearsal, cleanup receipt and four evidence files. It refuses a rehearsal from a different submission even if that rehearsal is valid on its own. Save the resulting receipt with the change request.
+
+```sh
+python3 scripts/publish.py verify-submission "$MANIFEST" --registry "$REGISTRY" \
+  --reviewed-plan-sha256 "$PROMOTION_SHA" --rehearsal "evidence/local-governance-$RUN" \
+  --rehearsal-plan-sha256 "$REHEARSAL_SHA" --out "$WORK/submission-review.json"
+```
+
 ## Submit and operate the pilot
 
-For the sample change request, describe the service as “Publish the Service Desk read tool under the approved employee endpoint, using delegated access and per-record authorization.” Include the owner and support queue, approved endpoint and required grants, scope and expiry, promotion digest, and links to the self-check and rehearsal receipts. Name the operator responsible for rollback. For an actual pilot, start the onboarding timer when the complete submission is ready and stop at the first authorized request with a matched backend decision. Record manual handoffs separately.
+For the sample change request, describe the service as “Publish the Service Desk read tool under the approved employee endpoint, using delegated access and per-record authorization.” Include the owner and support queue, approved endpoint and required grants, scope and expiry, promotion digest and verified submission receipt. Name the operator responsible for rollback. For an actual pilot, start the onboarding timer when the complete submission is ready and stop at the first authorized request with a matched backend decision. Record manual handoffs separately.
 
 Route authorization requests to the grant owner, service failures to the support queue, and gateway, certificate or DNS failures to the gateway operator. Give the investigator the run, request or trace ID, UTC window and caller category. Keep tokens and payloads in their approved systems. Use the [incident lookup](incident-reconciliation.md) and [retirement procedure](publishing-standard.md#prepare-a-single-route-retirement-for-review). The manifest's $50 monthly figure is a fictional product allocation. Live testing uses the approved [budget and cost process](campaign-cost.md).
 

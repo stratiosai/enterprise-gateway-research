@@ -45,6 +45,7 @@ def check_plan(folder, run, scenario, expected_digest):
             or approved["run"] != run or approved["scenario"] != scenario
             or approved["cloud_evidence"] is not False or approved["profile"] != "local"):
         raise ValueError("saved local plan differs from the reviewed run")
+    return approved
 
 
 def remove_scratch(folder):

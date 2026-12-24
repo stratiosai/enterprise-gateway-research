@@ -403,6 +403,32 @@ class WorkloadPlanTest(unittest.TestCase):
         self.assertEqual(result["records_decisions"], {"attempted": 1, "completed": 1})
         self.assertFalse(result["cloud_evidence"])
 
+    def test_team_submission_requires_its_own_rehearsal_and_saved_evidence(self):
+        publisher = governance_replay.publish
+        example = publisher.ROOT / "examples/team-onboarding"
+        manifest = example / "manifest.yaml"
+        registry = example / "registry.yaml"
+        arguments = ["--run", RUN, "--expires-at", self.binding["expires_at"],
+                     "--manifest", str(manifest), "--registry", str(registry)]
+        with patch.object(local_scenario, "ROOT", self.root), redirect_stdout(io.StringIO()) as stream:
+            self.assertEqual(governance_replay.main(arguments), 0)
+            rehearsal = json.loads(stream.getvalue())["plan_sha256"]
+        with patch.object(local_scenario, "ROOT", self.root), redirect_stdout(io.StringIO()):
+            self.assertEqual(governance_replay.main([*arguments, "--apply", "--plan-sha256", rehearsal]), 0)
+        folder = self.root / "evidence" / f"local-governance-{RUN}"
+        approved_registry = publisher.load(registry)
+        promotion = publisher.proposal(publisher.load(manifest), approved_registry)
+        proof = governance_replay.verify_team_submission(promotion, publisher.digest(promotion), folder, rehearsal)
+        self.assertEqual(proof["catalog_asset"], "service-desk-tools")
+        self.assertTrue(proof["synthetic_read_and_withdrawal_verified"])
+
+        other = publisher.proposal(publisher.load(manifest), approved_registry | {"review_note": "another approval"})
+        with self.assertRaisesRegex(ValueError, "different team submission"):
+            governance_replay.verify_team_submission(other, publisher.digest(other), folder, rehearsal)
+        (folder / "catalog.json").write_text("{}")
+        with self.assertRaisesRegex(ValueError, "differs from the completed receipt"):
+            governance_replay.verify_team_submission(promotion, publisher.digest(promotion), folder, rehearsal)
+
     def test_product_readiness_requires_an_eligible_origin(self):
         receipt = regional_readiness_replay.rehearse()
         observations = receipt["observations"]

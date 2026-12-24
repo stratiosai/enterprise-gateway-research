@@ -2,6 +2,8 @@
 
 from copy import deepcopy
 from datetime import timedelta
+from hashlib import sha256
+import re
 from secrets import token_urlsafe
 from urllib.parse import urlsplit
 from uuid import NAMESPACE_URL, uuid5
@@ -12,6 +14,7 @@ import guard_policy
 import local_scenario
 import mcp_plan_review
 import publish
+from receipt_signatures import unique_json
 from scenario import ROOT, utc
 from tool_contract import schema_digest
 
@@ -278,6 +281,46 @@ def catalog_access(run, work, promotion):
             "runtime_token_without_invoke_scope_http": missing_scope[0], "authorized_invocation_http": status,
             "denied_backend_invocations": 0, "authorized_backend_invocations": len(downstream_attempts),
             "records_decisions": ledger.counts(), "cloud_evidence": False}
+
+
+def verify_team_submission(promotion, reviewed_promotion, folder, reviewed_rehearsal):
+    if publish.digest(promotion) != reviewed_promotion:
+        raise ValueError("manifest or registry differs from the reviewed team promotion")
+    run = folder.name.removeprefix("local-governance-")
+    if folder.name != f"local-governance-{run}" or not re.fullmatch(r"eg-[a-f0-9]{12}", run):
+        raise ValueError("expected the original local governance evidence directory")
+    receipt = local_scenario.verify(folder, run, "governance", reviewed_rehearsal, NAMES)
+    plan = local_scenario.check_plan(folder, run, "governance", reviewed_rehearsal)
+    if plan.get("team_submission_promotion_sha256") != reviewed_promotion:
+        raise ValueError("rehearsal was approved for a different team submission")
+    evidence = {}
+    for name in ("publication.json", "catalog.json"):
+        data = local_scenario.source(folder, name)
+        if sha256(data).hexdigest() != receipt["sha256"][name]:
+            raise ValueError("team rehearsal evidence changed during review")
+        evidence[name] = unique_json(data)
+    publication, catalog = evidence["publication.json"], evidence["catalog.json"]
+    expected_assets = promotion_metadata(promotion)["assets"]
+    if len(expected_assets) != 1:
+        raise ValueError("the governance rehearsal covers one MCP asset")
+    asset, expected = next(iter(expected_assets.items()))
+    access = catalog["local_access"]
+    if (publication.get("team_submission_promotion_sha256") != reviewed_promotion
+            or publication["promotion_sha256"] != plan["promotion_sha256"]
+            or publication["native_release"]["handoff_sha256"] != plan["mcp_handoff_sha256"]
+            or catalog["withdrawn"] != asset or catalog["control_preserved"] is not True
+            or catalog["rolled_back"] != catalog["published"]
+            or (catalog["published"]["source_revision"], catalog["upgraded"]["source_revision"]) != ("1", "2")
+            or access["discovered"] != {key: expected[key] for key in ("endpoint", "owner", "support")}
+            or access["cloud_evidence"] is not False or access["records_decisions"] != {"attempted": 1, "completed": 1}
+            or access["catalog_reader_http"] != 200 or access["excluded_reader_http"] != 403
+            or access["authorized_invocation_http"] != 200 or access["denied_backend_invocations"] != 0
+            or access["catalog_token_at_runtime_http"] != 401 or access["runtime_token_without_invoke_scope_http"] != 403):
+        raise ValueError("team rehearsal does not prove the reviewed catalog lifecycle and access controls")
+    return {"run": run, "service": promotion["service"], "owner": promotion["owner"], "catalog_asset": asset,
+            "promotion_sha256": reviewed_promotion, "rehearsal_plan_sha256": reviewed_rehearsal,
+            "rehearsal_evidence_sha256": receipt["sha256"], "synthetic_read_and_withdrawal_verified": True,
+            "cloud_evidence": False}
 
 
 def main(argv):

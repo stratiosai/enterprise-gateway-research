@@ -305,7 +305,8 @@ def verify_discovery(plan, route_name, reviewed_digest, observation, released_at
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["validate", "plan", "diff", "withdraw", "verify-tools", "render-mcp"])
+    parser.add_argument("command", choices=["validate", "plan", "diff", "withdraw", "verify-tools", "render-mcp",
+                                            "verify-submission"])
     parser.add_argument("manifest", type=Path)
     parser.add_argument("--phase", choices=["design", "promotion"], default="design")
     parser.add_argument("--registry", type=Path)
@@ -318,10 +319,12 @@ def main():
     parser.add_argument("--previous-manifest", type=Path)
     parser.add_argument("--previous-registry", type=Path)
     parser.add_argument("--previous-plan-sha256")
+    parser.add_argument("--rehearsal", type=Path)
+    parser.add_argument("--rehearsal-plan-sha256")
     args = parser.parse_args()
     try:
         manifest = validate_declaration(load(args.manifest))
-        if args.phase == "promotion" or args.command in {"plan", "diff", "withdraw", "verify-tools", "render-mcp"}:
+        if args.phase == "promotion" or args.command != "validate":
             if not args.registry:
                 raise ValueError("promotion requires the separately maintained approved registry")
             registry = load(args.registry)
@@ -329,7 +332,15 @@ def main():
         else:
             result = {"manifest_sha256": digest(manifest), "design_valid": True,
                       "open_decisions": manifest["open_decisions"]}
-        if args.command in {"diff", "withdraw"}:
+        if args.command == "verify-submission":
+            from governance_replay import verify_team_submission
+
+            if not all((args.reviewed_plan_sha256, args.rehearsal, args.rehearsal_plan_sha256, args.out)):
+                raise ValueError("submission verification requires both approved digests, rehearsal files and output")
+            receipt = verify_team_submission(result, args.reviewed_plan_sha256, args.rehearsal, args.rehearsal_plan_sha256)
+            checkpoint_once(args.out, receipt)
+            print(json.dumps({"submission_review": str(args.out), "cloud_evidence": False}))
+        elif args.command in {"diff", "withdraw"}:
             if not all((args.previous_manifest, args.previous_registry, args.previous_plan_sha256,
                         args.reviewed_plan_sha256, args.out)):
                 raise ValueError("release review requires both manifests, both registries, both reviewed digests and output")
