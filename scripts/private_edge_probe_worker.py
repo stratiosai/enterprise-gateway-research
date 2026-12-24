@@ -5,6 +5,8 @@ import json
 import socket
 import ssl
 import sys
+from uuid import UUID, uuid4
+from xml.etree import ElementTree
 from types import ModuleType
 from urllib.parse import urlsplit
 
@@ -25,13 +27,13 @@ def probe(packet):
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     context.minimum_version = ssl.TLSVersion.TLSv1_2
     context.load_verify_locations(cadata=packet["public_certificate_pem"])
-    transport = ModuleType("transport")
-    exec(compile(packet["transport_source"], "transport.py", "exec"), transport.__dict__)
-
     def connect(parts, timeout):
         if parts.scheme != "https" or parts.hostname != target.hostname:
             raise ValueError("listener scope")
         return http.client.HTTPSConnection(parts.hostname, parts.port, timeout=timeout, context=context)
+
+    if packet.get("perimeter_only"):
+        return perimeter(packet, target, connect)
 
     metadata_url = urlsplit(packet["metadata_url"])
     conn = connect(metadata_url, 15)
@@ -46,6 +48,8 @@ def probe(packet):
     finally:
         conn.close()
 
+    transport = ModuleType("transport")
+    exec(compile(packet["transport_source"], "transport.py", "exec"), transport.__dict__)
     transport.connection_for = connect
     hold, first, gap, timeout = (packet["timing"][key] / 1000 for key in ("hold", "first_max", "gap_max", "timeout"))
     observed = transport.verify(target, packet["token"], timeout, hold, first, gap, True,
@@ -53,6 +57,44 @@ def probe(packet):
     return observed | {"fixture_scope": "remote", "run": packet["run"], "resource_metadata_verified": True,
                        "private_dns_verified": True, "direct_apim_timeout": True,
                        "threshold_ms": {key: packet["timing"][key] for key in ("hold", "first_max", "gap_max", "timeout")}}
+
+
+def perimeter(packet, target, connect):
+    def request(headers):
+        marker = uuid4().hex
+        conn = connect(target, 20)
+        try:
+            conn.request("GET", packet["path"] + "?edge_proof=" + marker, headers=headers)
+            with conn.getresponse() as response:
+                body = response.read(16385)
+                if len(body) > 16384:
+                    raise ValueError("large probe response")
+                return marker, response.status, response.headers, body
+        finally:
+            conn.close()
+
+    expected = {"x-edge-proof-expected-peer": packet["client_ipv4"], "x-edge-proof-expected-host": target.hostname}
+
+    def check_read(headers):
+        marker, status, response, body = request(headers)
+        if status != 200 or b"<!DOCTYPE" in body.upper() or response.get("x-network-proof-forwarding") != "matched":
+            raise ValueError("forwarding or synthetic read")
+        root = ElementTree.fromstring(body)
+        blobs = root.find("Blobs")
+        if root.tag != "EnumerationResults" or root.get("ContainerName") != "synthetic" or blobs is None or len(blobs):
+            raise ValueError("synthetic private container")
+        return {"marker": marker, "status": status, "empty_synthetic_container": True,
+                "gateway_request": str(UUID(response["x-network-proof-request"]))}
+
+    clean = check_read(expected)
+    synthetic = check_read(expected | {"X-Forwarded-For": "192.0.2.99", "X-Forwarded-Host": "synthetic.invalid",
+                                         "X-Forwarded-Proto": "http"})
+    blocked, status, response, _ = request({"x-enterprise-edge-proof": "deny-synthetic"})
+    if status != 403 or "x-network-proof-request" in response or "x-network-proof-forwarding" in response:
+        raise ValueError("WAF deny did not stop the request")
+    return clean | {"run": packet["run"], "block_marker": blocked, "block_status": status,
+                    "listener_dns": packet["listener_ipv4"], "direct_apim_timeout": True,
+                    "forwarding_peer": packet["client_ipv4"], "forwarding_control": synthetic}
 
 
 if __name__ == "__main__":

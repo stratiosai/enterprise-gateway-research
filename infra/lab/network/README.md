@@ -220,6 +220,8 @@ Run `python3 scripts/protected_stage.py cleanup --run "$RUN"` after collection o
 
 ### Verify the employee edge
 
+[Private employee proof and Bastion access diagram](../../../diagrams/milestones/M04.02-bastion-perimeter-proof.png)
+
 The [proof sequence diagram](../../../diagrams/milestones/M04.02-forwarding-proof.png) shows which requests reach APIM and how the receipt verifier joins the WAF evidence.
 
 From the Terraform work directory, combine the two output objects into one private snapshot. Give each approved test host the same snapshot and run manifest. Preserve the exact bytes.
@@ -228,6 +230,8 @@ From the Terraform work directory, combine the two output objects into one priva
 umask 077
 terraform output -json | jq '{network:.network_proof.value,edge:.employee_edge_proof.value}' > "$EDGE_OUTPUTS"
 ```
+
+When using the disposable Bastion client, run the inside controls with `edge_client_live.py --perimeter-snapshot "$EDGE_OUTPUTS"` and the same certificate and SSH key inputs described above. Use `collect_edge_perimeter.py --run "$RUN" --snapshot "$EDGE_OUTPUTS" --receipts "$RECEIPTS" --out "$PERIMETER_RESULT"` after all three receipts are present. It checks the configured workspace, preserves the three access records and matching firewall decision, and requires the runtime forwarding-header check.
 
 Run these commands from the repository root. Use the control reader for `control`, the approved employee-path host for `inside` and a host with public DNS and no route into the VNet for `outside`. Set `EXPECTED_WAF_PEER_IPV4` to the approved immediate IPv4 peer of Application Gateway for the inside host. For a routed or NATed path, use the expected post-routing address from the connectivity owner.
 

@@ -1,0 +1,14 @@
+// The team records the APIM-generated request ID in this approved backend AppRequests field.
+declare query_parameters(
+    insights_id: string,
+    start_utc: datetime,
+    end_utc: datetime,
+    allowed_id: string,
+    denied_id: string
+);
+AppRequests
+| where TimeGenerated between (start_utc .. end_utc) and _ResourceId =~ insights_id
+| extend request_id=tolower(tostring(Properties["apim_request_id"]))
+| where request_id in~ (allowed_id, denied_id)
+| project resource_id=_ResourceId, request_id, utc=TimeGenerated, status=toint(ResultCode)
+| take 2

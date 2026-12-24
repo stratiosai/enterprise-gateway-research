@@ -47,6 +47,22 @@ python3 scripts/verify_mcp_lifecycle.py --binding "$PRIVATE_LIFECYCLE_BINDING" \
 
 Keep M05.02 open until the live APIM run shows the expected lifecycle events and stopping points. Use the separate runtime result to distinguish an accepted HTTP response from a successful MCP tool action.
 
+## Verify ordinary HTTP API observability
+
+For the pilot team's read-only HTTP route, return the APIM-generated request ID to the approved client and replace any incoming header of the same name on the backend hop. Have the backend put that ID into the `apim_request_id` property of its workspace-based Application Insights request event. Do not attach the bearer token, request body or response body. Issue a synthetic allowed read and a gateway-denied read.
+
+Query [APIM GatewayLogs](../queries/regional-diagnostics/http-api-gateway.kql) and [team AppRequests](../queries/regional-diagnostics/http-api-backend.kql) over a common UTC window, using the exact two client receipt IDs. The queries preserve unexpected duplicate rows. Review the backend diagnostic setting or SDK configuration to establish that sampling excluded neither test call. Preserve the complete query responses and verify ingestion has covered the entire window before asserting zero denied backend events. [APIM GatewayLogs fields](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/apimanagementgatewaylogs) · [Application Insights request fields](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/apprequests)
+
+The private binding names the `api_id`, exact Application Insights component as `backend_resource_id`, `operation`, `revision`, `method`, `url`, UTC window and the `requests` map with `allowed` and `denied` IDs. Provide the two query row arrays as `gateway` and `backend` in the packet. Record the reviewed query scope, time bounds, ingestion observation, pagination and sampling checks in `coverage`.
+
+```sh
+python3 scripts/http_observability.py --binding "$PRIVATE_HTTP_BINDING" \
+  --reviewed-binding-sha256 "$HTTP_BINDING_SHA" --packet "$PRIVATE_HTTP_PACKET" \
+  --out "$PRIVATE_HTTP_VERIFIED"
+```
+
+The verifier requires two unique gateway records, one independent backend 200 for the allowed ID and no backend response or backend event for the gateway-denied ID. Its receipt checks the supplied projection. A live replay and review of the query evidence are required for M05.03.
+
 ## Investigate regional signals and prove reader access
 
 Run the regional queries within the approved workspace. The [lifecycle query](../queries/regional-diagnostics/mcp-lifecycle.kql) and [protected-read backend queries](../queries/protected-read/) connect the gateway and protected operation spans. The regional projections cover [denials](../queries/regional-diagnostics/denials.kql), [high token requests](../queries/regional-diagnostics/high-token-requests.kql), [exception types](../queries/regional-diagnostics/exceptions.kql), [policy writes](../queries/regional-diagnostics/policy-writes.kql) and [missing synthetic responses](../queries/regional-diagnostics/missed-probes.kql). Use bounded UTC windows and exact resource IDs. The token query requires approved usage telemetry with message capture disabled. The policy-write query surfaces changes for comparison with the approved revision. The missed-probe query uses request IDs actually sent by the approved runner. [Cross-workspace query permissions](https://learn.microsoft.com/en-us/azure/azure-monitor/logs/cross-workspace-query#permissions-required) · [Gateway token usage schema](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/apimanagementgatewayllmlog)

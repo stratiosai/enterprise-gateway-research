@@ -17,8 +17,9 @@ from lab_cost import timestamp
 from protected_login import sign_in
 from protected_stage import EDGE_CLIENT_STAGE, EDGE_IDENTITY_STAGE, EDGE_PROFILE, EDGE_TRANSPORT_STAGE, cloud_preflight, cost_check, outputs
 from receipt_signatures import bounded_file, unique_json
-from scenario import RUNS, az, checkpoint_once, read, rg_scope, run_lock, utc
+from scenario import RUNS, az, checkpoint_once, digest, read, rg_scope, run_lock, utc
 from transport_live import load_targets
+from verify_edge_lab import edge_binding
 
 
 def trusted_host_key(serial_log, run):
@@ -111,15 +112,19 @@ def scoped_client(directory, manifest, edge):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run", required=True)
-    parser.add_argument("--as-subject", choices=("A", "B"), required=True)
-    for option in ("timing-targets", "certificate", "ssh-key", "out"):
+    parser.add_argument("--as-subject", choices=("A", "B"))
+    parser.add_argument("--timing-targets", type=Path)
+    parser.add_argument("--perimeter-snapshot", type=Path)
+    for option in ("certificate", "ssh-key", "out"):
         parser.add_argument("--" + option, type=Path, required=True)
     args = parser.parse_args()
     if not re.fullmatch(r"eg-[0-9a-f]{12}", args.run):
         parser.error("use a bound run alias")
+    if args.perimeter_snapshot is None and not (args.as_subject and args.timing_targets):
+        parser.error("provide a perimeter snapshot or the subject and reviewed streaming timing targets")
     directory = RUNS / args.run
     try:
-        timing = load_targets(args.timing_targets)
+        timing = load_targets(args.timing_targets) if args.perimeter_snapshot is None else None
         certificate = unique_json(bounded_file(args.certificate, 65536, private=True))
         private_key = args.ssh_key.resolve(strict=True)
         if private_key.stat().st_mode & 0o077 or args.out.exists() or args.out.is_symlink():
@@ -130,15 +135,41 @@ def main():
                 raise ValueError("the employee run is closed or out of scope")
             cost_check(directory, manifest, EDGE_PROFILE)
             cloud_preflight(manifest)
-            edge = private_binding(directory, manifest)
+            if args.perimeter_snapshot:
+                from protected_stage import EDGE_STAGE
+
+                deployed = outputs(directory, EDGE_STAGE)
+                snapshot = unique_json(bounded_file(args.perimeter_snapshot, 65536, private=True))
+                if snapshot != {"edge": deployed["employee_edge_proof"], "network": deployed["network_proof"]}:
+                    raise ValueError("perimeter snapshot differs from the deployed employee WAF")
+                snapshot_sha = digest(args.perimeter_snapshot)
+                edge = edge_binding(manifest, snapshot)
+            else:
+                edge = private_binding(directory, manifest)
             client = scoped_client(directory, manifest, edge)
+            if (certificate["run"] != args.run or certificate["hostname"] != edge["listener_host"]
+                    or certificate["certificate_issued"] is not True or timestamp(certificate["expires_at"]) <= utc()):
+                raise ValueError("employee certificate differs from the deployed listener")
+            if args.perimeter_snapshot:
+                host_key = ssh_host_key(manifest, args.run + "-employee-client")
+                packet = {"perimeter_only": True, "run": args.run, "url": "https://" + edge["listener_host"],
+                          "path": edge["probe_path"], "client_ipv4": client["client_ipv4"],
+                          "listener_ipv4": edge["listener_ip"], "apim_ipv4": edge["gateway_private_ip"],
+                          "public_certificate_pem": certificate["public_certificate_pem"]}
+                with bastion_tunnel(manifest, client["vm_id"], client["bastion_name"]) as port:
+                    receipt = invoke_worker(port, host_key, private_key, packet, 90)
+                if receipt.get("run") != args.run or receipt.get("listener_dns") != edge["listener_ip"]:
+                    raise ValueError("employee perimeter receipt differs from the run")
+                receipt.pop("run")
+                checkpoint_once(args.out, {"run": args.run, "plane": "inside", "bindings_sha256": snapshot_sha,
+                                           "observed": receipt, "utc": utc().isoformat()})
+                print(args.out)
+                return
             identity = outputs(directory, EDGE_IDENTITY_STAGE)["transport"]
             subjects = read(directory / f"{EDGE_IDENTITY_STAGE}.inputs.json")["subjects"]
             endpoint = outputs(directory, EDGE_TRANSPORT_STAGE)["transport"]
             listener = "https://" + edge["listener_host"] + "/transport"
-            if (certificate["run"] != args.run or certificate["hostname"] != edge["listener_host"]
-                    or certificate["certificate_issued"] is not True or timestamp(certificate["expires_at"]) <= utc()
-                    or endpoint["url"] != listener + "/mcp"
+            if (endpoint["url"] != listener + "/mcp"
                     or endpoint["metadata"] != listener + "/oauth-protected-resource/mcp"):
                 raise ValueError("employee certificate, resource metadata or route differs from the deployed listener")
 

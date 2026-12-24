@@ -1,0 +1,15 @@
+// Use the reviewed API Management ARM ID, UTC window and two client receipt IDs.
+declare query_parameters(
+    gateway_id: string,
+    start_utc: datetime,
+    end_utc: datetime,
+    allowed_id: string,
+    denied_id: string
+);
+ApiManagementGatewayLogs
+| where TimeGenerated between (start_utc .. end_utc)
+| where _ResourceId =~ gateway_id and CorrelationId in~ (allowed_id, denied_id)
+| project resource_id=_ResourceId, api=ApiId, operation=OperationId, revision=ApiRevision,
+          method=Method, url=Url, request_id=tolower(CorrelationId), utc=TimeGenerated,
+          status=toint(ResponseCode), backend_status=iff(BackendResponseCode > 0, toint(BackendResponseCode), int(null))
+| take 3

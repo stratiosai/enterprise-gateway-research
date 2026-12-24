@@ -43,12 +43,10 @@ def access_query(probe, binding, now):
     return query, paths
 
 
-def collect(manifest, binding, probe, *, attempts, fetch=az, pause=time.sleep):
-    require(1 <= attempts <= 12, "select one to twelve log polls")
+def workspace_for_edge(manifest, binding, categories, fetch=az):
     require(binding["edge_id"].lower() ==
             (rg_scope(manifest) + "/providers/Microsoft.Network/applicationGateways/" + manifest["run"] + "-employee").lower(),
             "Application Gateway is outside the lab")
-    query, paths = access_query(probe, binding, utc())
     diagnostic_id = binding["edge_id"] + "/providers/Microsoft.Insights/diagnosticSettings/edge-access-and-firewall"
     diagnostic = fetch(manifest, "rest", "--method", "get", "--url",
                        "https://management.azure.com" + diagnostic_id + "?api-version=2021-05-01-preview")
@@ -60,12 +58,18 @@ def collect(manifest, binding, probe, *, attempts, fetch=az, pause=time.sleep):
             and workspace_id.lower() == binding["workspace_id"].lower()
             and re.fullmatch(workspace_pattern, workspace_id, re.I)
             and properties["logAnalyticsDestinationType"] == "Dedicated"
-            and any(row.get("category") == "ApplicationGatewayAccessLog" and row.get("enabled") is True
-                    for row in properties["logs"]), "the approved WAF diagnostic workspace is not configured")
+            and set(categories) <= {row.get("category") for row in properties["logs"] if row.get("enabled") is True},
+            "the approved WAF diagnostic workspace is not configured")
     workspace = fetch(manifest, "rest", "--method", "get", "--url",
                       "https://management.azure.com" + workspace_id + "?api-version=2023-09-01")
     require(workspace["id"].lower() == workspace_id.lower(), "workspace returned a different ARM ID")
-    workspace_customer = guid(workspace["properties"]["customerId"])
+    return guid(workspace["properties"]["customerId"])
+
+
+def collect(manifest, binding, probe, *, attempts, fetch=az, pause=time.sleep):
+    require(1 <= attempts <= 12, "select one to twelve log polls")
+    query, paths = access_query(probe, binding, utc())
+    workspace_customer = workspace_for_edge(manifest, binding, ("ApplicationGatewayAccessLog",), fetch)
     for attempt in range(attempts):
         try:
             rows = fetch(manifest, "monitor", "log-analytics", "query", "--workspace", workspace_customer,
