@@ -337,6 +337,27 @@ def verify_teardown(directory, teardown):
     return "foundation_record"
 
 
+def verify_teardown_attempt(journal, teardown, *, plan_sha=None):
+    """Check the recorded attempt and cleanup intent before accepting closeout."""
+    started = journal / "started.json"
+    marker = journal / "teardown-started.json"
+    has_intent = marker.exists() or marker.is_symlink()
+    if not (started.exists() or started.is_symlink()) and not has_intent:
+        return False
+    attempt = unique_json(bounded_file(started, 2 * 1024 * 1024, private=True))
+    run = journal.parent.name
+    opened = lab_cost.timestamp(attempt["started_utc"])
+    closed = lab_cost.timestamp(teardown["utc"])
+    if (attempt["run"] != run or not re.fullmatch(r"[a-f0-9]{32}", attempt["attempt"]) or opened >= closed
+            or (plan_sha is not None and attempt.get("workload_plan_sha256", plan_sha) != plan_sha)):
+        raise ValueError("verified teardown differs from the original workload attempt")
+    if has_intent:
+        intent = unique_json(bounded_file(marker, 2 * 1024 * 1024, private=True))
+        if (intent["run"] != run or intent["attempt"] != attempt["attempt"]
+                or not opened <= lab_cost.timestamp(intent["utc"]) <= closed):
+            raise ValueError("teardown checkpoint differs from the original attempt")
+    return has_intent
+
 
 def verify_compound_closeout(directory, scenario, plan, index_sha, teardown_sha, *, require_recollected=False):
     from workload_evidence import private, review
@@ -378,9 +399,11 @@ def report(directory, scenario, cost_receipt=None, *, evidence_pins=None, requir
     plan = approved_plan(directory, scenario)
     teardown = unique_json(bounded_file(journal / "teardown.json", 2 * 1024 * 1024, private=True))
     teardown_scope = verify_teardown(directory, teardown)
+    intent_verified = verify_teardown_attempt(journal, teardown, plan_sha=plan["plan_sha256"])
     verify_subject_cleanup(directory)
     result = closeout(plan, journal) | {"run": plan["run"], "teardown_verified": True,
                                        "teardown_utc": teardown["utc"], "teardown_scope": teardown_scope,
+                                       "teardown_intent_verified": intent_verified,
                                        "budget_evidence": closeout_budget(directory, plan),
                                        "cost_observed_at": None,
                                        "cost_status": "cost_receipt_not_supplied",
@@ -426,10 +449,7 @@ def recover(directory, scenario, *, invoke=None, local_only=False):
             else:
                 result = invoke("protected_stage.py", "cleanup", "--run", plan["run"], timeout=2400)
             verify_teardown(directory, result)
-            started = journal / "started.json"
-            if (started.is_file() and lab_cost.timestamp(result["utc"])
-                    < lab_cost.timestamp(read(started)["started_utc"])):
-                raise ValueError("recovery did not verify teardown for this attempt")
+            verify_teardown_attempt(journal, result, plan_sha=plan["plan_sha256"])
             checkpoint_once(saved, result)
         subjects = directory / "subjects"
         if not local_only and (subjects / "intent.json").exists() and not (subjects / "cleanup.json").exists():

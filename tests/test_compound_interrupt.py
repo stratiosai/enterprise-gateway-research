@@ -53,6 +53,8 @@ def replay(binding, attempt):
     protected_run.child("probe.py", str(root), mode, run, attempt, timeout=30)
     if mode == "before-collection":
         park()
+    if mode == "teardown-saved":
+        return collect(binding, attempt, invoke=protected_run.child)
     raise AssertionError("the original workload received no cancellation")
 
 def collect(binding, attempt, *, invoke):
@@ -104,11 +106,11 @@ with (root / "request.json").open("x") as receipt:
 folder = root / "evidence" / run / f"catalog-deployment-{attempt}"
 folder.mkdir(parents=True, mode=0o700)
 marker = {"run": run, "evidence": str(folder.relative_to(root)), "utc": utc().isoformat()}
-if mode == "before-collection":
+if mode in {"before-collection", "teardown-saved"}:
     marker["schema"] = EVIDENCE_SCHEMA
 checkpoint_once(root / run / "catalog-deployment-fixture.started.json", marker)
 for name, outcome in CHECKPOINTS.items():
-    if mode == "before-collection":
+    if mode in {"before-collection", "teardown-saved"}:
         if name == "complete.json":
             break
         baseline = document_hash([])
@@ -138,7 +140,9 @@ CLEANUP = """
 import json
 import os
 from pathlib import Path
+import signal
 import sys
+from time import sleep
 
 sys.path.insert(0, os.environ["PYTHONPATH"])
 from protected_stage import stage_cleanup_receipt
@@ -148,7 +152,13 @@ directory = root / sys.argv[-1]
 (root / "resource.json").unlink()
 foundation = {"state_empty": True, "group_absent": True, "utc": utc().isoformat()}
 checkpoint_once(directory / "cleanup.json", foundation)
-print(json.dumps(stage_cleanup_receipt(directory, foundation | {"workload_stages_deleted": ["catalog-free"]})))
+receipt = stage_cleanup_receipt(directory, foundation | {"workload_stages_deleted": ["catalog-free"]})
+if (root / "hold-cleanup.json").exists():
+    checkpoint_once(root / "ready.json", {"mode": "teardown-saved"})
+    signal.alarm(8)
+    while not (root / "release.json").exists():
+        sleep(0.01)
+print(json.dumps(receipt))
 """
 
 
@@ -245,6 +255,60 @@ class CompoundInterruptTest(unittest.TestCase):
         steps = workload_progress.report(self.directory, WORKLOAD)["steps"]
         self.assertEqual([(row["script"], row["mode"]) for row in steps],
                          [("probe.py", "apply"), ("protected_stage.py", "resume")])
+
+    def test_hard_stop_after_scoped_teardown_recovers_closeout_without_another_cleanup(self):
+        (self.root / "hold-cleanup.json").touch()
+        with self.run_fixture("teardown-saved") as process:
+            try:
+                deadline = monotonic() + 5
+                while not (self.root / "ready.json").exists():
+                    self.assertIsNone(process.poll())
+                    self.assertLess(monotonic(), deadline, "fixture did not save scoped teardown")
+                    sleep(0.01)
+                process.kill()
+                self.assertEqual(process.wait(timeout=2), -signal.SIGKILL)
+                with self.assertRaisesRegex(ValueError, "operator holds this run lock"):
+                    workload_plan.recover(self.directory, WORKLOAD, local_only=True)
+            finally:
+                (self.root / "release.json").touch()
+                if process.poll() is None:
+                    process.kill()
+                process.communicate(timeout=10)
+
+        self.assertFalse((self.root / "resource.json").exists())
+        self.assertFalse((self.journal / "teardown.json").exists())
+        request = scenario.digest(self.root / "request.json")
+        index = scenario.digest(self.journal / "evidence.json")
+        scoped = scenario.digest(self.directory / "stage-cleanup.json")
+        marker = self.journal / "teardown-started.json"
+        saved_intent = marker.read_bytes()
+
+        def unexpected_cleanup(*args, **kwargs):
+            self.fail("local recovery must not repeat the cleanup subprocess")
+
+        marker.write_text(json.dumps(json.loads(saved_intent) | {"attempt": "1" * 32}))
+        with self.assertRaisesRegex(ValueError, "teardown checkpoint differs"):
+            workload_plan.recover(self.directory, WORKLOAD, invoke=unexpected_cleanup, local_only=True)
+        self.assertFalse((self.journal / "teardown.json").exists())
+        marker.write_bytes(saved_intent)
+
+        closed = workload_plan.recover(self.directory, WORKLOAD, invoke=unexpected_cleanup, local_only=True)
+        self.assertTrue(closed["teardown_intent_verified"])
+        self.assertEqual(closed["teardown_scope"], "scoped_stage_and_foundation")
+        self.assertEqual(scenario.digest(self.root / "request.json"), request)
+        self.assertEqual(scenario.digest(self.journal / "evidence.json"), index)
+        self.assertEqual(scenario.digest(self.directory / "stage-cleanup.json"), scoped)
+        with patch.object(workload_evidence, "ROOT", self.root), patch.object(workload_evidence, "RUNS", self.root):
+            receipt = workload_plan.report(
+                self.directory, WORKLOAD, evidence_pins=(index, scenario.digest(self.journal / "teardown.json")))
+        self.assertTrue(receipt["evidence_verified"])
+        self.assertEqual(receipt["indexed_files_verified"], 5)
+        self.assertIsNone(receipt["resume_mode"])
+        self.assertEqual(workload_plan.recover(self.directory, WORKLOAD, invoke=unexpected_cleanup,
+                                              local_only=True), closed)
+        steps = workload_progress.report(self.directory, WORKLOAD)["steps"]
+        self.assertEqual([(row["script"], row["outcome"]) for row in steps],
+                         [("probe.py", "succeeded"), ("protected_stage.py", "unknown")])
 
     def test_orphaned_probe_keeps_the_run_lock_until_it_exits(self):
         with self.run_fixture("orphaned") as process:

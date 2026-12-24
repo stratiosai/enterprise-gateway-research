@@ -8,7 +8,7 @@ import re
 from protected_pair import reviewed
 from receipt_signatures import bounded_file, unique_json
 from scenario import ROOT, RUNS, lab_cost
-from workload_plan import SCENARIOS, verify_teardown
+from workload_plan import SCENARIOS, verify_teardown, verify_teardown_attempt
 
 
 def private(path):
@@ -168,6 +168,7 @@ def review(run, scenario, index_sha, teardown_sha, *, source_index=None):
     index, _ = reviewed(index_path, index_sha)
     teardown, _ = reviewed(journal / "teardown.json", teardown_sha)
     teardown_scope = verify_teardown(directory, teardown)
+    intent_verified = verify_teardown_attempt(journal, teardown)
     started = private(journal / "started.json")
     started_at = lab_cost.timestamp(started["started_utc"])
     closed_at = lab_cost.timestamp(teardown["utc"])
@@ -175,12 +176,6 @@ def review(run, scenario, index_sha, teardown_sha, *, source_index=None):
             or not re.fullmatch(r"[a-f0-9]{32}", started["attempt"])
             or index.get("attempt", None if recovering else started["attempt"]) != started["attempt"]):
         raise ValueError("evidence index or verified teardown differs from the original run")
-    teardown_start = journal / "teardown-started.json"
-    if teardown_start.exists() or teardown_start.is_symlink():
-        marker = private(teardown_start)
-        if (marker["run"] != run or marker["attempt"] != started["attempt"]
-                or not started_at <= lab_cost.timestamp(marker["utc"]) <= closed_at):
-            raise ValueError("teardown checkpoint differs from the original attempt")
     hashes = index["sha256"]
     if not isinstance(hashes, dict) or not 1 <= len(hashes) <= 100:
         raise ValueError("invalid workload evidence index")
@@ -222,7 +217,7 @@ def review(run, scenario, index_sha, teardown_sha, *, source_index=None):
                    "open_checks": ["partner_listener", "approved_public_listener", "streaming_and_reconnect_on_azure"]}
     return {"run": run, "scenario": scenario, "index_sha256": index_sha, "teardown_sha256": teardown_sha,
             "indexed_files_verified": len(hashes), "teardown_verified": True, "teardown_utc": teardown["utc"],
-            "teardown_scope": teardown_scope,
+            "teardown_scope": teardown_scope, "teardown_intent_verified": intent_verified,
             "observed": detail,
             "index_source": ("original_recovery_journal" if archived_recovery else
                              "reviewed_source_index" if recovering else "original_run_journal"),

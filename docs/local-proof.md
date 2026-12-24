@@ -394,6 +394,9 @@ Run only the command for the original workload and use its still-active lease. N
 
 ## Rehearse compound workload interruption
 
+![Three stages of recovery after a lost teardown reply, from original intent to saved cleanup receipts and offline closeout](../diagrams/milestones/M01.10-lost-teardown-reply.png)
+
+
 ```sh
 python3 -m unittest discover -s tests -p test_compound_interrupt.py
 ```
@@ -406,8 +409,9 @@ The rehearsal uses the compound executor, approval and attempt checks, subproces
 | Request submitted, while its subprocess is waiting | A termination signal interrupts and reaps the child, retains the submitted request receipt, completes teardown and leaves the evidence index absent. |
 | Request submitted and exited, before collection | A hard stop leaves the original approval, attempt and request on disk. Collection-only resume uses the same run and attempt, keeps the request digest unchanged, creates the evidence index and verifies teardown. |
 | Parent killed while its probe remains active | The probe keeps the compound and scenario locks until it exits. A second apply or recovery cannot acquire those locks. After the probe exits, collection-only resume can use the original request. The run alias stays assigned to the original scenario. |
+| Parent killed after the cleanup child saves scoped and foundation receipts | The child holds the run lock until it exits. Local-only recovery verifies the original teardown intent and restores the workload teardown receipt. The request, evidence index and scoped cleanup bytes remain unchanged. The child outcome remains unknown in the progress ledger when the parent never recorded its reply. |
 
-This checks how the runner responds to process interruption. The interrupted-run check against deployed Azure services remains open.
+The lost-reply rehearsal uses the Free API Center fixture and the shared closeout code. The offline tests also verify intent checks for protected-read and private-network. Rechecking the saved Azure archives verified 19 protected-read files, five private-network files and six Free API Center files. The older Free API Center archive verified against its original teardown receipt and had no saved teardown intent. A fresh interrupted run against Azure remains open.
 
 ## Resume a local scenario after interruption
 

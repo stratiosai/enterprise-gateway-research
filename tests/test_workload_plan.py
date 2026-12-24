@@ -304,6 +304,39 @@ class WorkloadPlanTest(unittest.TestCase):
         with self.assertRaises(FileNotFoundError):
             recover()
 
+    def test_all_compound_closeouts_require_original_intent_when_it_is_saved(self):
+        from datetime import timedelta
+
+        profiles = {"protected-read": protected_run.PROFILE, "network-private": network_run.NETWORK_PROFILE,
+                    "catalog-deployment": "api-center-free"}
+        with patch.object(workload_plan, "cost_check", return_value="1.50"):
+            plans = {name: workload_plan.build(self.run, self.binding, name, profile, ("replay",), OWNER, {})
+                     for name, profile in profiles.items()}
+        opened = utc() - timedelta(seconds=10)
+        foundation = {"state_empty": True, "group_absent": True, "utc": utc().isoformat()}
+        save(self.run / "cleanup.json", foundation)
+        scoped = workload_plan.stage_cleanup_receipt(self.run, foundation | {"workload_stages_deleted": []})
+        for name, plan in plans.items():
+            with self.subTest(workload=name):
+                journal = self.run / name
+                journal.mkdir(mode=0o700)
+                workload_plan.record(journal, plan)
+                attempt = {"run": RUN, "attempt": "b" * 32, "started_utc": opened.isoformat(),
+                           "workload_plan_sha256": plan["plan_sha256"]}
+                save(journal / "started.json", attempt)
+                save(journal / "teardown.json", scoped)
+                self.assertFalse(workload_plan.report(self.run, name)["teardown_intent_verified"])
+                intent = {"run": RUN, "attempt": attempt["attempt"], "utc": (opened + timedelta(seconds=1)).isoformat()}
+                save(journal / "teardown-started.json", intent)
+                self.assertTrue(workload_plan.report(self.run, name)["teardown_intent_verified"])
+                save(journal / "teardown-started.json", intent | {"utc": (opened - timedelta(seconds=1)).isoformat()})
+                with self.assertRaisesRegex(ValueError, "teardown checkpoint differs"):
+                    workload_plan.report(self.run, name)
+                save(journal / "teardown-started.json", intent)
+                save(journal / "started.json", attempt | {"workload_plan_sha256": "0" * 64})
+                with self.assertRaisesRegex(ValueError, "teardown differs from the original workload attempt"):
+                    workload_plan.report(self.run, name)
+
     def test_progress_records_real_child_exit_codes_and_preserves_missing_finish(self):
         scenario = "catalog-deployment"
         journal = self.run / scenario
