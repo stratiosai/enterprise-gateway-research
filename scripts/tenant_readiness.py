@@ -115,7 +115,8 @@ def review(binding, inventory, inventory_hash, directory, now):
     observations["defender_cloud_pricing"] = [
         row.get("defender_cloud_pricing", {}).get("state") for row in checks.get("subscriptions", [])
     ]
-    return {"run": binding["run"], "lane": binding["lane"], "inventory_sha256": inventory_hash, "handoffs": out,
+    return {"run": binding["run"], "lane": binding["lane"], "tenant_id": guid(binding["tenant_id"]),
+            "inventory_sha256": inventory_hash, "handoffs": out,
             "inventory_observations": observations,
             "ready_for_source_review": sum(row["state"] == "ready_for_source_review" for row in out.values()),
             "unapproved_grants_observed": sum(row["unapproved_grants"] or 0 for row in out.values()),

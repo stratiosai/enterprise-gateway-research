@@ -9,7 +9,7 @@ from uuid import uuid4
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from agent_audit import audit_projection, reconcile
-from agent_audit_review import join_incident, prepare
+from agent_audit_review import bind_coverage, join_incident, prepare, summarize_coverage
 from scenario import checkpoint_once, utc
 
 
@@ -93,6 +93,34 @@ class AgentAuditTests(unittest.TestCase):
         edge["span_id"] = "f" * 16
         with self.assertRaisesRegex(ValueError, "disagrees with the audited APIM request"):
             join_incident(data, report)
+
+    def test_combined_packet_refuses_cross_lane_and_retains_open_checks(self):
+        from tenant_readiness import HANDOFFS
+
+        tenant = self.binding["tenant_id"]
+        regional_run, tenant_run = "eg-222222222222", "eg-333333333333"
+        scope = {"lane": "lab", "tenant_id": tenant}
+        fingerprints = {"regional_review": "a" * 64, "tenant_review": "b" * 64}
+        required = {"independent_source_review_required": True}
+        data = {"binding": self.binding | scope, "coverage_binding": scope | {
+            "audit_run": self.binding["run"], "regional_run": regional_run, "tenant_run": tenant_run,
+            "regional_review_sha256": fingerprints["regional_review"], "tenant_review_sha256": fingerprints["tenant_review"],
+        }, "regional_review": scope | required | {
+            "run": regional_run, "workspaces": 2, "scoped_queries": 1, "restricted_reader_refused": True,
+            "retention_configuration_verified": True, "reviewed_export_matches_projection": True,
+        }, "tenant_review": scope | required | {
+            "run": tenant_run, "handoffs": {key: {"state": "owner_evidence_required"} for key in HANDOFFS},
+            "grant_inventory_unknown": sorted(HANDOFFS), "unapproved_grants_observed": 0,
+        }}
+        bind_coverage(data, fingerprints)
+        report = summarize_coverage(data, {"incident": {"counts": {"missing": 1}, "reconciled": False}})
+        self.assertFalse(report["Q06"]["normalized_join_complete"])
+        self.assertEqual(report["Q19"]["open_handoffs"], sorted(HANDOFFS))
+        with self.assertRaisesRegex(ValueError, "pinned coverage receipt"):
+            bind_coverage(data, fingerprints | {"regional_review": "c" * 64})
+        data["tenant_review"]["lane"] = "corporate"
+        with self.assertRaisesRegex(ValueError, "pinned coverage receipt"):
+            bind_coverage(data, fingerprints)
 
     def dependency_chain(self):
         resource = (f"/subscriptions/{uuid4()}/resourceGroups/rg-lab"

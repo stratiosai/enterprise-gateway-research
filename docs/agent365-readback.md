@@ -204,3 +204,11 @@ For a single-gateway incident, add `--incident-binding "$INCIDENT_BINDING" --inc
 The end-to-end section requires evidence of a backend arrival for an allowed read and a complete zero-arrival backend window for a gateway denial. A contextual tool match remains missing in that section. Offline rehearsal `eg-82f7245c4c2b` matched one synthetic allow and one synthetic deny end to end. Its third request remained unresolved. Independent source review and live collection still gate Q06.
 
 Synthetic review `eg-358d4910de87` matched one allow and one denial. A third request shared the trace ID but lacked a parent span and remained contextual. The receipt retains the gap and reports the technical join as incomplete. The review used no Azure resources. Real Agent 365 and Purview source collection, restricted-reader validation and independent source attestation remain open.
+
+### Review audit, locality and tenant evidence together
+
+For the same approved tenant and lane, add `lane` to the agent audit and regional access bindings. Obtain the [regional locality receipt](evidence-retention.md#verify-the-count-only-regional-export) and [tenant readiness receipt](tenant-preflight.md#reconcile-the-eight-owner-handoffs-offline) from their saved inputs. Keep the original receipts private.
+
+Create a private coverage binding with `tenant_id`, `lane`, `audit_run`, `regional_run`, `tenant_run`, `regional_review_sha256` and `tenant_review_sha256`. Add `--coverage-binding "$COVERAGE_BINDING" --regional-review "$REGIONAL_REVIEW" --tenant-review "$TENANT_REVIEW"` to the agent-audit plan and apply commands. Include the incident binding and packet. The reviewed plan pins every file used by the combined report. Each source can use its own run alias, and the tenant and lane must match across all three.
+
+Offline rehearsal `eg-603157010603` recorded two matched incident cases and one unresolved case for Q06, an approved two-workspace count-only projection for Q16, and eight open tenant owner handoffs for Q19. The receipt is a combined index of those findings. Independent source review and live evidence still gate the three acceptance receipts.

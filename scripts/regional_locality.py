@@ -54,7 +54,11 @@ def verify(binding, binding_hash, locations, readers, cross, retention, retentio
     }
     if packet != approved or any(type(value) is not int for value in packet["workspace_counts"].values()):
         raise ValueError("export differs from the approved counts and regional pointer")
-    return {"run": binding["run"], "scoped_queries": access["scoped_queries"], "workspaces": access["workspaces"],
+    lane = binding.get("lane")
+    if lane is not None and lane not in ("lab", "corporate"):
+        raise ValueError("invalid regional evidence lane")
+    return {"run": binding["run"], "lane": lane, "tenant_id": guid(binding["tenant_id"]),
+            "scoped_queries": access["scoped_queries"], "workspaces": access["workspaces"],
             "restricted_reader_refused": access["tested_visibility"]["central"]["restricted"] == "denied",
             "retention_configuration_verified": True, "reviewed_export_matches_projection": True,
             "independent_source_review_required": True}

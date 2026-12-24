@@ -2,6 +2,7 @@
 
 from collections import Counter
 from hashlib import sha256
+import re
 
 import local_scenario
 from agent_audit import TOOL_OPERATIONS, hexid, optional_guid, reconcile
@@ -9,9 +10,11 @@ from incident_reconcile import reconcile as reconcile_incident
 from lab_cost import timestamp
 from receipt_signatures import bounded_file, unique_json
 from scenario import guid
+from tenant_readiness import HANDOFFS
 
 REQUIRED = ("binding", "gateway", "audit")
-OPTIONAL = ("dependencies", "incident_binding", "incident_packet")
+COVERAGE_INPUTS = ("coverage_binding", "regional_review", "tenant_review")
+OPTIONAL = ("dependencies", "incident_binding", "incident_packet", *COVERAGE_INPUTS)
 NAMES = ("agent-audit.json",)
 
 
@@ -61,15 +64,57 @@ def join_incident(data, report):
     return reconcile_incident(plan, packet | {"agent": derived})
 
 
+def bind_coverage(data, fingerprints):
+    coverage = data["coverage_binding"]
+    lane, tenant = coverage["lane"], guid(coverage["tenant_id"])
+    audit = data["binding"]
+    if (lane not in ("lab", "corporate") or lane != audit.get("lane") or tenant != guid(audit["tenant_id"])
+            or coverage["audit_run"] != audit["run"]):
+        raise ValueError("coverage binding differs from the agent audit tenant, lane or run")
+    for name, key in (("regional_review", "regional_run"), ("tenant_review", "tenant_run")):
+        receipt = data[name]
+        if (fingerprints[name] != coverage[name + "_sha256"]
+                or not re.fullmatch(r"eg-[a-f0-9]{12}", coverage[key]) or receipt["run"] != coverage[key]
+                or guid(receipt["tenant_id"]) != tenant or receipt["lane"] != lane
+                or receipt["independent_source_review_required"] is not True):
+            raise ValueError(f"{name} differs from the pinned coverage receipt or scope")
+
+
+def summarize_coverage(data, report):
+    regional, tenant = data["regional_review"], data["tenant_review"]
+    if set(tenant["handoffs"]) != set(HANDOFFS):
+        raise ValueError("tenant review must report all eight owner handoffs")
+    ready = sorted(key for key, row in tenant["handoffs"].items() if row["state"] == "ready_for_source_review")
+    return {
+        "Q06": {"run": data["binding"]["run"], "incident_counts": report["incident"]["counts"],
+                "normalized_join_complete": report["incident"]["reconciled"]},
+        "Q16": {"run": regional["run"], "workspaces": regional["workspaces"],
+                "scoped_queries": regional["scoped_queries"],
+                "restricted_reader_refused": regional["restricted_reader_refused"],
+                "retention_configuration_verified": regional["retention_configuration_verified"],
+                "reviewed_export_matches_projection": regional["reviewed_export_matches_projection"]},
+        "Q19": {"run": tenant["run"], "ready_for_source_review": ready,
+                "open_handoffs": sorted(set(HANDOFFS) - set(ready)),
+                "grant_inventory_unknown": tenant["grant_inventory_unknown"],
+                "unapproved_grants_observed": tenant["unapproved_grants_observed"]},
+        "independent_source_review_required": True,
+    }
+
+
 def prepare(args):
     if any(getattr(args, name) is None for name in REQUIRED):
         raise ValueError("provide a private binding, gateway projection and audit projection")
     if (args.incident_binding is None) != (args.incident_packet is None):
         raise ValueError("supply both incident binding and packet for end-to-end review")
+    provided = [getattr(args, name, None) is not None for name in COVERAGE_INPUTS]
+    if any(provided) and (not all(provided) or args.incident_binding is None):
+        raise ValueError("combined review requires all coverage inputs and the incident evidence pair")
     sources = {name: bounded_file(getattr(args, name), 8_000_000, private=True)
-               for name in (*REQUIRED, *OPTIONAL) if getattr(args, name) is not None}
+               for name in (*REQUIRED, *OPTIONAL) if getattr(args, name, None) is not None}
     data = {name: unique_json(payload) for name, payload in sources.items()}
     fingerprints = {name: sha256(payload).hexdigest() for name, payload in sources.items()}
+    if "coverage_binding" in data:
+        bind_coverage(data, fingerprints)
     audit_run = data["binding"]["run"]
     plan = local_scenario.plan(args.run, args.expires_at, "agent-audit", ("reconcile-approved-projections",),
                                audit_run=audit_run, source_sha256=fingerprints)
@@ -78,6 +123,8 @@ def prepare(args):
         report = reconcile(data["binding"], data["gateway"]["gateway"], data["audit"], data.get("dependencies", []))
         if "incident_binding" in data:
             report["incident"] = join_incident(data, report)
+        if "coverage_binding" in data:
+            report["coverage"] = summarize_coverage(data, report)
         matched = Counter(link["gateway_decision"] for link in report["links"] if link["status"] == "matched")
         unresolved = sum(link["status"] != "matched" for link in report["links"])
         return report | {"review_run": args.run, "source_sha256": fingerprints,
