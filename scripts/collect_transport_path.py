@@ -102,10 +102,15 @@ def capture(manifest, deployed, *, fetch=az):
     effective = []
     for _, item in sorted((global_rules | api_rules).items()):
         props = item["properties"]
-        effective.append({"id": item["id"], "properties": {
-            leg: {side: {"body": {"bytes": props.get(leg, {}).get(side, {}).get("body", {}).get("bytes", 0)}}
-                  for side in ("request", "response")} for leg in ("frontend", "backend")
-        }})
+        require(props.get("logClientIp", False) is False, "effective diagnostic logs client IP")
+        projection = {}
+        for leg in ("frontend", "backend"):
+            projection[leg] = {}
+            for side in ("request", "response"):
+                message = props.get(leg, {}).get(side, {})
+                require(message.get("headers") in (None, []), "effective diagnostic logs message headers")
+                projection[leg][side] = {"body": {"bytes": message.get("body", {}).get("bytes", 0)}}
+        effective.append({"id": item["id"], "properties": projection})
     require(effective, "transport API has no diagnostics readback")
     route = {
         "api_id": ids["api"], "operation": "invoke", "transports": ["streamable-http-json", "streamable-http-sse"],
@@ -181,6 +186,7 @@ def statements(ids, app_name, start, end, rpc, gateway):
 
 
 def poll_logs(manifest, readback, probe, *, attempts, pause=time.sleep, fetch=az):
+    require(1 <= attempts <= 12, "log collection requires one to twelve attempts")
     ids = readback["ids"]
     start, end, rpc, gateway = probe_ids(probe, manifest, ids, utc())
     app_name = manifest["run"] + "-transport"
@@ -188,9 +194,18 @@ def poll_logs(manifest, readback, probe, *, attempts, pause=time.sleep, fetch=az
     expected = {"gateway": ("gateway_request_id", set(gateway)), "runtime": ("request_id", set(rpc))}
     rows = {"gateway": [], "runtime": []}
     for poll in range(attempts):
+        failed = []
         for source, query in queries.items():
-            rows[source] = fetch(manifest, "monitor", "log-analytics", "query", "-w", readback["workspace_customer_id"],
-                                 "--analytics-query", query, "--timespan", "P1D")
+            try:
+                rows[source] = fetch(manifest, "monitor", "log-analytics", "query", "-w",
+                                     readback["workspace_customer_id"], "--analytics-query", query, "--timespan", "P1D")
+            except ValueError:
+                # A fresh workspace can reject a table query before its first event arrives.
+                rows[source] = []
+                failed.append(source)
+                continue
+            require(isinstance(rows[source], list) and len(rows[source]) <= 4,
+                    "log response exceeds the bounded row projection")
             field, ids_for_source = expected[source]
             actual = [row[field] for row in rows[source]]
             require(len(actual) == len(set(actual)) and set(actual) <= ids_for_source,
@@ -199,6 +214,8 @@ def poll_logs(manifest, readback, probe, *, attempts, pause=time.sleep, fetch=az
             return rows
         if poll < attempts - 1:
             pause(15)
+    if failed:
+        raise ValueError(f"Azure Monitor query still unavailable for {', '.join(failed)}")
     raise ValueError("gateway or runtime logs are still incomplete")
 
 

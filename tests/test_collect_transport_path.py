@@ -67,6 +67,12 @@ class CollectorTest(TestCase):
         with self.assertRaisesRegex(ValueError, "inventory is incomplete"):
             self.capture()
 
+    def test_refuses_a_diagnostic_that_captures_headers(self):
+        diagnostic = self.arm[self.ids["api"] + "/diagnostics"]["value"][0]
+        diagnostic["properties"]["frontend"] = {"request": {"headers": ["Authorization"]}}
+        with self.assertRaisesRegex(ValueError, "logs message headers"):
+            self.capture()
+
     def test_collects_and_replays_verified_join_and_allows_immutable_retry(self):
         sample = test_verify_transport_path.TransportPathTest()
         sample.setUp()
@@ -120,7 +126,9 @@ class CollectorTest(TestCase):
             statement = _args[_args.index("--analytics-query") + 1]
             queries.append(statement)
             if statement.startswith("ApiManagementGatewayLogs"):
-                return rows["gateway"] if delays else []
+                if not delays:
+                    raise ValueError("log table has not been created yet")
+                return rows["gateway"]
             return rows["runtime"] if delays else []
 
         self.assertEqual(collector.poll_logs(self.manifest, readback, probe, attempts=2,

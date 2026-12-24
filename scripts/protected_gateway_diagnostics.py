@@ -1,19 +1,24 @@
-"""Enable metadata-only Azure Monitor diagnostics on a disposable Catalog gateway."""
+"""Enable metadata-only Azure Monitor diagnostics on a disposable Catalog or transport route."""
 
 import argparse
 import json
 import os
 import re
 
-from protected_stage import cloud_preflight, outputs
+from protected_stage import TRANSPORT_STAGE, cloud_preflight, cost_check, outputs
 from scenario import RUNS, az, checkpoint_once, lab_cost, read, rg_scope, run_lock, utc
 
 
-def configure(manifest, directory, *, check_only=False):
+def configure(manifest, directory, *, check_only=False, transport=False):
     run = manifest["run"]
     gateway = rg_scope(manifest) + f"/providers/Microsoft.ApiManagement/service/{run}-apim"
-    if outputs(directory, "publish-gateway")["catalog"]["gateway_id"].lower() != gateway.lower():
-        raise ValueError("published Catalog gateway differs from this run")
+    route = "transport" if transport else "catalog"
+    stage = TRANSPORT_STAGE if transport else "publish-gateway"
+    api = f"{gateway}/apis/{route}"
+    deployed = outputs(directory, stage)[route]
+    if deployed["gateway_id"].lower() != gateway.lower() or (
+            transport and deployed["api_id"].lower() != api.lower()):
+        raise ValueError("published route or gateway differs from this run")
 
     def rest(method, path, properties=None, *, version="2024-05-01"):
         arguments = [] if properties is None else ["--body", json.dumps({"properties": properties})]
@@ -38,7 +43,7 @@ def configure(manifest, directory, *, check_only=False):
                   "frontend": pipeline, "backend": pipeline}
     for collection, desired in ((gateway + "/loggers", logger),
                                 (gateway + "/diagnostics", diagnostic),
-                                (gateway + "/apis/catalog/diagnostics", diagnostic)):
+                                (api + "/diagnostics", diagnostic)):
         path = collection + "/azuremonitor"
         listed = rest("get", collection)
         if listed.get("nextLink"):
@@ -66,20 +71,24 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run", required=True)
     parser.add_argument("--check-only", action="store_true", help="verify existing metadata-only diagnostics")
+    parser.add_argument("--transport", action="store_true", help="use the isolated SSE route")
     args = parser.parse_args()
     if not re.fullmatch(r"eg-[a-f0-9]{12}", args.run):
         parser.error("invalid run alias")
     directory = RUNS / args.run
+    stage = TRANSPORT_STAGE if args.transport else "publish-gateway"
     try:
         with run_lock(directory):
             manifest = read(directory / "binding.json")
             if (manifest["run"] != args.run or lab_cost.timestamp(manifest["expires_at"]) <= utc()
-                    or not (directory / "publish-gateway.applied.json").is_file()
+                    or not (directory / f"{stage}.applied.json").is_file()
                     or (directory / "cleanup.json").exists()
                     or (directory / "protected-read/teardown-started.json").exists()):
-                raise ValueError("diagnostics require a published Catalog route under an active lab lease")
+                raise ValueError("diagnostics require a published route under an active lab lease")
+            if args.transport:
+                cost_check(directory, manifest)
             cloud_preflight(manifest)
-            result = configure(manifest, directory, check_only=args.check_only)
+            result = configure(manifest, directory, check_only=args.check_only, transport=args.transport)
             receipt = directory / f"azuremonitor-{utc():%Y%m%dT%H%M%S%fZ}.json"
             checkpoint_once(receipt, result)
         print(json.dumps(result))

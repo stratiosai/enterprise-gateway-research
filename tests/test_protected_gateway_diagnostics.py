@@ -12,6 +12,18 @@ from scenario import rg_scope
 
 
 class ProtectedGatewayDiagnosticsTest(unittest.TestCase):
+    def test_transport_rejects_a_different_api_before_any_azure_write(self):
+        run = "eg-0123456789ab"
+        manifest = {"run": run, "subscription_id": "00000000-0000-0000-0000-000000000001"}
+        gateway = rg_scope(manifest) + f"/providers/Microsoft.ApiManagement/service/{run}-apim"
+        with (patch.object(diagnostics, "outputs", return_value={"transport": {
+                  "gateway_id": gateway, "api_id": gateway + "/apis/catalog",
+              }}) as outputs, patch.object(diagnostics, "az") as azure):
+            with self.assertRaisesRegex(ValueError, "published route or gateway"):
+                diagnostics.configure(manifest, Path("."), transport=True)
+        outputs.assert_called_once_with(Path("."), "transport")
+        azure.assert_not_called()
+
     def test_repeat_preserves_existing_metadata_only_configuration(self):
         manifest = {"run": "eg-0123456789ab", "subscription_id": "00000000-0000-0000-0000-000000000001"}
         group = rg_scope(manifest)

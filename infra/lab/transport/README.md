@@ -27,9 +27,10 @@ Before starting, build the container locally and prepare the timing targets and 
      --plan-sha256 "$REVIEWED_TRANSPORT_PLAN_SHA"
    ```
 
-4. Use a new evidence directory under private storage. Before the probe, the collector reads the exact active operation and diagnostics through ARM and verifies unbuffered forwarding and metadata-only logging. After the probe, use the same evidence directory to check for configuration drift and query Azure Monitor. The probe keeps the token in memory, checks the discovery route and requires an unauthenticated direct-origin 403.
+4. Configure Azure Monitor's metadata-only logger and diagnostic settings on the disposable gateway and transport API. Use a new evidence directory under private storage. Before the probe, the collector reads the exact active operation and diagnostics through ARM and verifies unbuffered forwarding. It refuses message header and body capture in the APIM diagnostic configuration it reads. After the probe, use the same evidence directory to check for configuration drift and query Azure Monitor. The probe keeps the token in memory, checks the discovery route and requires an unauthenticated direct-origin 403.
 
    ```bash
+   python3 scripts/protected_gateway_diagnostics.py --run "$RUN" --transport
    python3 scripts/collect_transport_path.py configuration --run "$RUN" \
      --out "$PRIVATE_TRANSPORT_COLLECTION"
    python3 scripts/transport_live.py --run "$RUN" --as-subject A \
