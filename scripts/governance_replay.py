@@ -1,14 +1,16 @@
 """Review a synthetic publication, then verify its policy, discovery and catalog lifecycle."""
 
 from copy import deepcopy
+from datetime import timedelta
 from secrets import token_urlsafe
 from urllib.parse import urlsplit
 from uuid import NAMESPACE_URL, uuid5
 
-from catalog import compare
-from catalog_release import promotion_metadata, verify_catalog, verify_source
+from catalog import verify_withdrawal
+from catalog_release import APIM_API, promotion_metadata, verify_catalog, verify_source
 import guard_policy
 import local_scenario
+import mcp_plan_review
 import publish
 from scenario import ROOT, utc
 from tool_contract import schema_digest
@@ -73,6 +75,36 @@ def publication(manifest, registry, promotion):
         "cross_team_backend_refused": refusal(lambda: publish.proposal(manifest, other_team), "backend ownership"),
         "expanded_client_refused": refusal(lambda: publish.proposal(expanded, registry), "permission differs"),
     }
+
+
+def native_release(handoff, initial, baseline):
+    reviewed = initial["reviewed"]
+    handoff_sha = publish.digest(handoff)
+    resource = reviewed["apim_api_id"]
+    gateway, api_name = resource.rsplit("/apis/", 1)
+    url = f"https://management.azure.com{resource}?api-version={APIM_API}"
+    source = initial["fetch"](initial["scope"], "rest", "--method", "get", "--url", url)["properties"]
+    properties = {key: source[key] for key in ("path", "protocols", "backendId", "mcpProperties")}
+    properties |= {"type": source["apiType"], "displayName": "catalog-tools", "subscriptionRequired": False}
+    row = {"address": "module.catalog.azapi_resource.route", "mode": "managed",
+           "type": "azapi_resource", "provider_name": mcp_plan_review.PROVIDER,
+           "change": {"actions": ["create"], "after": {"parent_id": gateway, "name": api_name,
+                      "type": mcp_plan_review.RESOURCE_TYPE, "body": {"properties": properties}}}}
+    route_plan = {"resource_changes": [row]}
+    verdict = mcp_plan_review.review(handoff, handoff_sha, route_plan)
+    resource = resource + "/policies/policy"
+    block = ('<return-response><set-status code="403" reason="Forbidden" />'
+             '<set-body>{"error":{"code":"AccessBlockedByGateway"}}</set-body></return-response>')
+    snapshot = {"resource": resource, "etag": '"fixture-blocked"',
+                "xml": baseline.replace("<inbound>", "<inbound>" + block, 1)}
+    policy_plan = guard_policy.draft_from_handoff(handoff, handoff_sha, baseline,
+                                                  guard_policy.sha256(baseline), snapshot)
+    if (policy_plan["preserved_server_blocks"] != 1
+            or not guard_policy.block(guard_policy.policy(policy_plan["publish_xml"])[0][0])):
+        raise ValueError("the draft did not preserve the synthetic security block")
+    return {"handoff_sha256": handoff_sha, "terraform_review": verdict, "policy_resource": resource,
+            "policy_plan_sha256": publish.digest(policy_plan), "preserved_server_blocks": 1,
+            "observations": "synthetic_plan_and_policy_snapshot"}
 
 
 def policy_controls(baseline, revision):
@@ -147,8 +179,7 @@ def catalog_observation(run, promotion, xml, revision):
     return {"asset": asset, "scope": scope, "workspace": workspace, "reviewed": reviewed, "fetch": fetch}
 
 
-def catalog_lifecycle(run, promotion, baseline, updated):
-    initial = catalog_observation(run, promotion, baseline, "1")
+def catalog_lifecycle(run, promotion, initial, updated, retirement):
     upgraded = catalog_observation(run, promotion, updated, "2")
 
     def verify(observed, reviewed):
@@ -161,19 +192,22 @@ def catalog_lifecycle(run, promotion, baseline, updated):
     second = verify(upgraded, upgraded["reviewed"])
     rejected = refusal(lambda: verify(upgraded, initial["reviewed"]), "source revision")
     rollback = verify(initial, initial["reviewed"])
-    control = {"endpoint": "https://control.internal.example.com/tools", "owner": "control", "support": "control-queue"}
-    withdrawn = initial["asset"]["key"]
-    before = [initial["asset"], {"key": "control-tools", "kind": "mcp", "endpoints": [control["endpoint"]],
-                                  "owner": control["owner"], "support": control["support"]}]
-    if compare({"control-tools": control}, before)["differences"] != [{"key": withdrawn, "issue": "unexpected_asset"}]:
-        raise ValueError("fixture did not detect the still-advertised retired route")
-    remaining = [asset for asset in before if asset["key"] != withdrawn]
-    withdrawal = compare({"control-tools": control}, remaining)
-    if rollback != first or withdrawal != {"matching": ["control-tools"], "differences": []}:
+    control = {"key": "control-tools", "kind": "mcp", "endpoints": ["https://control.internal.example.com/tools"],
+               "owner": "control", "support": "control-queue"}
+    observed = utc()
+    snapshot = {"workspace_id": initial["workspace"], "observed_at": observed.isoformat(),
+                "assets": [initial["asset"], control]}
+    after = snapshot | {"observed_at": (observed + timedelta(microseconds=1)).isoformat()}
+    retirement_sha = publish.digest(retirement)
+    stale = refusal(lambda: verify_withdrawal(retirement, retirement_sha, snapshot, after, initial["workspace"]),
+                    "still advertised")
+    withdrawal = verify_withdrawal(retirement, retirement_sha, snapshot, after | {"assets": [control]},
+                                   initial["workspace"])
+    if rollback != first or withdrawal["visible_controls"] != ["control-tools"]:
         raise ValueError("fixture rollback or withdrawal did not restore the expected inventory")
     return {"published": first, "upgraded": second, "rolled_back": rollback,
-            "stale_source_refused": rejected, "stale_catalog_entry_detected": True,
-            "withdrawn": withdrawn, "control_preserved": True,
+            "stale_source_refused": rejected, "stale_catalog_entry_detected": stale,
+            "withdrawn": withdrawal["withdrawn_asset"], "control_preserved": True, "withdrawal": withdrawal,
             "observations": "synthetic_source_and_catalog", "reader_and_invocation_verified": False}
 
 
@@ -249,22 +283,46 @@ def main(argv):
     def prepare(args):
         run = args.run
         manifest, registry = fixture()
-        promotion = publish.proposal(manifest, registry)
         baseline = (ROOT / "examples/team-api-policy.xml").read_text()
         updated = baseline.replace("<value>pilot</value>", "<value>pilot-v2</value>", 1)
         if baseline == updated:
             raise ValueError("policy fixture no longer contains its expected version marker")
+        route = next(route for route in manifest["routes"] if route["kind"] == "mcp")
+        subscription = fixture_id("subscription")
+        gateway = (f"/subscriptions/{subscription}/resourceGroups/rg-{run}/providers/Microsoft.ApiManagement/"
+                   f"service/{run}-apim")
+        registry["hosts"][route["host"]]["apim_by_environment"] = {manifest["environment"]: gateway}
+        registry["backends"][route["backend"]]["apim_backends"] = {gateway.lower(): "catalog"}
+        registry["native_mcp"] = {manifest["environment"]: {manifest["service"]: {
+            route["name"]: {"api_name": "catalog", "policy_sha256": guard_policy.sha256(updated)},
+        }}}
+        promotion = publish.proposal(manifest, registry)
+        handoff = publish.render_mcp(manifest, registry, promotion, publish.digest(promotion),
+                                     route["name"], updated.encode())
+        initial = catalog_observation(run, promotion, baseline, "1")
+        candidate = manifest | {"routes": [row for row in manifest["routes"] if row["name"] != route["name"]]}
+        proposed = publish.proposal(candidate, registry)
+        diff = publish.release_diff(manifest, promotion, publish.digest(promotion),
+                                    candidate, proposed, publish.digest(proposed))
+        retirement = publish.retirement_intent(diff, route["name"])
         approved = local_scenario.plan(run, args.expires_at, "governance",
                                        ("publication", "policy", "discovery", "catalog"),
                                        promotion_sha256=publish.digest(promotion),
                                        policy_sha256=guard_policy.sha256(baseline),
                                        updated_policy_sha256=guard_policy.sha256(updated),
-                                       catalog_access_fixture=True)
+                                       catalog_access_fixture=True,
+                                       retirement_sha256=publish.digest(retirement),
+                                       mcp_handoff_sha256=publish.digest(handoff))
 
         def catalog(work):
-            return catalog_lifecycle(run, promotion, baseline, updated) | {"local_access": catalog_access(run, work, promotion)}
+            lifecycle = catalog_lifecycle(run, promotion, initial, updated, retirement)
+            return lifecycle | {"local_access": catalog_access(run, work, promotion)}
 
-        actions = (lambda _: publication(manifest, registry, promotion), lambda _: policy_controls(baseline, updated),
+        def approve_publication(_):
+            result = publication(manifest, registry, promotion)
+            return result | {"native_release": native_release(handoff, initial, baseline)}
+
+        actions = (approve_publication, lambda _: policy_controls(baseline, updated),
                    lambda _: discovery(promotion), catalog)
         return approved, tuple(zip(NAMES, actions, strict=True))
 

@@ -196,6 +196,8 @@ Apply the offline `check` command to each proposed child policy XML. The team pr
 During a live review, calculate the effective policy at the operation that carries traffic. Confirm which parent scopes apply to the actual caller and subscription type, then capture a denied request and an authorized request against that effective policy. Route-level inheritance and runtime authorization each have their own evidence gate. [View effective APIM policy](https://learn.microsoft.com/en-us/azure/api-management/set-edit-policies)
 ## Run the offline governance scenario
 
+The standard run joins the native MCP handoff, synthetic Terraform plan review and guarded policy draft with catalog retirement verification. The approval pins both the MCP handoff and retirement intent. The resulting publication and catalog receipts identify the same reviewed route, preserve a synthetic security block, reject a stale catalog advertisement, and report the surviving advertised control. The scenario also runs local authenticated discovery and invocation checks. A fresh run verified all four evidence files.
+
 Use a fresh `eg-<12 lowercase hex digits>` alias and a UTC expiry within eight hours. Install the [publishing dependencies](../scripts/requirements-publishing.txt) before running the scenario. The first command prints the offline plan. Apply the same plan by supplying its reviewed digest. Verify the saved packet without replaying the scenario.
 
 ```sh
