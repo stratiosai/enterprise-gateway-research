@@ -330,7 +330,7 @@ def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=["validate", "plan", "diff", "withdraw", "verify-tools", "render-mcp",
-                                            "verify-submission", "render-http"])
+                                            "verify-submission", "render-http", "render-model"])
     parser.add_argument("manifest", type=Path)
     parser.add_argument("--phase", choices=["design", "promotion"], default="design")
     parser.add_argument("--registry", type=Path)
@@ -385,13 +385,14 @@ def main():
                 output_key = "retirement_intent"
             write_once(args.out, report)
             print(json.dumps({output_key: str(args.out), "sha256": digest(report), "deployment_performed": False}))
-        elif args.command == "render-http":
+        elif args.command in {"render-http", "render-model"}:
             from http_release import render
 
-            if not all((args.route, args.policy, args.reviewed_plan_sha256, args.out)):
-                raise ValueError("render-http requires a route, policy, reviewed digest and output")
-            report = render(manifest, registry, result, args.reviewed_plan_sha256, args.route,
-                            bounded_file(args.policy, SIZE_LIMIT))
+            kind = "model" if args.command == "render-model" else "api"
+            if not all((args.route, args.reviewed_plan_sha256, args.out)) or bool(args.policy) != (kind == "api"):
+                raise ValueError("provide the route, reviewed digest and output, with team XML only for render-http")
+            policy_bytes = bounded_file(args.policy, SIZE_LIMIT) if args.policy else None
+            report = render(manifest, registry, result, args.reviewed_plan_sha256, args.route, policy_bytes, kind=kind)
             checkpoint_once(args.out, report)
             print(json.dumps({"handoff": str(args.out), "sha256": digest(report), "deployment_performed": False}))
         elif args.command == "render-mcp":

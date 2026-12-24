@@ -11,6 +11,7 @@ import re
 from catalog_release import APIM_ROUTE, document_hash
 from guard_policy import block, check_inheritance, policy
 from mcp_plan_review import PROVIDER, has_unknown
+from model_policy import generate as model_policy
 from receipt_signatures import bounded_file, unique_json
 from scenario import ROOT, checkpoint_once, guid
 
@@ -20,17 +21,20 @@ OPERATION = "Microsoft.ApiManagement/service/apis/operations@2024-05-01"
 HOLD = ROOT / "infra/modules/http-api/staged-policy.xml"
 
 
-def render(manifest, registry, promotion, promotion_sha, route_name, policy_bytes):
+def render(manifest, registry, promotion, promotion_sha, route_name, policy_bytes=None, *, kind="api"):
     if (document_hash(promotion) != promotion_sha or promotion["manifest_sha256"] != document_hash(manifest)
             or promotion["review_registry_sha256"] != document_hash(registry)):
         raise ValueError("HTTP handoff requires the reviewed promotion and registry")
-    matches = [route for route in manifest["routes"] if route["name"] == route_name and route["kind"] == "api"]
+    if kind not in {"api", "model"}:
+        raise ValueError("select a supported staged HTTP route kind")
+    matches = [route for route in manifest["routes"] if route["name"] == route_name and route["kind"] == kind]
     if len(matches) != 1 or not matches[0].get("operations") or matches[0]["path"] == "/":
-        raise ValueError("select one reviewed HTTP API with explicit operations and a non-root prefix")
+        raise ValueError("select one reviewed route with explicit HTTP operations and a non-root prefix")
     route, = matches
     environment, service = manifest["environment"], manifest["service"]
     gateway = registry["hosts"][route["host"]]["apim_by_environment"][environment]
-    binding = registry["http_api"][environment][service][route_name]
+    registry_section = "model_api" if kind == "model" else "http_api"
+    binding = registry[registry_section][environment][service][route_name]
     api_id = f"{gateway}/apis/{binding['api_name']}"
     target = APIM_ROUTE.fullmatch(api_id)
     if not target or not re.fullmatch(r"[a-z][a-z0-9-]{0,62}", binding["api_name"]):
@@ -41,10 +45,20 @@ def render(manifest, registry, promotion, promotion_sha, route_name, policy_byte
     if (not re.fullmatch(r"https://[a-z0-9.-]+(?::[0-9]+)?(?:/[A-Za-z0-9_./-]*)?", origin)
             or not url.hostname or url.port == 0 or {"..", "."}.intersection(url.path.split("/"))):
         raise ValueError("HTTP backend requires a reviewed HTTPS origin and unambiguous base path")
-    policy_sha = sha256(policy_bytes).hexdigest()
-    if policy_sha != binding["policy_sha256"]:
-        raise ValueError("HTTP release policy differs from the reviewed bytes")
-    xml = policy_bytes.decode("utf-8")
+    model = {}
+    if kind == "model":
+        if policy_bytes is not None or len(route["operations"]) != 1 or (
+            route["operations"][0]["method"], route["operations"][0]["path"]
+        ) != ("POST", "/chat/completions"):
+            raise ValueError("model route requires the platform policy and exact POST /chat/completions operation")
+        model = {"model_backend": binding["model_backend"]}
+        xml = model_policy(route["authorization"], model["model_backend"], origin)
+        policy_sha = sha256(xml.encode()).hexdigest()
+    else:
+        if policy_bytes is None or sha256(policy_bytes).hexdigest() != binding["policy_sha256"]:
+            raise ValueError("HTTP release policy differs from the reviewed bytes")
+        xml = policy_bytes.decode("utf-8")
+        policy_sha = binding["policy_sha256"]
     document = policy(xml)
     check_inheritance(document)
     if any(block(node) for node in document.iter("return-response")):
@@ -55,6 +69,11 @@ def render(manifest, registry, promotion, promotion_sha, route_name, policy_byte
         raise ValueError("HTTP catalog asset requires a reviewed title and valid name")
     endpoint = f"https://{route['host']}{route['path']}"
     operations = {item["name"]: {"method": item["method"], "path": item["path"]} for item in route["operations"]}
+    post_release = ["approved_caller_allowed", "wrong_audience_refused"]
+    if model:
+        post_release += ["bound_backend_and_deployment_verified", "managed_identity_role_verified",
+                         "caller_backend_credentials_absent", "non_streaming_and_no_data_sources",
+                         "effective_model_quota_verified"]
     return {
         "promotion_sha256": promotion_sha, "apim_api_id": api_id,
         "scope": {"service": service, "owner": manifest["owner"], "environment": environment,
@@ -70,10 +89,10 @@ def render(manifest, registry, promotion, promotion_sha, route_name, policy_byte
                             "publish_after_runtime_verification": True}},
         "validation_cases": [{"method": item["method"], "endpoint": endpoint + item["path"],
                               "staged_http_status": 403, "staged_backend_calls": 0,
-                              "post_release_checks": ["approved_caller_allowed", "wrong_audience_refused"]}
+                              "post_release_checks": post_release}
                              for item in operations.values()],
         "deployment_performed": False,
-    }
+    } | model
 
 
 def review(handoff, handoff_sha, plan):
@@ -87,6 +106,10 @@ def review(handoff, handoff_sha, plan):
         raise ValueError("staged HTTP Terraform plan is incomplete or contains deferred work or actions")
     inputs = handoff["terraform_inputs"]
     gateway, route, operations = (inputs[key] for key in ("gateway_id", "route", "operations"))
+    model = handoff.get("model_backend")
+    if model is not None and (list(operations.values()) != [{"method": "POST", "path": "/chat/completions"}]
+            or handoff["policy_xml"] != model_policy(handoff["authorization"], model, route["service_url"])):
+        raise ValueError("model handoff differs from the generated deployment and managed-identity policy")
     api_id = f"{gateway}/apis/{route['name']}"
     if api_id.lower() != handoff["apim_api_id"].lower() or not operations:
         raise ValueError("staged HTTP inputs name a different API or contain no operations")
@@ -119,9 +142,12 @@ def review(handoff, handoff_sha, plan):
         verified[key] = row["address"]
     if verified.keys() != expected.keys():
         raise ValueError("staged HTTP plan is missing the API, deny policy or an approved operation")
-    return {"handoff_sha256": handoff_sha, "apim_api_id": api_id, "operations_verified": len(operations),
-            "staged_resources": sorted(verified.values()), "staged_policy_sha256": handoff["staged_policy_sha256"],
-            "deployment_performed": False, "runtime_verified": False}
+    result = {"handoff_sha256": handoff_sha, "apim_api_id": api_id, "operations_verified": len(operations),
+              "staged_resources": sorted(verified.values()), "staged_policy_sha256": handoff["staged_policy_sha256"],
+              "deployment_performed": False, "runtime_verified": False}
+    if model is not None:
+        result |= {"model_policy_sha256": handoff["policy_sha256"], "managed_identity_grant_created": False}
+    return result
 
 
 def main():

@@ -138,7 +138,37 @@ python3 scripts/http_release.py --handoff "$PRIVATE_HANDOFF" --reviewed-handoff-
 
 The [HTTP module](../infra/modules/http-api/README.md) orders the API, API-level 403 hold and operation children. The portable Terraform reviewer checks the exact three scoped resource definitions for the sample. The handoff also includes the reviewed team policy XML, API Center metadata for a REST asset and post-release invocation checks. Verify the effective authorization before publishing that asset in API Center. [API Center API resource](https://learn.microsoft.com/en-us/azure/templates/microsoft.apicenter/2024-03-01/services/workspaces/apis)
 
-The offline Service Desk rehearsal generated one operation from the team manifest, checked Terraform's resource dependency graph and verified the mocked plan. The tests refused a missing hold, an unapproved method and an extra role assignment. Live activation and the separate web and model route templates remain open.
+The offline Service Desk rehearsal generated one operation from the team manifest, checked Terraform's resource dependency graph and verified the mocked plan. The tests refused a missing hold, an unapproved method and an extra role assignment. Live activation and the separate web route template remain open.
+
+## Render a managed-identity model route
+
+![Numbered flow between the caller, Entra ID, APIM gateway managed identity and Azure OpenAI deployment, alongside the mocked Terraform evidence](../diagrams/milestones/M03.02-managed-identity-model-route.png)
+
+
+The model handoff uses the staged HTTP module for an explicit `POST /chat/completions` operation. The platform registry binds the intended Azure OpenAI account, deployment, APIM backend ID, and existing user-assigned gateway identity. The role record identifies the expected `Cognitive Services OpenAI User` grant on that account. Verify the effective identity assignment and role in the deployment lane. [Azure OpenAI managed identity](https://learn.microsoft.com/en-us/azure/ai-services/openai/how-to/managed-identity)
+
+```sh
+umask 077
+MANIFEST=examples/team-onboarding/model-manifest.yaml
+REGISTRY=examples/team-onboarding/model-registry.yaml
+python3 scripts/publish.py plan "$MANIFEST" --registry "$REGISTRY" --out "$PRIVATE_PROMOTION"
+python3 scripts/publish.py render-model "$MANIFEST" --registry "$REGISTRY" --route model \
+  --reviewed-plan-sha256 "$PROMOTION_SHA256" --out "$PRIVATE_HANDOFF"
+jq -rj '.policy_xml' "$PRIVATE_HANDOFF" > "$PRIVATE_MODEL_POLICY"
+```
+
+Use the [staged HTTP Terraform workflow](#render-and-verify-a-staged-http-api) with this handoff, including extraction of `terraform_inputs`. The mock plan contains the APIM API, the API-level 403 hold and one operation. The generated release policy is a separate artifact.
+
+| Hop | Scope and review check |
+|---|---|
+| Caller → APIM | The model policy validates the Entra tenant, client IDs, route audience and delegated scope. It inherits the parent policy. |
+| APIM → existing backend | The policy selects the reviewed backend ID, rewrites to the pinned deployment path, discards unmatched query parameters and sets the approved API version. It selects non-streaming inference and removes caller-supplied `model` and `data_sources` fields. |
+| APIM managed identity → Azure OpenAI | The policy removes caller credential headers before obtaining the Cognitive Services bearer with the reviewed gateway identity. Token acquisition failure stops the policy. |
+| Platform and service owner verification | Read back the backend URL, identity binding, account role, operation policy and effective rate, token and concurrency controls. Verify allowed and refused calls before API Center publication. |
+
+The pilot uses the deployment-scoped `2024-10-21` protocol and the APIM managed-identity policy. The team submission creates no role assignment. [APIM import guidance for Azure OpenAI](https://github.com/MicrosoftDocs/azure-docs/blob/main/articles/api-management/azure-openai-api-from-specification.md) · [APIM managed-identity policy](https://learn.microsoft.com/en-us/azure/api-management/authentication-managed-identity-policy) · [APIM Entra token policy](https://learn.microsoft.com/en-us/azure/api-management/validate-azure-ad-token-policy)
+
+The offline sample pinned `chat-pilot`, passed review against a Terraform-generated mock plan, and rejected a different origin, reused caller identity or edited managed-identity policy. The receipt records one verified operation, zero grants created, and open deployment and runtime checks.
 
 ## Render a reviewed native MCP release for Terraform
 

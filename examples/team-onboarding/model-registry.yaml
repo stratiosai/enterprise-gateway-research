@@ -1,0 +1,72 @@
+# Synthetic names and identity references for the staged model route rehearsal.
+owners:
+  example-service-desk-team:
+    support_queue: service-desk-support
+    grant_owner: service-desk-data-owner
+    suspension_contact: service-desk-on-call
+    processing_regions:
+    - eastus
+    limits:
+      monthly_usd: 50
+      requests_per_minute: 12
+      concurrency: 2
+workspaces:
+  service-desk-lab-workspace:
+    owner: example-service-desk-team
+    region: eastus
+    max_retention_days: 30
+hosts:
+  service-desk.internal.example.com:
+    owner: example-service-desk-team
+    gateway: federated
+    exposure:
+    - employee
+    transports:
+    - https-json
+    apim_by_environment:
+      sandbox: /subscriptions/1762a4b0-0feb-55cc-ace1-4581c92486ea/resourceGroups/rg-team-sandbox/providers/Microsoft.ApiManagement/service/team-sandbox
+backends:
+  service-desk-openai:
+    owner: example-service-desk-team
+    kind: model
+    regions:
+    - eastus
+    authorization:
+      mode: delegated
+      tenant: 1762a4b0-0feb-55cc-ace1-4581c92486ea
+      audience: 2679cb2d-765f-526a-aff2-df998871018b
+      clients:
+      - f2f41bd7-dd09-5c5a-b76a-e55ea2590d67
+      claim: Model.Invoke
+      backend_permission: inference-only
+    operations:
+    - name: chat-completions
+      method: POST
+      path: /chat/completions
+    https_by_gateway:
+      ? /subscriptions/1762a4b0-0feb-55cc-ace1-4581c92486ea/resourcegroups/rg-team-sandbox/providers/microsoft.apimanagement/service/team-sandbox
+      : https://service-desk-synthetic.openai.azure.com
+routes:
+- service: service-desk
+  name: tools
+  host: service-desk.internal.example.com
+  path: /service-desk/mcp
+- service: service-desk
+  name: status
+  host: service-desk.internal.example.com
+  path: /service-desk-api
+model_api:
+  sandbox:
+    service-desk:
+      model:
+        api_name: service-desk-model
+        catalog_title: Service Desk model pilot
+        model_backend:
+          account_id: /subscriptions/ca32b367-786e-4d49-ab9c-4a5a1af61342/resourceGroups/rg-model-sandbox/providers/Microsoft.CognitiveServices/accounts/service-desk-synthetic
+          deployment_name: chat-pilot
+          api_version: '2024-10-21'
+          backend_id: service-desk-openai
+          identity_resource_id: /subscriptions/1762a4b0-0feb-55cc-ace1-4581c92486ea/resourceGroups/rg-team-sandbox/providers/Microsoft.ManagedIdentity/userAssignedIdentities/team-model-inference
+          identity_client_id: 0e33bab2-868d-413c-9a75-7fb725ec27c0
+          identity_principal_id: 8d4e9e9c-f656-4056-922a-44beeeb10727
+          role: Cognitive Services OpenAI User
