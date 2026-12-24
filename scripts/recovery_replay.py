@@ -17,6 +17,7 @@ NAMES = ("dependency-faults.json", "regional-model.json")
 REGIONS = ("primary", "secondary")
 SHARES = {"busy": 2, "peer": 1}
 TOKEN_BUDGETS = {"busy": 12, "peer": 4}
+AUDIT_QUEUE_LIMIT = 2
 
 
 def regional_model():
@@ -196,6 +197,82 @@ def write_fault(work):
             "response_loss_replay": replay(work / "response-loss.sqlite3")}
 
 
+def audit_outbox_fault(work):
+    from services.records.approved_write import ACTION, DESTINATION, ApprovalStore, AuditQueueFull, Intent
+
+    path = work / "audit-outbox.sqlite3"
+    store = ApprovalStore(path, audit_queue_limit=AUDIT_QUEUE_LIMIT)
+    actor, client, approver = (str(uuid4()) for _ in range(3))
+    intents = [Intent(actor, client, str(uuid4()), ACTION, DESTINATION, status)
+               for status in ("reviewed", "ready", "reviewed")]
+    approved = [(intent, store.approve(intent, approver, 60)) for intent in intents]
+    with store.transaction(write=True) as connection:
+        connection.execute("CREATE TRIGGER fail_outbox BEFORE INSERT ON write_audit_outbox "
+                           "BEGIN SELECT RAISE(ABORT, 'outbox unavailable'); END")
+    try:
+        store.execute(*approved[0])
+    except IntegrityError as error:
+        if str(error) != "outbox unavailable":
+            raise
+    else:
+        raise ValueError("write committed without a durable audit event")
+    if store.evidence() != {"commits": 0, "record_status": "unreviewed"}:
+        raise ValueError("outbox write failure did not roll back the record and receipt")
+    with store.transaction(write=True) as connection:
+        connection.execute("DROP TRIGGER fail_outbox")
+    first = [store.execute(*args) for args in approved[:2]]
+
+    def expect_full(current):
+        try:
+            current.execute(*approved[2])
+        except AuditQueueFull:
+            if current.evidence() == {"commits": 2, "record_status": "ready"}:
+                return
+        raise ValueError("queue saturation did not prevent a new commit")
+
+    expect_full(store)
+    if store.execute(*approved[0]) != first[0]:
+        raise ValueError("queue saturation changed an existing write receipt")
+
+    sink = work / "audit-sink.sqlite3"
+    with closing(connect(sink)) as connection:
+        connection.execute("CREATE TABLE audit (receipt TEXT PRIMARY KEY, operation TEXT, action TEXT, committed_at REAL)")
+
+    def send(event):
+        with closing(connect(sink)) as connection, connection:
+            connection.execute("INSERT OR IGNORE INTO audit VALUES (?, ?, ?, ?)", event)
+            observed = connection.execute("SELECT * FROM audit WHERE receipt = ?", (event.receipt_id,)).fetchone()
+            if observed != tuple(event):
+                raise ValueError("audit retry changed the original receipt payload")
+        return event.receipt_id
+
+    def lose_ack(event):
+        send(event)
+        raise ConnectionError("synthetic acknowledgement loss")
+
+    try:
+        store.deliver_pending_audit(lose_ack)
+    except ConnectionError:
+        pass
+    else:
+        raise ValueError("synthetic audit acknowledgement loss was not exercised")
+    restarted = ApprovalStore(path, audit_queue_limit=AUDIT_QUEUE_LIMIT)
+    expect_full(restarted)
+    if restarted.deliver_pending_audit(send) != 2:
+        raise ValueError("audit recovery did not deliver both pending events")
+    last = restarted.execute(*approved[2])
+    if restarted.deliver_pending_audit(send) != 1 or restarted.deliver_pending_audit(send) != 0:
+        raise ValueError("audit recovery did not drain exactly one newly admitted event")
+    with closing(connect(sink)) as connection:
+        events = connection.execute("SELECT receipt, operation, action FROM audit ORDER BY rowid").fetchall()
+    if (events != [(receipt, intent.operation_id, ACTION) for receipt, intent in zip(first + [last], intents, strict=True)]
+            or restarted.evidence() != {"commits": 3, "record_status": "reviewed"}):
+        raise ValueError("recovered events differ from the exact committed operations")
+    return {"queue_limit": AUDIT_QUEUE_LIMIT, "outbox_failure_rolled_back": True,
+            "queue_saturation_refused": True, "lost_ack_recovered": True, "committed_writes": len(intents),
+            "delivered_unique_events": len(events), "pending_events": 0}
+
+
 def stream_fault():
     from services.transport_mcp.app import timed_response
 
@@ -221,11 +298,13 @@ def main(argv):
                                        eligible_regions=list(REGIONS), product_reservations=SHARES,
                                        product_token_budgets=TOKEN_BUDGETS,
                                        readiness_product_regions=regional_readiness_replay.ELIGIBLE,
-                                       secondary_cutover_weights=weighted_cutover_replay.WEIGHTS)
+                                       secondary_cutover_weights=weighted_cutover_replay.WEIGHTS,
+                                       audit_queue_limit=AUDIT_QUEUE_LIMIT)
 
         def faults(work):
             records = records_faults(work)
-            return {"records": records, "writes": write_fault(work), "stream": stream_fault()}
+            return {"records": records, "writes": write_fault(work), "stream": stream_fault(),
+                    "audit_outbox": audit_outbox_fault(work)}
 
         def regional(work):
             return regional_model() | {"concurrent_reservations": concurrent_reservations(work / "quota.sqlite3"),

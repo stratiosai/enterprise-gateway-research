@@ -14,6 +14,7 @@ import governance_replay
 import local_scenario
 import network_run
 import protected_run
+import recovery_replay
 import regional_readiness_replay
 from scenario import utc
 import workload_plan
@@ -418,6 +419,14 @@ class WorkloadPlanTest(unittest.TestCase):
                          ["primary", "secondary", "primary"])
         self.assertTrue(phases["rollback"]["hold_verified_on_all_paths"])
         self.assertEqual((receipt["commits"], receipt["duplicate_commits"], receipt["blocks_lost"]), (1, 0, 0))
+
+    def test_audit_outbox_recovery_preserves_each_committed_event(self):
+        receipt = recovery_replay.audit_outbox_fault(self.root)
+        self.assertTrue(receipt["outbox_failure_rolled_back"])
+        self.assertTrue(receipt["queue_saturation_refused"])
+        self.assertTrue(receipt["lost_ack_recovered"])
+        self.assertEqual((receipt["committed_writes"], receipt["delivered_unique_events"], receipt["pending_events"]),
+                         (3, 3, 0))
 
     def test_local_evidence_rehash_refuses_tampering_and_links(self):
         journal = self.root / "local-governance"

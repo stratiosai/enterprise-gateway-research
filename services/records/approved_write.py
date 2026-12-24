@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import sqlite3
 import time
+from typing import NamedTuple
 from uuid import UUID, uuid4
 
 ACTION = "set_status"
@@ -30,6 +31,10 @@ CREATE TABLE IF NOT EXISTS committed_writes (
     receipt_id TEXT NOT NULL UNIQUE,
     committed_at REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS write_audit_config (
+    slot INTEGER PRIMARY KEY CHECK (slot = 1),
+    queue_limit INTEGER NOT NULL
+);
 """
 
 
@@ -39,6 +44,17 @@ class ApprovalDenied(ValueError):
 
 class AlreadyCommitted(ValueError):
     pass
+
+
+class AuditQueueFull(RuntimeError):
+    pass
+
+
+class WriteAuditEvent(NamedTuple):
+    receipt_id: str
+    operation_id: str
+    action: str
+    committed_at: float
 
 
 def identifier(value):
@@ -84,9 +100,11 @@ class Intent:
 
 
 class ApprovalStore:
-    def __init__(self, path, clock=time.time):
+    def __init__(self, path, clock=time.time, *, audit_queue_limit=None):
         self.path = Path(path)
         self.clock = clock
+        if audit_queue_limit is not None and (type(audit_queue_limit) is not int or not 1 <= audit_queue_limit <= 1000):
+            raise ValueError("audit queue limit must be between 1 and 1000")
         try:
             descriptor = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         except FileExistsError:
@@ -96,7 +114,17 @@ class ApprovalStore:
             os.close(descriptor)
         with self.transaction() as database:
             database.executescript(SCHEMA)
+        with self.transaction(write=True) as database:
             database.execute("INSERT OR IGNORE INTO record VALUES (?, ?)", (DESTINATION, "unreviewed"))
+            if audit_queue_limit is not None:
+                database.execute("INSERT OR IGNORE INTO write_audit_config VALUES (1, ?)", (audit_queue_limit,))
+                database.execute("CREATE TABLE IF NOT EXISTS write_audit_outbox ("
+                                 "receipt_id TEXT PRIMARY KEY REFERENCES committed_writes(receipt_id), "
+                                 "operation_id TEXT NOT NULL, action TEXT NOT NULL, committed_at REAL NOT NULL)")
+            config = database.execute("SELECT queue_limit FROM write_audit_config").fetchone()
+            if (config[0] if config else None) != audit_queue_limit:
+                raise ValueError("audit queue limit differs from the stored configuration")
+        self.audit_queue_limit = audit_queue_limit
 
     @contextmanager
     def transaction(self, *, write=False):
@@ -131,6 +159,13 @@ class ApprovalStore:
             now = self.clock()
             if approved[1] <= now:
                 raise ApprovalDenied("approval expired before execution")
+            config = database.execute("SELECT queue_limit FROM write_audit_config").fetchone()
+            if (config[0] if config else None) != self.audit_queue_limit:
+                raise ValueError("audit queue limit differs from the stored configuration")
+            if self.audit_queue_limit is not None:
+                waiting, = database.execute("SELECT COUNT(*) FROM write_audit_outbox").fetchone()
+                if waiting >= self.audit_queue_limit:
+                    raise AuditQueueFull("the durable write audit queue is full")
             receipt = str(uuid4())
             changed = database.execute("UPDATE record SET status = ? WHERE destination = ?",
                                        (intent.status, intent.destination))
@@ -138,7 +173,26 @@ class ApprovalStore:
                 raise RuntimeError("the approved synthetic record is unavailable")
             database.execute("INSERT INTO committed_writes VALUES (?, ?, ?, ?)",
                              (intent.operation_id, nonce, receipt, now))
+            if self.audit_queue_limit is not None:
+                database.execute("INSERT INTO write_audit_outbox VALUES (?, ?, ?, ?)",
+                                 WriteAuditEvent(receipt, intent.operation_id, intent.action, now))
             return receipt
+
+    def deliver_pending_audit(self, send):
+        """Send a snapshot of queued events. The sink must deduplicate by receipt ID."""
+        if self.audit_queue_limit is None:
+            raise ValueError("write audit outbox is disabled")
+        with self.transaction() as database:
+            pending = database.execute("SELECT * FROM write_audit_outbox ORDER BY rowid").fetchall()
+        delivered = 0
+        for row in pending:
+            event = WriteAuditEvent(*row)
+            if send(event) != event.receipt_id:
+                raise ValueError("audit sink acknowledgement differs from the sent receipt")
+            with self.transaction(write=True) as database:
+                delivered += database.execute("DELETE FROM write_audit_outbox WHERE receipt_id = ?",
+                                              (event.receipt_id,)).rowcount
+        return delivered
 
     def evidence(self):
         with self.transaction() as database:
