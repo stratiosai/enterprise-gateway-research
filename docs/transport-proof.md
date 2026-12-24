@@ -95,6 +95,8 @@ The legacy Container Apps table emitted a blank resource ID. The verifier bound 
 
 The first Azure probe stopped with a protocol or timing error before producing a complete receipt. It received no acceptance credit. The subsequent short and extended profiles had independently reviewed timing targets and separate receipts. Each profile was replayed offline against its original request and log projections. The private profile index SHA-256 is `757db688dc8e3552e234b1497a7768d544c95a8d96d652960a9aacb1c9678073`.
 
+Teardown finished at 21:07 UTC. The Container Apps environment stayed scheduled for deletion while the operator started the run-owned APIM deletion independently. Terraform reconciled the four workload roots and the budget, and Entra cleanup retired both test users. Separate inventory verified zero tagged Azure groups or resources and zero active run-owned Entra objects. The billing snapshot at 21:07 UTC showed $8.69 posted before tax across the campaign and $0 in active lab estimates. Azure had returned no posted cost row for this run.
+
 M04.06 remains open for the private WAF path, supported native clients, and their reconnect semantics. The disposable direct probe uses a fresh request ID and nonce on retry, and verifies completed read-only results and server-side cancellation.
 
 
