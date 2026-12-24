@@ -8,6 +8,18 @@ python3 scripts/reconcile.py incident --binding "$PRIVATE_INCIDENT_BINDING" \
   --packet "$PRIVATE_NORMALIZED_RECEIPTS" --out "$PRIVATE_EVIDENCE/incident.json"
 ```
 
+## Rebuild from separate source files
+
+For a handoff after teardown, keep each normalized source array in its own file in one private directory. Use the names in the table below with a `.json` suffix. The source index records the original `run`, `binding_sha256`, and `sources_sha256`, an object mapping each source name to the SHA-256 digest of its exact file bytes. Include the client, gateway and backend files. Include agent, commit and audit delivery files when the binding requires them. The source reviewer approves the index digest after checking the referenced records in their respective systems.
+
+```sh
+python3 scripts/reconcile.py incident --binding "$PRIVATE_INCIDENT_BINDING" \
+  --source-index "$PRIVATE_EVIDENCE/source-index.json" --source-index-sha256 "$REVIEWED_INDEX_SHA" \
+  --out "$PRIVATE_EVIDENCE/incident.json"
+```
+
+The rebuild reads the local files and rejects changes to the index, binding or source digests before reconciling. The receipt preserves each input digest and a digest of the assembled packet. Source files and their approved index remain in the protected evidence location.
+
 ## Bind the expected attempts
 
 The binding contains `run`, `gateway_id`, an exact UTC `start` and `end`, and `attempts`. Give each attempt its own `case_ref`, the expected signed `actor_id` and `client_id`, the `tool`, and the approved `policy_revision`. The gateway's case reference connects the client attempt to APIM. It carries no authority by itself. For an attempt requiring the Agent 365 join, include its expected `agent_id`. For an approved write recovery, include the same `operation_id` on the original and its retries.

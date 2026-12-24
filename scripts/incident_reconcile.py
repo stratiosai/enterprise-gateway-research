@@ -2,13 +2,16 @@
 import argparse
 from collections import Counter, defaultdict
 from datetime import timedelta
+from hashlib import sha256
+import json
 import os
 from pathlib import Path
 import re
 
-from agent_audit import hexid, load_private
+from agent_audit import hexid
 from lab_cost import timestamp
-from scenario import guid, utc, write_once
+from receipt_signatures import bounded_file, unique_json
+from scenario import checkpoint_once, guid, utc
 
 RESULTS = {
     "read_result": (200, "tool_result", "result"),
@@ -21,6 +24,7 @@ WRITES = {"timeout_after_commit", "write_replay"}
 SOURCES = {"client": "case_ref", "gateway": "case_ref", "backend": "request_id",
            "agent": "request_id", "commits": "operation_id"}
 AUDIT_FIELDS = {"run", "utc", "source_ref", "sink", "operation_id", "receipt_id", "commit_utc"}
+MAX_EVIDENCE_BYTES = 8_000_000
 
 
 def bind_plan(plan):
@@ -206,17 +210,65 @@ def reconcile(plan, packet):
             "independent_source_review_required": True}
 
 
+def indexed_packet(path, reviewed_sha, plan, binding_sha):
+    raw = bounded_file(path, 64_000, private=True)
+    if sha256(raw).hexdigest() != reviewed_sha:
+        raise ValueError("incident source index differs from the reviewed digest")
+    index = unique_json(raw)
+    if (set(index) != {"run", "binding_sha256", "sources_sha256"} or index["run"] != plan["run"]
+            or index["binding_sha256"] != binding_sha or not isinstance(index["sources_sha256"], dict)):
+        raise ValueError("incident source index does not match the reviewed binding")
+    hashes = index["sources_sha256"]
+    allowed = set(SOURCES)
+    required = {"client", "gateway", "backend"}
+    if any(attempt.get("agent_id") for attempt in plan["attempts"]):
+        required.add("agent")
+    if any(attempt["expected"] in WRITES for attempt in plan["attempts"]):
+        required.add("commits")
+    if "audit_sink" in plan:
+        required.add("audit_delivery")
+        allowed.add("audit_delivery")
+    if not required <= hashes.keys() <= allowed:
+        raise ValueError("incident source index has missing or unapproved source types")
+    folder = path.parent.absolute()
+    if folder.resolve() != folder or folder.stat().st_mode & 0o077:
+        raise ValueError("incident sources must be in an unaliased private directory")
+    remaining = MAX_EVIDENCE_BYTES
+    packet = {}
+    for name, expected in sorted(hashes.items()):
+        payload = bounded_file(folder / f"{name}.json", remaining, private=True)
+        if sha256(payload).hexdigest() != expected:
+            raise ValueError(f"incident {name} projection differs from the reviewed source digest")
+        remaining -= len(payload)
+        packet[name] = unique_json(payload)
+    return packet, {"source_index_sha256": reviewed_sha, "source_sha256": hashes}
+
+
 def main(argv=None):
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
-    for option in ("binding", "packet", "out"):
+    for option in ("binding", "out"):
         parser.add_argument(f"--{option}", type=Path, required=True)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--packet", type=Path)
+    source.add_argument("--source-index", type=Path)
+    parser.add_argument("--source-index-sha256")
     args = parser.parse_args(argv)
+    if bool(args.source_index) != bool(args.source_index_sha256):
+        parser.error("supply the source index and its reviewed SHA-256 together")
     try:
-        plan, plan_digest = load_private(args.binding)
-        packet, packet_digest = load_private(args.packet)
-        receipt = reconcile(plan, packet) | {"binding_sha256": plan_digest, "packet_sha256": packet_digest}
-        write_once(args.out, receipt)
+        raw_binding = bounded_file(args.binding, MAX_EVIDENCE_BYTES, private=True)
+        plan, plan_digest = unique_json(raw_binding), sha256(raw_binding).hexdigest()
+        fingerprints = {}
+        if args.source_index:
+            packet, fingerprints = indexed_packet(args.source_index, args.source_index_sha256, plan, plan_digest)
+            packet_bytes = json.dumps(packet, sort_keys=True, separators=(",", ":")).encode()
+        else:
+            packet_bytes = bounded_file(args.packet, MAX_EVIDENCE_BYTES, private=True)
+            packet = unique_json(packet_bytes)
+        receipt = reconcile(plan, packet) | {"binding_sha256": plan_digest,
+                                               "packet_sha256": sha256(packet_bytes).hexdigest()} | fingerprints
+        checkpoint_once(args.out, receipt)
         print(args.out)
         return 0 if receipt["reconciled"] else 2
     except (AttributeError, KeyError, OSError, TypeError, ValueError) as error:

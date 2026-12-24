@@ -1,10 +1,16 @@
+from hashlib import sha256
+import json
 from pathlib import Path
+import subprocess
 import sys
+from tempfile import TemporaryDirectory
 import unittest
 from uuid import uuid4
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from incident_reconcile import RESULTS, reconcile
+
+ENTRYPOINT = Path(__file__).resolve().parents[1] / "scripts" / "reconcile.py"
 
 
 class IncidentTest(unittest.TestCase):
@@ -110,3 +116,52 @@ class IncidentTest(unittest.TestCase):
         del self.plan["audit_sink"]
         with self.assertRaisesRegex(ValueError, "reviewed incident binding"):
             reconcile(self.plan, self.packet)
+
+    def test_cli_rebuilds_the_incident_from_reviewed_source_files(self):
+        operation, receipt = str(uuid4()), str(uuid4())
+        original = self.attempt("timeout_after_commit", business=operation, receipt=receipt)
+        self.attempt("write_replay", business=operation, receipt=receipt)
+        committed_at = "2026-12-20T15:01:00Z"
+        self.observation("commits", operation_id=operation, receipt_id=receipt, commits=1,
+                         original_request_id=original, utc=committed_at)
+        self.plan["audit_sink"] = "regional-audit"
+        self.packet["audit_delivery"] = []
+        self.observation("audit_delivery", sink="regional-audit", operation_id=operation,
+                         receipt_id=receipt, commit_utc=committed_at)
+
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+
+            def save(name, value):
+                path = root / f"{name}.json"
+                path.write_text(json.dumps(value))
+                path.chmod(0o600)
+                return sha256(path.read_bytes()).hexdigest()
+
+            binding = save("binding", self.plan)
+            hashes = {name: save(name, rows) for name, rows in self.packet.items() if rows}
+            index = {"run": self.plan["run"], "binding_sha256": binding, "sources_sha256": hashes}
+            reviewed = save("index", index)
+
+            def run(out, reviewed_index):
+                return subprocess.run([sys.executable, str(ENTRYPOINT), "incident", "--binding", str(root / "binding.json"),
+                                       "--source-index", str(root / "index.json"), "--source-index-sha256", reviewed_index,
+                                       "--out", str(root / f"{out}.json")], capture_output=True, text=True)
+
+            result = run("receipt", reviewed)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            completed = json.loads((root / "receipt.json").read_bytes())
+            self.assertTrue(completed["reconciled"])
+            self.assertEqual(completed["source_sha256"], hashes)
+            self.assertEqual(completed["source_index_sha256"], reviewed)
+
+            save("audit_delivery", [self.packet["audit_delivery"][0] | {"sink": "unreviewed-sink"}])
+            result = run("changed", reviewed)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("differs from the reviewed source digest", result.stderr)
+            self.assertFalse((root / "changed.json").exists())
+
+            missing = save("index", index | {"sources_sha256": {name: value for name, value in hashes.items()
+                                                                 if name != "audit_delivery"}})
+            self.assertIn("differs from the reviewed digest", run("unapproved", reviewed).stderr)
+            self.assertIn("missing or unapproved source types", run("missing", missing).stderr)
