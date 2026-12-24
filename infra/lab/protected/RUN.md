@@ -1,6 +1,6 @@
 # Stage the protected-read lab
 
-The orchestrator verifies the run's resource group and its live $25, $50, and $100 actual-spend alerts before each stage. Use the same run alias as the [budget foundation](../../../plans.md#b0-plan-and-verify-the-azure-budget-foundation). Each root retains separate Terraform state under the private run directory. Only the operator should have access to the plans, state and input files.
+The orchestrator verifies the run's resource group and its live $50, $75, $100, $125 and $150 actual-spend alerts before each stage. Use the same run alias as the [budget foundation](../../../plans.md#b0-plan-and-verify-the-azure-budget-foundation). Each root retains separate Terraform state under the private run directory. Only the operator should have access to the plans, state and input files.
 
 After applying the budget and binding the cost estimate, run from one Python environment with the [service dependencies](../../../services/requirements.txt) installed. Use the same interpreter for the parent and the Records exporter, including during evidence-only resume.
 
@@ -104,13 +104,13 @@ python3 scripts/prove_gateway_foundation.py --run "$RUN" --tenant "$LAB_TENANT" 
   --ceiling-usd 10
 ```
 
-The runner retrieves the Developer retail quote, applies and verifies the USD 100 notification budget with $25, $50, and $100 actual-spend alerts, reserves the estimate, and reviews a saved plan against the seven expected foundation resource addresses. It applies one Developer APIM unit, its dedicated workload identity, a global deny policy, and scoped diagnostic resources. It polls through the Terraform apply, independently reads the live Azure configuration, checks the unpublished MCP path, saves evidence, and removes the test. Developer provisioning can take 30–40 minutes. [Microsoft Developer deployment guidance](https://learn.microsoft.com/en-us/azure/api-management/quickstart-arm-template)
+The runner retrieves the Developer retail quote, applies and verifies the USD 100 notification budget with $50, $75, $100, $125 and $150 actual-spend alerts, reserves the estimate, and reviews a saved plan against the seven expected foundation resource addresses. It applies one Developer APIM unit, its dedicated workload identity, a global deny policy, and scoped diagnostic resources. It polls through the Terraform apply, independently reads the live Azure configuration, checks the unpublished MCP path, saves evidence, and removes the test. Developer provisioning can take 30–40 minutes. [Microsoft Developer deployment guidance](https://learn.microsoft.com/en-us/azure/api-management/quickstart-arm-template)
 
 This rehearsal exercises the actual APIM foundation. It publishes neither MCP route, creates no Entra apps, and does not prove that a forwarded tool call or its logs are available. The protected-record and federation routes still need a separate approved run. If the process stops before cleanup, use `python3 scripts/protected_stage.py cleanup --run "$RUN"` and verify the budget group and Terraform state. Retain any Azure soft-deletion metadata and associated follow-up owner in the closeout. [Azure APIM soft deletion](https://learn.microsoft.com/en-us/azure/api-management/soft-delete)
 
 ## Stage the Basic v2 Agent 365 server-control lab
 
-Use a fresh run in one of the two approved lab subscriptions. Before starting, confirm the [complete Basic v2 cost estimate](../../../docs/campaign-cost.md#basic-v2-agent-365-test-quote), license approval, and the Agent 365 owner's approved window. Keep the same USD budget foundation with the $25, $50, and $100 actual-spend alerts. Bind the reviewed Basic v2 estimate after creating the reviewed budget foundation.
+Use a fresh run in one of the two approved lab subscriptions. Before starting, confirm the [complete Basic v2 cost estimate](../../../docs/campaign-cost.md#basic-v2-agent-365-test-quote), license approval, and the Agent 365 owner's approved window. Keep the same USD budget foundation with the $50, $75, $100, $125 and $150 actual-spend alerts. Bind the reviewed Basic v2 estimate after creating the reviewed budget foundation.
 
 ```sh
 python3 scripts/protected_stage.py bind-cost --run "$RUN" --profile apim-basic-v2-agent365 \

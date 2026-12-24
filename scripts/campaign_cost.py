@@ -12,7 +12,7 @@ import re
 import lab_cost
 from receipt_signatures import bounded_file, unique_json
 from protected_stage import CATALOG_FREE_ADDRESSES, campaign_reservations, federation_boundary
-from scenario import BUDGET_THRESHOLDS, RUNS, az, read, run_lock, utc, verify_account, write_once
+from scenario import BUDGET_THRESHOLDS, LEGACY_BUDGET_THRESHOLDS, RUNS, az, read, run_lock, utc, verify_account, write_once
 
 QUERY_API = "2023-03-01"
 COST_COLUMNS = {"PreTaxCost", "ResourceGroup", "Currency"}
@@ -145,6 +145,8 @@ def campaign_report(root, now, *, next_estimate=None, query=subscription_cost):
         "groups_with_posted_cost": groups_with_cost, "groups_in_ledger": len(runs),
         "groups_without_verified_teardown": sum(row["verified_teardown_utc"] is None for row in runs.values()),
         "notification_levels_usd": BUDGET_THRESHOLDS, "active_estimated_usd": f"{active_estimate:.2f}",
+        "notification_levels_reached_usd": [level for level in BUDGET_THRESHOLDS
+                                            if groups_with_cost and total >= level],
         "invoice_status": "posted_cost_only", "runs": runs,
     }
     if next_estimate is not None:
@@ -153,7 +155,7 @@ def campaign_report(root, now, *, next_estimate=None, query=subscription_cost):
 
 
 def spend_review(report, estimate, ceiling):
-    if report["currency"] != "USD" or report["notification_levels_usd"] != BUDGET_THRESHOLDS:
+    if report["currency"] != "USD" or report["notification_levels_usd"] not in (BUDGET_THRESHOLDS, LEGACY_BUDGET_THRESHOLDS):
         raise ValueError("use a USD campaign report with the reviewed notification levels")
     posted = report["posted_pre_tax_usd"]
     if posted is None:
@@ -170,6 +172,8 @@ def spend_review(report, estimate, ceiling):
     return {"observed_at": report["observed_at"], "posted_pre_tax_usd": posted,
             "pending_or_active_reserve_usd": f"{pending:.2f}", "next_estimate_usd": f"{estimate:.2f}",
             "projected_usd": f"{projected:.2f}", "ceiling_usd": f"{ceiling:.2f}",
+            "posted_notification_levels_usd": [level for level in BUDGET_THRESHOLDS if Decimal(posted) >= level],
+            "projected_notification_levels_usd": [level for level in BUDGET_THRESHOLDS if Decimal(posted) < level <= projected],
             "estimated_headroom_usd": f"{ceiling - projected:.2f}",
             "status": "within_reviewed_ceiling" if projected <= ceiling else "above_reviewed_ceiling",
             "live_billing_read_performed": False}

@@ -6,7 +6,7 @@ The [numbered deployment diagram](../../../diagrams/milestones/M04.06-developer-
 
 ## Sequence the short cloud run
 
-Before starting, build the container locally and prepare the timing targets and evidence destination. Refresh posted campaign cost. Reserve the Developer profile with a current quote that includes the Basic registry, the Consumption app and diagnostic ingestion. The [protected workload runbook](../protected/RUN.md) supplies the budget foundation, stage review, typed digest and cleanup steps. Use the same lease and exact subscription for all stages. Check the $25, $50 and $100 notifications before the workload.
+Before starting, build the container locally and prepare the timing targets and evidence destination. Refresh posted campaign cost. Reserve the Developer profile with a current quote that includes the Basic registry, the Consumption app and diagnostic ingestion. The [protected workload runbook](../protected/RUN.md) supplies the budget foundation, stage review, typed digest and cleanup steps. Use the same lease and exact subscription for all stages. Check the $50, $75, $100, $125 and $150 notifications before the workload.
 
 1. Review and apply `identity` with the two approved lab subject IDs and `"transport_probe":true` in its private inputs. The existing public test client receives two per-user delegated grants on the isolated `Transport.Probe` resource. Prove the delegated sign-in before creating APIM or Container Apps:
 

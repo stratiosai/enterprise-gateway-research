@@ -13,7 +13,7 @@ import lab_cost
 from protected_evidence import CASES
 from receipt_signatures import bounded_file, unique_json
 from retention_audit import STORAGE, inspect
-from scenario import BUDGET_AMOUNT_USD, BUDGET_THRESHOLDS, ROOT, RUNS, az, digest, guid, provider_override, rg_scope, utc
+from scenario import BUDGET_AMOUNT_USD, budget_thresholds, ROOT, RUNS, az, digest, guid, provider_override, rg_scope, utc
 from tenant_preflight import ReadFailure
 
 MAX_PACKET = 8 * 1024 * 1024
@@ -48,7 +48,7 @@ def read_cost_controls(directory, binding):
             or estimate["profile"] != profile or reserved["profile"] != profile
             or estimate["currency"] != "USD" or estimate["region"] != binding["region"]
             or budget["currency"] != "USD" or budget["budget_amount"] != BUDGET_AMOUNT_USD
-            or budget["thresholds_percent"] != BUDGET_THRESHOLDS or budget["recipient_verified"] is not True):
+            or budget["thresholds_percent"] != budget_thresholds(binding) or budget["recipient_verified"] is not True):
         raise ValueError("exported cost controls differ from the protected lab binding")
     if not (lab_cost.number(estimate["estimate_usd"]) == lab_cost.number(reserved["reserved_usd"])
             <= lab_cost.number(reserved["ceiling_usd"])):

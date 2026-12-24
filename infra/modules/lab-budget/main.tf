@@ -34,6 +34,15 @@ variable "month_start_utc" {
   }
 }
 
+variable "notification_thresholds_percent" {
+  type    = list(number)
+  default = [50, 75, 100, 125, 150]
+  validation {
+    condition     = var.notification_thresholds_percent == tolist([50, 75, 100, 125, 150])
+    error_message = "Use the approved USD 50, 75, 100, 125 and 150 actual-spend levels."
+  }
+}
+
 resource "azurerm_consumption_budget_resource_group" "run" {
   name              = "gateway-lab-100"
   resource_group_id = var.resource_group_id
@@ -46,7 +55,7 @@ resource "azurerm_consumption_budget_resource_group" "run" {
   }
 
   dynamic "notification" {
-    for_each = toset([25, 50, 100])
+    for_each = toset(var.notification_thresholds_percent)
     content {
       enabled        = true
       threshold      = notification.value

@@ -4,7 +4,7 @@ This disposable profile tests two separate paths. Inbound HTTPS resolves the gat
 
 ## Delivery sequence
 
-Use the reviewed cost and scope gates before apply. A separate infrastructure rehearsal can verify the private path while protected-record identities are pending. Complete the protected-record prerequisite before accepting M04 for real client traffic. Create one disposable resource group in the approved region. Set the approved lab tenant and subscription boundaries, verify the live $25, $50, and $100 actual-spend alerts, and bind an `apim-standard-v2-network` estimate. East US, one Standard v2 unit, and a dedicated /27 integration subnet are the initial lab choices. Review the /24 VNet CIDR against the approved client network before connectivity is arranged. The foundation stages leave client compute and peering outside their footprint. Add the optional private runner only if the lab has no approved inside host, and reserve its compute and disk costs before apply. [Budget and lease rules](../../../plans.md#disposable-lab-profiles-and-cost-guardrails)
+Use the reviewed cost and scope gates before apply. A separate infrastructure rehearsal can verify the private path while protected-record identities are pending. Complete the protected-record prerequisite before accepting M04 for real client traffic. Create one disposable resource group in the approved region. Set the approved lab tenant and subscription boundaries, verify the live $50, $75, $100, $125 and $150 actual-spend alerts, and bind an `apim-standard-v2-network` estimate. East US, one Standard v2 unit, and a dedicated /27 integration subnet are the initial lab choices. Review the /24 VNet CIDR against the approved client network before connectivity is arranged. The foundation stages leave client compute and peering outside their footprint. Add the optional private runner only if the lab has no approved inside host, and reserve its compute and disk costs before apply. [Budget and lease rules](../../../plans.md#disposable-lab-profiles-and-cost-guardrails)
 
 ```sh
 python3 scripts/protected_stage.py bind-cost --run "$RUN" \
@@ -98,7 +98,7 @@ Run `python3 scripts/protected_stage.py cleanup --run "$RUN"`. The runner review
 
 ## Run the private employee edge slice
 
-Use a fresh run and an approved inside test host with connectivity and DNS to the private frontend. Confirm the subscription feature is registered, the certificate and its managed identity are available, and the workspace is ready before activating the lease. Use the [private WAF estimate](../../modules/edge/README.md#quote-the-private-waf-slice) and the $25, $50, and $100 actual-spend notifications. The orchestrator checks the WAF feature at each plan and apply and refuses to use the direct-network profile for this stage.
+Use a fresh run and an approved inside test host with connectivity and DNS to the private frontend. Confirm the subscription feature is registered, the certificate and its managed identity are available, and the workspace is ready before activating the lease. Use the [private WAF estimate](../../modules/edge/README.md#quote-the-private-waf-slice) and the $50, $75, $100, $125 and $150 actual-spend notifications. The orchestrator checks the WAF feature at each plan and apply and refuses to use the direct-network profile for this stage.
 
 ```sh
 python3 scripts/protected_stage.py bind-cost --run "$RUN" \
@@ -139,7 +139,7 @@ Normal `protected_stage.py cleanup` removes the runtime through the network stat
 
 ### Stage the authenticated private stream
 
-Use a fresh `edge-waf` lease. Confirm access to the approved internal runner, employee DNS name, Key Vault certificate, and Log Analytics workspace before applying paid stages. Apply the budget foundation, bind the estimate covering the whole batch, and verify the $25, $50 and $100 notifications. Use two distinct disposable Entra subjects as in the [Developer transport proof](../transport/README.md). Pass only the `subjects` map to the private identity stage. Verify a signed token before applying Standard v2 or WAF.
+Use a fresh `edge-waf` lease. Confirm access to the approved internal runner, employee DNS name, Key Vault certificate, and Log Analytics workspace before applying paid stages. Apply the budget foundation, bind the estimate covering the whole batch, and verify the $50, $75, $100, $125 and $150 notifications. Use two distinct disposable Entra subjects as in the [Developer transport proof](../transport/README.md). Pass only the `subjects` map to the private identity stage. Verify a signed token before applying Standard v2 or WAF.
 
 ```bash
 python3 scripts/protected_stage.py plan --run "$RUN" --stage network-stream-identity \

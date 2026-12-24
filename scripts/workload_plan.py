@@ -15,7 +15,7 @@ from tempfile import NamedTemporaryFile
 
 from protected_stage import cost_check, stage_cleanup_receipt
 from receipt_signatures import bounded_file, unique_json
-from scenario import BUDGET_AMOUNT_USD, BUDGET_THRESHOLDS, ROOT, RUNS, budget_scope, checkpoint_once, guid, lab_cost, read, run_lock, utc
+from scenario import BUDGET_AMOUNT_USD, budget_thresholds, ROOT, RUNS, budget_scope, checkpoint_once, guid, lab_cost, read, run_lock, utc
 
 SCENARIOS = ("protected-read", "network-private", "catalog-deployment")
 CHILD_RUN_LOCKS = ContextVar("compound_child_run_locks", default=())
@@ -109,9 +109,9 @@ def file_hash(path):
 
 
 def budget_evidence(budget, binding):
-    if (budget.get("budget_amount") != BUDGET_AMOUNT_USD or budget.get("thresholds_percent") != BUDGET_THRESHOLDS
+    if (budget.get("budget_amount") != BUDGET_AMOUNT_USD or budget.get("thresholds_percent") != budget_thresholds(binding)
             or budget.get("recipient_verified") is not True or budget.get("currency") != "USD"):
-        raise ValueError("expected saved USD notifications at $25, $50, and $100")
+        raise ValueError("saved USD alerts differ from the bound notification levels")
     fields = {"budget_resource_id", "budget_plan_sha256"}
     if not fields.intersection(budget):
         return "legacy_summary"

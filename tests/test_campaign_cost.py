@@ -59,7 +59,7 @@ class CampaignCostTest(TestCase):
             with patch("campaign_cost.federation_boundary"):
                 report = campaign_report(root, self.now, next_estimate=Decimal("8.53"), query=query)
             self.assertEqual(report["posted_pre_tax_usd"], "1.03")
-            self.assertEqual(report["notification_levels_usd"], [25, 50, 100])
+            self.assertEqual(report["notification_levels_usd"], [50, 75, 100, 125, 150])
             self.assertEqual(report["active_estimated_usd"], "8.37")
             self.assertEqual(report["next_estimate"], {"usd": "8.53"})
             self.assertIsNone(report["runs"][other.name]["posted_usd"])
@@ -77,6 +77,10 @@ class CampaignCostTest(TestCase):
         result = spend_review(report, Decimal("2"), Decimal("20"))
         self.assertEqual((result["pending_or_active_reserve_usd"], result["projected_usd"]), ("9.00", "19.00"))
         self.assertEqual(result["status"], "within_reviewed_ceiling")
+        thresholds = spend_review(report | {"posted_pre_tax_usd": "76.00"}, Decimal("51"), Decimal("150"))
+        self.assertEqual(thresholds["posted_notification_levels_usd"], [50, 75])
+        self.assertEqual(thresholds["projected_notification_levels_usd"], [100, 125])
+
         self.assertEqual(spend_review(report, Decimal("2"), Decimal("18"))["status"], "above_reviewed_ceiling")
         no_posted = report | {"posted_pre_tax_usd": None}
         self.assertEqual(spend_review(no_posted, Decimal("0"), Decimal("18"))["status"], "posted_cost_unavailable")

@@ -12,7 +12,7 @@ import xml.etree.ElementTree as ET
 
 from federation import guid, require
 from protected_stage import cloud_preflight, federation_boundary
-from scenario import BUDGET_THRESHOLDS, ROOT, RUNS, az, https_status, provider_override, read, rg_scope, run_tags, utc, write_once
+from scenario import ROOT, RUNS, az, https_status, provider_override, read, rg_scope, run_tags, utc, write_once
 from tenant_preflight import ARM, read_list
 
 
@@ -95,7 +95,7 @@ def run_proof(args):
             budget = execute("scenario.py", "budget-apply", "--run", args.run, "--plan-sha256", plan["plan_sha256"])
             require(budget["currency"] == "USD", "Azure did not establish USD billing currency")
             write_once(evidence / "budget.json", budget)
-            print(json.dumps({"run": args.run, "budget_alerts_usd": BUDGET_THRESHOLDS}), flush=True)
+            print(json.dumps({"run": args.run, "budget_alerts_usd": budget["thresholds_percent"]}), flush=True)
             execute("protected_stage.py", "bind-cost", "--run", args.run, "--estimate", str(estimate),
                     "--ceiling-usd", args.ceiling_usd)
         plan = execute("protected_stage.py", "plan", "--run", args.run, "--stage", "gateway-foundation")

@@ -15,11 +15,11 @@ The optional estimate is the projected cost of the next scenario. Refresh it bef
 | `active_estimated_usd` | The estimates associated with runs that lack a verified teardown receipt. A $0 estimate can still have an open run. |
 | `groups_without_verified_teardown` | The count of groups in the report that still need a verified teardown receipt. |
 | `runs.<alias>.estimate_basis` | Either a reviewed reservation or the $0 estimate for a Free API Center attempt. The posted row remains independent of the estimate. |
-| `notification_levels_usd` | USD $25, $50, and $100 email notifications for each disposable resource group. |
+| `notification_levels_usd` | USD $50, $75, $100, $125 and $150 actual-spend email notifications for each new disposable resource group. |
 | `next_estimate.usd` | The current estimate for the next deployment under review. |
 | `verified_teardown_utc` | The timestamp on the run's receipt for absent group and empty Terraform state. |
 
-An authorized billing owner uses settled invoice or equivalent billing records and teardown evidence to reconcile closed runs. The ledger retains the earlier reviewed estimates and supports verified budget-only releases. The runner checks the individual profile's quoted scope and expiry and verifies the live $25, $50, and $100 notifications. On December 20 the user clarified that these thresholds are notifications only, so the earlier campaign-wide estimate stop was removed.
+An authorized billing owner uses settled invoice or equivalent billing records and teardown evidence to reconcile closed runs. The ledger retains the earlier reviewed estimates and supports verified budget-only releases. The runner checks the individual profile's quoted scope and expiry and verifies the live notifications bound to the run. On December 20 the user clarified that these thresholds are notifications only, so the earlier campaign-wide estimate stop was removed. A disposable budget covers its own group and is removed at teardown. Use the report's `notification_levels_reached_usd` to check posted cost across both subscriptions before and after each live batch. The saved spend review also reports the thresholds a proposed batch is projected to reach. Flag the reached or projected thresholds to the operator. [Azure budget timing](https://learn.microsoft.com/en-us/azure/cost-management-billing/costs/tutorial-acm-create-budgets)
 
 The December 20 read at 15:52 UTC returned **$1.03 posted before tax** across two of nine reserved groups. All nine runs had teardown receipts. The guard had **$49.95 reserved and $0.05 available**. The $8.53 M04.03 estimate fell outside that available amount. [Network checkpoint](../plans.md#current-checkpoint)
 
@@ -53,7 +53,7 @@ python3 scripts/lab_cost.py estimate --profile apim-basic-v2-agent365 --region e
   --duration-hours 2 --quote "$PRIVATE_FULL_QUOTE" --out "$PRIVATE_ESTIMATE"
 ```
 
-The full estimate validates the paid request and archive lines and includes the reviewed license increment. The Azure-only quote cannot pass the complete profile estimate. The live stage still needs its own reviewed deployment plan, reviewed run estimate, $25, $50, and $100 actual-spend notifications, entitlement confirmation and teardown receipts.
+The full estimate validates the paid request and archive lines and includes the reviewed license increment. The Azure-only quote cannot pass the complete profile estimate. The live stage still needs its own reviewed deployment plan, reviewed run estimate, the current actual-spend notifications, entitlement confirmation and teardown receipts.
 
 ## Sign the lab cost review before workload apply
 

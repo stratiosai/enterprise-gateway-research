@@ -12,12 +12,12 @@ run "disposable_budget" {
   assert {
     condition = (
       azurerm_consumption_budget_resource_group.run.amount == 100 &&
-      toset([for n in azurerm_consumption_budget_resource_group.run.notification : n.threshold]) == toset([25, 50, 100]) &&
+      toset([for n in azurerm_consumption_budget_resource_group.run.notification : n.threshold]) == toset([50, 75, 100, 125, 150]) &&
       alltrue([for n in azurerm_consumption_budget_resource_group.run.notification :
         n.enabled && n.threshold_type == "Actual" && n.operator == "GreaterThanOrEqualTo"
       ])
     )
-    error_message = "The lab budget must notify at $25, $50, and $100 actual spend."
+    error_message = "The lab budget must notify at $50, $75, $100, $125 and $150 actual spend."
   }
 }
 
