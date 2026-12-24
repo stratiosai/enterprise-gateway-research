@@ -12,6 +12,7 @@ roots=(
   infra/lab/protected
   infra/lab/runtime
   infra/modules/api-center
+  infra/modules/api-center-portal-identity
   infra/modules/api-center-source
   infra/modules/apim-workspace-pilot
   infra/modules/apim-catalog-reader

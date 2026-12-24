@@ -37,6 +37,7 @@ def verify_journey(promotion, release, catalog_review, discovery, incident_bindi
 
     tenant = guid(release["tenant_id"])
     reader = guid(discovery["reader_id"])
+    invoker = guid(discovery.get("authorized_invoker_id", reader))
     source_mode = catalog_review["observation_source_mode"]
     if (source_mode not in {"fixture", "azure_control_plane"} or discovery["run"] != run
             or discovery["observation_source_mode"] != source_mode or guid(discovery["tenant_id"]) != tenant
@@ -61,7 +62,7 @@ def verify_journey(promotion, release, catalog_review, discovery, incident_bindi
     allowed = attempts["read_result"]
     denied = attempts["denied_before_forward"]
     reviewed_tools = {tool["name"] for tool in mcp["tools"] if tool["effect"] == "read"}
-    if (any(guid(row["actor_id"]) != reader for row in attempts.values())
+    if (guid(denied["actor_id"]) != reader or guid(allowed["actor_id"]) != invoker
             or allowed["tool"] != denied["tool"] or allowed["tool"] not in reviewed_tools
             or guid(allowed["client_id"]) not in {guid(value) for value in mcp["authorization"]["clients"]}):
         raise ValueError("runtime proof differs from the approved reader, client or read tool")
@@ -85,10 +86,15 @@ def verify_journey(promotion, release, catalog_review, discovery, incident_bindi
     if timestamp(clients[guid(denied["case_ref"])]["utc"]) > timestamp(clients[guid(allowed["case_ref"])]["sent_utc"]):
         raise ValueError("the authorized call must follow the catalog-only denial")
     return {"run": run, "catalog_asset": asset, "observation_source_mode": source_mode,
+            "tenant_id": tenant, "workspace_id": workspace, "deployment_id": deployment,
+            "endpoint": metadata["endpoint"], "reader_id": reader, "authorized_invoker_id": invoker,
+            "discovery_observed_at": observed.isoformat(), "discovery_source_ref": discovery["source_ref"],
             "catalog_only_probe": {"request_id": guid(edges[guid(denied["case_ref"])]["request_id"]),
-                                   "http_status": 403, "backend_calls": 0},
+                                   "http_status": 403, "backend_calls": 0,
+                                   "sent_utc": clients[guid(denied["case_ref"])]["sent_utc"]},
             "authorized_probe": {"request_id": guid(edges[guid(allowed["case_ref"])]["request_id"]),
-                                 "http_status": 200, "backend_calls": 1},
+                                 "http_status": 200, "backend_calls": 1,
+                                 "sent_utc": clients[guid(allowed["case_ref"])]["sent_utc"]},
             "azure_collection_performed": False, "independent_source_review_required": True}
 
 
