@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import sys
+import time
 
 from agent_audit import load_private
 from catalog import inventory, pages, verify_withdrawal
@@ -16,7 +17,7 @@ from catalog_release import APIM_API, arm_get, document_hash, verify_catalog
 from federation import GATEWAYS, make_plan, timestamp
 from federation_contract import CONTRACT, route
 from protected_stage import cloud_preflight, federation_boundary
-from receipt_signatures import bounded_file, unique_json
+from receipt_signatures import HEX_DIGEST, bounded_file, unique_json
 from scenario import RUNS, az, checkpoint_once, guid, provider_override, read, run_lock, utc, verify_account
 from tool_contract import reviewed_schemas
 
@@ -149,6 +150,82 @@ def publish(manifest, plan, checkpoint, *, fetch=az, writer=request):
     return catalog_verify(manifest, plan, fetch)
 
 
+def plan_withdrawal(manifest, registration, registration_sha, side, fetch=az):
+    root, parent = asset_path(manifest)
+    if (registration["run"] != manifest["run"] or registration["tenant_id"] != manifest["tenant_id"]
+            or registration["root"] != root or registration["workspace"] != parent.removesuffix("/apis")
+            or set(registration["entries"]) != {f"federation-{name}" for name in GATEWAYS}
+            or side not in GATEWAYS or not HEX_DIGEST.fullmatch(registration_sha)
+            or utc() >= timestamp(registration["expires_at"])):
+        raise ValueError("withdrawal requires the live reviewed disposable catalog and registration lease")
+    assets = indexed_assets(inventory(manifest, fetch, details=True))
+    retired = f"federation-{side}"
+    deployment = None
+    for key, reviewed in registration["entries"].items():
+        asset = assets[key]
+        selected = verify_catalog(manifest, registration["workspace"], key, reviewed, asset, fetch)
+        if key == retired:
+            if len(asset["deployments"]) != 1 or asset["deployments"][0]["id"].lower() != selected.lower():
+                raise ValueError("the selected asset includes another catalog deployment")
+            deployment = selected
+    asset = f"{registration['workspace']}/apis/{retired}"
+    version = registration["entries"][retired]["version"]
+    history = deployment_history(manifest, asset, version, fetch)
+    return {"run": manifest["run"], "workspace": registration["workspace"], "expires_at": registration["expires_at"],
+            "registration_plan_sha256": registration_sha, "side": side, "asset": retired,
+            "deployment": deployment, "assets_before": assets, "asset_version": version,
+            "history_before": history, "observed_at": utc().isoformat()}
+
+
+def deployment_history(manifest, asset, version, fetch):
+    return {"versions": sorted(pages(manifest, asset + "/versions", fetch), key=lambda row: row["id"]),
+            "definitions": sorted(pages(manifest, f"{asset}/versions/{version}/definitions", fetch),
+                                  key=lambda row: row["id"])}
+
+
+def indexed_assets(assets):
+    indexed = {row["key"]: row for row in assets}
+    if len(indexed) != len(assets):
+        raise ValueError("the catalog inventory contains duplicate assets")
+    return indexed
+
+
+def observe_withdrawal(manifest, approved, *, fetch=az, pause=time.sleep):
+    asset = approved["asset"]
+    baseline = approved["assets_before"]
+    expected = baseline | {asset: baseline[asset] | {"endpoints": [], "deployments": []}}
+    for attempt in range(6):
+        if utc() >= timestamp(approved["expires_at"]):
+            raise ValueError("catalog withdrawal observation reached the lease deadline")
+        current = indexed_assets(inventory(manifest, fetch, details=True))
+        if current == expected:
+            history = deployment_history(manifest, f"{approved['workspace']}/apis/{asset}",
+                                         approved["asset_version"], fetch)
+            if history != approved["history_before"]:
+                raise ValueError("catalog version or definition history changed during withdrawal")
+            return {"run": manifest["run"], "workspace": approved["workspace"], "deployment": approved["deployment"],
+                    "withdrawn_asset": asset, "preserved_assets": sorted(set(expected) - {asset}),
+                    "asset_history_preserved": True, "deployment_absent": True,
+                    "observed_at": utc().isoformat()}
+        if current != baseline:
+            raise ValueError("unexpected catalog change while observing withdrawal")
+        if attempt < 5:
+            pause(min(2, max(0, (timestamp(approved["expires_at"]) - utc()).total_seconds())))
+    raise ValueError("catalog withdrawal is pending; use resume-withdraw to observe without deletion")
+
+
+def apply_withdrawal(manifest, registration, registration_sha, approved, checkpoint, *, fetch=az, writer=request,
+                     pause=time.sleep):
+    current = plan_withdrawal(manifest, registration, registration_sha, approved["side"], fetch)
+    if current != approved | {"observed_at": current["observed_at"]}:
+        raise ValueError("catalog inventory changed after the withdrawal plan was reviewed")
+    if utc() >= timestamp(approved["expires_at"]):
+        raise ValueError("catalog withdrawal lease expired after preflight")
+    checkpoint()
+    writer(manifest, "delete", approved["deployment"])
+    return observe_withdrawal(manifest, approved, fetch=fetch, pause=pause)
+
+
 def active_binding(directory, run, stage):
     manifest = read(directory / "binding.json")
     if (manifest["run"] != run or (directory / "cleanup.json").exists()
@@ -228,12 +305,15 @@ def main():
         except (KeyError, OSError, ValueError, TypeError, AttributeError) as error:
             raise SystemExit(f"Federation retirement review stopped: {error}") from error
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("plan", "apply", "verify"))
+    parser.add_argument("action", choices=("plan", "apply", "verify", "plan-withdraw", "withdraw", "resume-withdraw"))
     parser.add_argument("--run", required=True, help="Disposable run owning the Free API Center")
     for name in ("pair-dir", "owners", "out"):
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--reviewed-plan", type=Path)
     parser.add_argument("--plan-sha256")
+    parser.add_argument("--side", choices=GATEWAYS)
+    parser.add_argument("--withdrawal-plan", type=Path)
+    parser.add_argument("--withdrawal-plan-sha256")
     args = parser.parse_args()
     try:
         if provider_override() or not re.fullmatch(r"eg-[a-f0-9]{12}", args.run):
@@ -270,6 +350,42 @@ def main():
             approved, digest = load_private(args.reviewed_plan) if args.reviewed_plan else (None, None)
             if approved != plan or digest != args.plan_sha256:
                 raise ValueError("exact reviewed registration plan and digest are required")
+            if args.action == "plan-withdraw":
+                if not args.side:
+                    raise ValueError("select an explicit federation side for withdrawal")
+                withdrawal = plan_withdrawal(manifest, plan, digest, args.side)
+                checkpoint_once(args.out, withdrawal)
+                print(sha256(args.out.read_bytes()).hexdigest())
+                return
+            if args.action in ("withdraw", "resume-withdraw"):
+                if not args.withdrawal_plan:
+                    raise ValueError("provide a reviewed withdrawal plan")
+                withdrawal, withdrawal_sha = load_private(args.withdrawal_plan)
+                side = withdrawal["side"]
+                if (side not in GATEWAYS or args.withdrawal_plan_sha256 != withdrawal_sha
+                        or withdrawal["registration_plan_sha256"] != digest
+                        or withdrawal["run"] != manifest["run"] or withdrawal["workspace"] != plan["workspace"]
+                        or withdrawal["expires_at"] != plan["expires_at"]):
+                    raise ValueError("withdrawal plan or digest differs from the approved registration and lease")
+                marker = RUNS / args.run / f"federation-catalog-withdraw-{side}.started.json"
+                started = {"withdrawal_plan_sha256": withdrawal_sha, "deployment": withdrawal["deployment"]}
+
+                def checkpoint():
+                    if marker.exists():
+                        raise ValueError("withdrawal was already attempted; use resume-withdraw")
+                    checkpoint_once(marker, started | {"utc": utc().isoformat()})
+
+                if args.action == "withdraw":
+                    result = apply_withdrawal(manifest, plan, digest, withdrawal, checkpoint)
+                else:
+                    recorded = read(marker)
+                    if any(recorded[key] != value for key, value in started.items()):
+                        raise ValueError("resume does not match the original withdrawal attempt")
+                    result = observe_withdrawal(manifest, withdrawal)
+                checkpoint_once(args.out, result | {"withdrawal_plan_sha256": withdrawal_sha,
+                                                    "registration_plan_sha256": digest})
+                print(args.out)
+                return
             if args.action == "apply":
                 marker = RUNS / args.run / "federation-catalog.started.json"
 

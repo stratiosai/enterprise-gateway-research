@@ -99,6 +99,48 @@ class FederationCatalogTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "deployment or source differs"):
             catalog.verify_retirement(self.binding, plan, changed, before, after, "platform", "b" * 64)
 
+    def test_withdrawal_deletes_only_one_deployment_and_observation_recovers_lost_acknowledgement(self):
+        plan = self.plan
+        scope = plan["workspace"]
+        retired = "federation-platform"
+        deployment = f"{scope}/apis/{retired}/deployments/leased-apim"
+        assets = []
+        for key, row in plan["entries"].items():
+            assets.append({"key": key, "endpoints": [row["endpoint"]], "deployments": [
+                {"id": f"{scope}/apis/{key}/deployments/leased-apim"}]})
+        baseline = deepcopy(assets)
+        history = {"versions": [{"id": "approved-version"}], "definitions": [{"id": "approved-definition"}]}
+        def observed_inventory(*_, **__):
+            return deepcopy(assets)
+
+        marker = Mock()
+        writes = []
+
+        def lose_ack(manifest, method, resource):
+            self.assertEqual((method, resource), ("delete", deployment))
+            writes.append(resource)
+            row = next(row for row in assets if row["key"] == retired)
+            row.update(endpoints=[], deployments=[])
+            raise ValueError("lost response")
+
+        reviewed_source = lambda manifest, workspace, key, *_: f"{workspace}/apis/{key}/deployments/leased-apim"
+        with patch.object(catalog, "verify_catalog", side_effect=reviewed_source), \
+             patch.object(catalog, "inventory", side_effect=observed_inventory), \
+             patch.object(catalog, "deployment_history", return_value=history):
+            review = catalog.plan_withdrawal(self.manifest, plan, "0" * 64, "platform")
+            with self.assertRaisesRegex(ValueError, "lost response"):
+                catalog.apply_withdrawal(self.manifest, plan, "0" * 64, review, marker, writer=lose_ack)
+            receipt = catalog.observe_withdrawal(self.manifest, review)
+            self.assertTrue(receipt["asset_history_preserved"])
+            self.assertEqual(writes, [deployment])
+            marker.assert_called_once_with()
+
+            assets[:] = deepcopy(baseline)
+            assets[1]["endpoints"] = ["https://unexpected.example.com/tools"]
+            with self.assertRaisesRegex(ValueError, "changed after"):
+                catalog.apply_withdrawal(self.manifest, plan, "0" * 64, review, marker, writer=lose_ack)
+            self.assertEqual(writes, [deployment])
+
     def test_other_origin_and_existing_asset_refused_before_writes(self):
         spoofed = deepcopy(self.pair)
         spoofed["routes"]["domain"]["origin"] = self.pair["routes"]["platform"]["origin"]
