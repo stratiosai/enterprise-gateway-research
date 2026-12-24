@@ -24,17 +24,25 @@ def catalog(directory, folder, sources, started_at, closed_at):
     if (marker["run"] != directory.name or not started_at <= marked_at < closed_at
             or marker["evidence"] != str(folder.relative_to(ROOT))):
         raise ValueError("catalog evidence differs from the fixture's original recorded attempt")
-    if set(sources) != {f"{folder.name}/{name}" for name in CHECKPOINTS}:
-        raise ValueError("catalog evidence does not cover the exact six checkpoint files")
+    schema = marker.get("schema")
+    summary = f"{folder.name}/complete.json"
+    has_summary = summary in sources
+    required = {f"{folder.name}/{name}" for name in CHECKPOINTS}
+    if schema == EVIDENCE_SCHEMA and not has_summary:
+        required.remove(summary)
+    if set(sources) != required:
+        raise ValueError("catalog evidence does not cover the required original checkpoints")
     latest = marked_at
     for name, contract in CHECKPOINTS.items():
-        row = sources[f"{folder.name}/{name}"]
+        source = f"{folder.name}/{name}"
+        if source not in required:
+            continue
+        row = sources[source]
         observed = lab_cost.timestamp(row["utc"])
         if (row["run"] != directory.name or not latest <= observed <= closed_at
                 or any(row.get(key) != value for key, value in contract.items())):
             raise ValueError(f"catalog checkpoint failed offline review: {name}")
         latest = observed
-    schema = marker.get("schema")
     if schema == EVIDENCE_SCHEMA:
         verify_catalog_readbacks(folder.name, sources)
     elif schema is not None or any("observed" in row or "unrelated_sha256" in row for row in sources.values()):
@@ -42,6 +50,7 @@ def catalog(directory, folder, sources, started_at, closed_at):
     return {"versions_verified": 2, "withdrawals_verified": 2,
             "actual_apim_route": False, "portal_reader_verified": False,
             "exact_readback_fields_verified": schema == EVIDENCE_SCHEMA,
+            "completion_source": "saved_summary" if has_summary else "original_readbacks",
             "assertions": ["owner_and_support_metadata", "fixture_v1_reference_and_wrong_version_refusal",
                            "fixture_v1_withdrawal_and_unrelated_assets_preserved",
                            "fixture_v2_reference_and_wrong_version_refusal",

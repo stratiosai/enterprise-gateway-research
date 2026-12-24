@@ -59,7 +59,9 @@ def collect_saved(binding, attempt, *, invoke=None):
     starting = private(directory / "catalog-deployment" / "started.json")
     if starting["run"] != run or starting["attempt"] != attempt:
         raise ValueError("catalog receipts belong to a different attempt")
-    files = {f"{folder.name}/{name}": evidence_file(root, folder / name) for name in CHECKPOINTS}
+    summary = folder / "complete.json"
+    names = (name for name in CHECKPOINTS if name != summary.name or summary.exists() or summary.is_symlink())
+    files = {f"{folder.name}/{name}": evidence_file(root, folder / name) for name in names}
     catalog(directory, folder, {key: private(path) for key, path in files.items()},
             lab_cost.timestamp(starting["started_utc"]), utc())
     return {key: digest(path) for key, path in files.items()}

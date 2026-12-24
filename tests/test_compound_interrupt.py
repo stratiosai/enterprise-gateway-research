@@ -93,6 +93,8 @@ from time import sleep
 
 sys.path.insert(0, os.environ["PYTHONPATH"])
 from catalog_run import CHECKPOINTS
+from catalog_deployment_fixture import ASSET, DEFINITION, DEPLOYMENT, ENDPOINT, ENVIRONMENT, EVIDENCE_SCHEMA, TOOL_DIGEST
+from catalog_release import document_hash
 from scenario import checkpoint_once, utc
 
 root, mode, run, attempt = sys.argv[1:]
@@ -101,9 +103,28 @@ with (root / "request.json").open("x") as receipt:
     json.dump({"run": run, "attempt": attempt, "submitted": True}, receipt)
 folder = root / "evidence" / run / f"catalog-deployment-{attempt}"
 folder.mkdir(parents=True, mode=0o700)
-checkpoint_once(root / run / "catalog-deployment-fixture.started.json",
-                {"run": run, "evidence": str(folder.relative_to(root)), "utc": utc().isoformat()})
+marker = {"run": run, "evidence": str(folder.relative_to(root)), "utc": utc().isoformat()}
+if mode == "before-collection":
+    marker["schema"] = EVIDENCE_SCHEMA
+checkpoint_once(root / run / "catalog-deployment-fixture.started.json", marker)
 for name, outcome in CHECKPOINTS.items():
+    if mode == "before-collection":
+        if name == "complete.json":
+            break
+        baseline = document_hash([])
+        version = Path(name).stem.partition("-")[2]
+        if name == "asset.json":
+            outcome = outcome | {"baseline_count": 0, "unrelated_sha256": baseline}
+        elif name.startswith("verify-"):
+            api = f"/workspaces/default/apis/{ASSET}"
+            outcome = outcome | {"observed": {"deployment_path": f"{api}/deployments/{DEPLOYMENT}",
+                                               "definition_path": f"{api}/versions/{version}/definitions/{DEFINITION}",
+                                               "environment_path": f"/workspaces/default/environments/{ENVIRONMENT}",
+                                               "endpoints": [ENDPOINT], "tool_contract_sha256": TOOL_DIGEST,
+                                               "unrelated_sha256": baseline}}
+        else:
+            outcome = outcome | {"observed": {"version": version, "deployment_count": 0, "endpoints": [],
+                                               "unrelated_sha256": baseline}}
     checkpoint_once(folder / name, outcome | {"run": run, "utc": utc().isoformat()})
 if mode in {"submitted", "orphaned"}:
     signal.alarm(8)
@@ -204,11 +225,15 @@ class CompoundInterruptTest(unittest.TestCase):
         self.assertEqual(scenario.digest(request), original)
         saved = scenario.read(self.journal / "evidence.json")
         self.assertEqual(saved["attempt"], started["attempt"])
-        self.assertEqual(len(saved["sha256"]), 6)
+        self.assertEqual(len(saved["sha256"]), 5)
+        self.assertFalse(any(name.endswith("/complete.json") for name in saved["sha256"]))
         pins = (scenario.digest(self.journal / "evidence.json"), scenario.digest(self.journal / "teardown.json"))
         with patch.object(workload_evidence, "ROOT", self.root), patch.object(workload_evidence, "RUNS", self.root):
             result = workload_plan.report(self.directory, WORKLOAD, evidence_pins=pins, require_recollected=True)
-            self.assertEqual((result["resume_mode"], result["indexed_files_verified"]), ("collected_saved_sources", 6))
+            self.assertEqual((result["resume_mode"], result["indexed_files_verified"]), ("collected_saved_sources", 5))
+            evidence = workload_evidence.review(RUN, WORKLOAD, *pins)
+            self.assertEqual(evidence["observed"]["completion_source"], "original_readbacks")
+            self.assertTrue(evidence["observed"]["exact_readback_fields_verified"])
             receipt = self.journal / "resume-completed.json"
             original_resume = scenario.read(receipt)
             receipt.write_text(json.dumps(original_resume | {"mode": "reused_index"}))

@@ -155,6 +155,12 @@ class FreeCatalogWorkflowTest(TestCase):
                 index = read(journal / "evidence.json")
                 sources = {name: read(root / "evidence" / RUN / name) for name in index["sha256"]}
                 folder, = {Path(name).parent.name for name in sources}
+                missing_withdrawal = {name: row for name, row in sources.items()
+                                      if not name.endswith(("/complete.json", "/withdraw-fixture-v2.json"))}
+                with self.assertRaisesRegex(ValueError, "required original checkpoints"):
+                    workload_evidence.catalog(directory, root / "evidence" / RUN / folder, missing_withdrawal,
+                                              scenario.lab_cost.timestamp(read(journal / "started.json")["started_utc"]),
+                                              scenario.lab_cost.timestamp(read(journal / "teardown.json")["utc"]))
                 verified = sources[f"{folder}/verify-fixture-v2.json"]["observed"]
                 with patch.dict(verified, {"definition_path": verified["definition_path"].replace("fixture-v2", "fixture-v1")}):
                     with self.assertRaisesRegex(ValueError, "exact fixture-v2 deployment"):

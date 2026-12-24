@@ -338,6 +338,8 @@ The rehearsal runs the actual scenario CLI for plan, apply, evidence review and 
 
 The current fixture records the scoped deployment, definition and environment references, the synthetic endpoint and the tool contract digest after each publication. It also saves the unrelated inventory fingerprint before publication and after each withdrawal. Evidence review checks these against the two expected versions and confirms no fixture deployments or endpoints remain after either withdrawal. The local test rejects a receipt with the first definition reused for the second version or a different unrelated inventory fingerprint. Older archives retain their original six-file summary verification and report `exact_readback_fields_verified: false`.
 
+If the current fixture stops after both exact withdrawals and before `complete.json` is written, collection-only resume can index the five original readbacks. Closeout reports `completion_source: original_readbacks`. It leaves the absent summary unwritten and refuses recovery when any original readback is missing. The hard-stop rehearsal verifies that resume only collects those saved files and performs scoped teardown.
+
 The final test joins a simulated posted charge to the same run, tenant, subscription and teardown, while preserving the separately reviewed zero estimate and cost owner. This rehearsal incurred no Azure charges. Live validation of the revised command chain and the portal reader and API invocation checks remain open.
 
 ## Offline recovery scenario
@@ -376,7 +378,7 @@ python3 scripts/scenario.py network-private --run "$RUN" --resume-evidence
 python3 scripts/scenario.py catalog-deployment --run "$RUN" --resume-evidence
 ```
 
-Run only the command for the original workload and use its still-active lease. Network resume validates the original binding and three observed network results. It can regenerate the final verifier receipt if collection stopped before that receipt was written. API Center resume requires the fixture marker and all six checkpoints from the same catalog attempt, including both version withdrawals. Neither collector runs another network probe or changes API Center publication. The compound runner invokes scoped Azure teardown after the collection attempt, even if a source is missing. Use `workload-evidence` to review a closed run without Azure. Both collectors were verified locally with saved fixtures. The live interrupted-run test remains open.
+Run only the command for the original workload and use its still-active lease. Network resume validates the original binding and three observed network results. It can regenerate the final verifier receipt if collection stopped before that receipt was written. Current API Center runs require the original fixture marker and all five detailed readbacks, including both version withdrawals. Receipt review also verifies the completion summary if it was saved. Older API Center runs require the original six checkpoints. Neither collector runs another network probe or changes API Center publication. The compound runner invokes scoped Azure teardown after the collection attempt, even if a source is missing. Use `workload-evidence` to review a closed run without Azure. Both collectors were verified locally with saved fixtures. The live interrupted-run test remains open.
 
 ## Rehearse compound workload interruption
 
