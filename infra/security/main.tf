@@ -40,6 +40,7 @@ variable "workspace_review_sha256" {
 variable "proof" {
   type = object({
     run          = string
+    denial_class = optional(string, "unapproved_tool")
     request_id   = string
     principal_id = string
     client_id    = string
@@ -50,6 +51,7 @@ variable "proof" {
   validation {
     condition = var.proof == null ? true : try(
       can(regex("^eg-[a-f0-9]{12}$", var.proof.run)) &&
+      contains(["unapproved_tool", "federated_role"], var.proof.denial_class) &&
       alltrue([for id in [var.proof.request_id, var.proof.principal_id, var.proof.client_id] :
         can(regex("^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$", id))
       ]) &&
@@ -120,6 +122,7 @@ locals {
     tenant_id        = lower(var.tenant_id)
     proof            = var.proof
     minimum_denials  = var.proof == null ? 3 : 1
+    federated_role   = try(var.proof.denial_class == "federated_role", false)
   })
 }
 

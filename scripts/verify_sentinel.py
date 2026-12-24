@@ -40,7 +40,7 @@ def object_value(value):
 def verify_alert(rows, linked_ids, decision):
     expected = {"RequestId": decision["request"], "ClientId": decision["client"],
                 "Gateway": decision["gateway"], "PolicyRevision": decision["revision"],
-                "ToolClass": "unapproved"}
+                "ToolClass": decision.get("tool_class", "unapproved")}
     matches = []
     for row in rows:
         if guid(row["SystemAlertId"]) not in linked_ids or row["ProductName"].lower() not in SENTINEL_PRODUCTS:
@@ -128,13 +128,33 @@ def verify(args, read_azure=az, read_graph=call, *, snapshot=None, capture=None)
 
     base = f"/subscriptions/{source}/resourceGroups/rg-{args.run}/providers"
     gateway = f"{args.run}-apim"
-    trace = one(observe("policy_decisions", lambda: query(f"""AppTraces
+    denial_class = getattr(args, "denial_class", "unapproved_tool")
+    component = f"{base}/Microsoft.Insights/components/{args.run}-insights"
+    if denial_class == "federated_role":
+        decision_query = f"""AppTraces
+| where {window} and _ResourceId =~ "{component}" and Message == "mcp.decision"
+| extend a=parse_json(tostring(Properties.audit))
+| where tostring(a.requestId) =~ "{request}" and tostring(a.gatewayResourceId) =~ "{base}/Microsoft.ApiManagement/service/{gateway}"
+| where tostring(a.method) == "tools/call" and tostring(a.decision) == "deny" and tostring(a.branch) == "deny_pre_forward"
+| project observed_utc=TimeGenerated, request_id=tostring(a.requestId), event=Message, outcome=tostring(a.reason),
+          tool=tostring(a.tool), tenant=tostring(a.tid), principal=tostring(a.userOid), client=tostring(a.clientId),
+          gateway=tostring(split(tostring(a.gatewayResourceId), "/")[-1]), revision=tostring(a.policyVersion)
+| take 2"""
+        expected = ("mcp.decision", "missing_analyst", "hf_models_search")
+        revision_length = 64
+    elif denial_class == "unapproved_tool":
+        decision_query = f"""AppTraces
 | where {window} and _ResourceId =~ "{base}/Microsoft.Insights/components/{args.run}-insights"
 | where tostring(Properties.request_id) =~ "{request}"
 | project observed_utc=TimeGenerated, request_id=tostring(Properties.request_id), event=tostring(Properties.event), outcome=tostring(Properties.outcome), tool=tostring(Properties.tool_class),
           tenant=tostring(Properties.tenant_id), principal=tostring(Properties.principal_id),
           client=tostring(Properties.client_id), gateway=tostring(Properties.gateway), revision=tostring(Properties.policy_revision)
-| take 2""")), "policy decision")
+| take 2"""
+        expected = ("mcp_pre_forward_denial", "unapproved_tool", "unapproved")
+        revision_length = 16
+    else:
+        raise ValueError("invalid incident denial class")
+    trace = one(observe("policy_decisions", lambda: query(decision_query)), "policy decision")
     transport = one(observe("gateway_logs", lambda: query(f"""ApiManagementGatewayLogs
 | where {window} and _ResourceId =~ "{base}/Microsoft.ApiManagement/service/{gateway}"
 | where CorrelationId =~ "{request}"
@@ -145,11 +165,12 @@ def verify(args, read_azure=az, read_graph=call, *, snapshot=None, capture=None)
         raise ValueError("policy or gateway projection is outside the reviewed request or window")
     if (trace["event"], trace["outcome"], trace["tool"], guid(trace["tenant"]), trace["gateway"],
             int(transport["status"]), transport["forwarded"]) != (
-            "mcp_pre_forward_denial", "unapproved_tool", "unapproved", tenant, gateway, 403, False
-    ) or not re.fullmatch(r"[a-f0-9]{16}", trace["revision"]):
+            *expected, tenant, gateway, 403, False
+    ) or not re.fullmatch(rf"[a-f0-9]{{{revision_length}}}", trace["revision"]):
         raise ValueError("expected an authenticated 403 denial before forwarding")
     decision = {"request": request, "tenant": tenant, "principal": guid(trace["principal"]),
-                "client": guid(trace["client"]), "gateway": gateway, "revision": trace["revision"]}
+                "client": guid(trace["client"]), "gateway": gateway, "revision": trace["revision"],
+                "tool_class": expected[2]}
 
     insights = f"{ARM}{path}/providers/Microsoft.SecurityInsights"
     incident_url = f"{insights}/incidents/{incident_id}"
@@ -178,6 +199,12 @@ def verify(args, read_azure=az, read_graph=call, *, snapshot=None, capture=None)
                 "analytic_rule": str(rule_id), "incident": incident_id, "alert": guid(alert["SystemAlertId"]),
                 "alert_source": alert["ProductName"], "actor_matched": True,
                 "provider_incident_url": (props.get("additionalData") or {}).get("providerIncidentUrl")}
+    if denial_class == "federated_role":
+        evidence["federated_denial"] = {"tenant_id": tenant, "subscription_id": source,
+                                        "gateway_id": f"{base}/Microsoft.ApiManagement/service/{gateway}".lower(),
+                                        "actor_id": decision["principal"], "client_id": decision["client"],
+                                        "policy_revision": decision["revision"], "tool": expected[2],
+                                        "reason": expected[1], "timestamp": trace["observed_utc"]}
     if args.defender_incident:
         evidence["defender"] = verify_defender(binding, args.defender_incident, args.defender_alert,
                                                evidence["alert"], decision, read_graph, observe=observe)
@@ -193,6 +220,7 @@ def main():
         parser.add_argument("--" + option, required=True)
     for option in OPTIONAL:
         parser.add_argument("--" + option.replace("_", "-"))
+    parser.add_argument("--denial-class", choices=("unapproved_tool", "federated_role"), default="unapproved_tool")
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--snapshot", type=Path)
     modes.add_argument("--capture-snapshot", type=Path)
@@ -203,6 +231,8 @@ def main():
         parser.error("provide both Defender IDs for the cross-portal check")
     try:
         bound = {key: getattr(args, key) for key in (*REQUIRED, *OPTIONAL)}
+        if args.denial_class != "unapproved_tool":
+            bound["denial_class"] = args.denial_class
         if args.snapshot:
             if not args.snapshot_sha256 or not args.out:
                 raise ValueError("offline verification requires the reviewed snapshot digest and output")

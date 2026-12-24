@@ -81,3 +81,9 @@ For an authorized read of the scoped incident, add `--capture-snapshot "$PRIVATE
 To review offline, repeat the same incident arguments and replace the capture flag with `--snapshot "$PRIVATE_SNAPSHOT" --snapshot-sha256 "$REVIEWED_SNAPSHOT_SHA256" --out "$PRIVATE_REVIEW_RECEIPT"`. The verifier checks the saved account scopes, policy decision, gateway 403 and forwarding state, analytic rule, Sentinel alert, and Defender incident and account when those IDs are supplied. It requires a separate source review and does not query Azure or Graph.
 
 The local rehearsal verified the synthetic Defender record as Sentinel-sourced and rejected a changed product source and duplicate alert links. The archived benign live Sentinel replay has only its own synthetic signal. A fresh protected gateway denial, its Defender linkage, and the live no-match control remain open.
+
+### Select a federated role denial for the Q20 incident proof
+
+For the timed federation proof set `proof.denial_class = "federated_role"` in the reviewed Terraform inputs. The rule selects the exact request and actor plus the denied `hf_models_search` branch with reason `missing_analyst`. The default rule continues to select authenticated unapproved-tool denials. The federation rule is an opt-in setting for the scoped proof.
+
+Use `--denial-class federated_role` on both the incident source capture and the offline replay. Provide both Defender IDs for a federation incident receipt. The verifier checks the source gateway and role decision and captures the exact policy revision and timestamp used by the federation matcher.

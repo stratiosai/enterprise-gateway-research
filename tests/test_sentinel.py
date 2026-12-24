@@ -81,6 +81,21 @@ class SentinelTest(unittest.TestCase):
             sentinel.verify(args, remote, remote, snapshot=sources)
         remote.assert_not_called()
 
+    def test_federated_role_snapshot_uses_the_known_tool_and_policy_revision(self):
+        args, sources = self.incident_packet()
+        args.denial_class = "federated_role"
+        trace, = sources["policy_decisions"]
+        trace.update(event="mcp.decision", outcome="missing_analyst", tool="hf_models_search", revision="d" * 64)
+        details = json.loads(json.loads(self.alert["ExtendedProperties"])["Custom Details"])
+        details.update(ToolClass=["hf_models_search"], PolicyRevision=["d" * 64])
+        sources["security_alerts"][0]["ExtendedProperties"] = {"Custom Details": details}
+        receipt = sentinel.verify(args, snapshot=sources)
+        self.assertEqual(receipt["federated_denial"]["reason"], "missing_analyst")
+        self.assertEqual(receipt["federated_denial"]["policy_revision"], "d" * 64)
+        trace["outcome"] = "unapproved_tool"
+        with self.assertRaisesRegex(ValueError, "authenticated 403"):
+            sentinel.verify(args, snapshot=sources)
+
     def test_matches_incident_linked_alert_and_account(self):
         self.assertEqual(sentinel.verify_alert([self.alert], {self.alert_id}, self.decision), self.alert)
 

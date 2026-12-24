@@ -2,17 +2,43 @@
 
 from hashlib import sha256
 
-from federation import make_plan, reconcile, verify_native
+from federation import guid, make_plan, match_fields, reconcile, require, timestamp, verify_native
 import local_scenario
-from receipt_signatures import bounded_file, unique_json
+from receipt_signatures import HEX_DIGEST, bounded_file, unique_json
+from verify_sentinel import SENTINEL_PRODUCTS
 
 NAMES = ("federation-review.json",)
+
+
+def verify_incident(bundle, incident):
+    request = guid(incident["request"])
+    primary = [row for row in bundle["attempts"] if row["primary"] and row["request_id"] == request]
+    require(len(primary) == 1 and primary[0]["status"] == 403,
+            "incident must match exactly one primary denied request")
+    decision, = (row for row in bundle["gateway"] if row["request_id"] == request)
+    observed = incident["federated_denial"]
+    fields = ("tenant_id", "subscription_id", "gateway_id", "actor_id", "client_id", "policy_revision", "tool", "reason")
+    match_fields(decision, observed, fields, "federated incident")
+    require(timestamp(observed["timestamp"]) == timestamp(decision["timestamp"])
+            and observed["reason"] == "missing_analyst" and observed["tool"] == "hf_models_search"
+            and incident["gateway_pre_forward_403"] is True and incident["actor_matched"] is True
+            and incident["alert_source"].lower() in SENTINEL_PRODUCTS
+            and incident["independent_source_review_required"] is True
+            and HEX_DIGEST.fullmatch(incident["snapshot_sha256"]),
+            "incident lacks a pinned federated denial with the same timestamp and Sentinel source")
+    defender = incident["defender"]
+    require(defender["provider_alert_matches"] is True and defender["actor_matched"] is True
+            and defender["service_source"] == "microsoftSentinel",
+            "Defender receipt does not link the original Sentinel alert and actor")
+    return {"incident_link_verified": True, "sentinel_alert": guid(incident["alert"]),
+            "linked_denial_slot": primary[0]["slot"], "defender_service_source": defender["service_source"]}
 
 
 def prepare(args):
     if args.bindings is None or args.bundle is None:
         raise ValueError("provide private federation bindings and a normalized evidence bundle")
-    paths = {"bindings": args.bindings, "bundle": args.bundle, "native_receipt": args.native_receipt}
+    paths = {"bindings": args.bindings, "bundle": args.bundle, "native_receipt": args.native_receipt,
+             "incident_receipt": getattr(args, "incident_receipt", None)}
     raw = {name: bounded_file(path, 8_000_000, private=True) for name, path in paths.items() if path is not None}
     sources = {name: unique_json(value) for name, value in raw.items()}
     fingerprints = {name: sha256(value).hexdigest() for name, value in raw.items()}
@@ -31,6 +57,8 @@ def prepare(args):
                                          sources["native_receipt"], fingerprints["native_receipt"]))
         else:
             receipt["native_primary_receipts"] = 0
+        if "incident_receipt" in sources:
+            receipt.update(verify_incident(bundle, sources["incident_receipt"]))
         return receipt
 
     return approved, ((NAMES[0], review),)
@@ -38,4 +66,4 @@ def prepare(args):
 
 def main(argv):
     return local_scenario.main(argv, scenario="federation", names=NAMES, prepare=prepare,
-                               inputs=("bindings", "bundle", "native_receipt"), lane="offline-review")
+                               inputs=("bindings", "bundle", "native_receipt", "incident_receipt"), lane="offline-review")

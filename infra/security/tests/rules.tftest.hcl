@@ -107,3 +107,30 @@ run "enabled_operational_rule_requires_the_bound_workspace_review" {
 
   expect_failures = [azapi_resource.gateway_denials]
 }
+
+run "federated_role_case_uses_exact_policy_branch" {
+  command = plan
+
+  variables {
+    proof = {
+      run          = "eg-0123456789ab"
+      denial_class = "federated_role"
+      request_id   = "33333333-3333-3333-3333-333333333333"
+      principal_id = "44444444-4444-4444-4444-444444444444"
+      client_id    = "55555555-5555-5555-5555-555555555555"
+      starts_utc   = "2026-12-19T15:00:00Z"
+      expires_utc  = "2026-12-19T17:00:00Z"
+    }
+  }
+
+  assert {
+    condition = (
+      strcontains(azapi_resource.gateway_denials.body.properties.query, "missing_analyst") &&
+      strcontains(azapi_resource.gateway_denials.body.properties.query, "hf_models_search") &&
+      strcontains(azapi_resource.gateway_denials.body.properties.query, "deny_pre_forward") &&
+      strcontains(azapi_resource.gateway_denials.body.properties.query, "RequestId == ${jsonencode(var.proof.request_id)}") &&
+      !strcontains(azapi_resource.gateway_denials.body.properties.query, "unapproved_tool")
+    )
+    error_message = "The federation rule must select the exact authenticated role denial."
+  }
+}

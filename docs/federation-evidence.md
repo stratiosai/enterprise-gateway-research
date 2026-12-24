@@ -271,4 +271,6 @@ python3 scripts/scenario.py federation offline-review --run "$REVIEW" --expires-
 
 Repeat with `--apply --plan-sha256 "$REVIEWED_WORKLOAD_SHA"` to reconcile the packet. Use `federation offline-review --run "$REVIEW" --verify-evidence --plan-sha256 "$REVIEWED_WORKLOAD_SHA"` to rehash the result without recollection.
 
+For Q20, add `--incident-receipt "$PRIVATE_VERIFIED_INCIDENT"` to plan and apply. Use the [federated role-denial Sentinel receipt](../infra/security/README.md#select-a-federated-role-denial-for-the-q20-incident-proof), with exact Defender linkage. The review checks the primary denied request, actor, client, policy revision, gateway and timestamp against the already reconciled federation bundle. Local run `eg-180918b728d1` joined one synthetic incident to an exact denial after reconciling 12 grants and six denials. Native clients, a live incident and independent catalog retirement remain separate checks.
+
 Synthetic review `eg-7bc96b8503a2` reconciled 12 allows and six denials across all 18 primary cases. A retry without a request ID remained unmatched. No native client receipt, independent catalog retirement or incident link was credited, and no Azure resources were created.

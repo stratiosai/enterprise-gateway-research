@@ -85,6 +85,25 @@ class FederationTest(unittest.TestCase):
         self.assertEqual(result["environment"], "synthetic")
         self.assertTrue(result["independent_source_review_required"])
 
+    def test_incident_links_only_to_exact_primary_role_denial(self):
+        from federation_review import verify_incident
+
+        _, plan, bundle = fixture()
+        target = next(row for row in bundle["gateway"] if row["status"] == 403)
+        target["reason"] = "missing_analyst"
+        self.assertEqual(federation.reconcile(plan, bundle)["primary_refusals"], 6)
+        receipt = {"request": target["request_id"], "federated_denial": target.copy(),
+                   "gateway_pre_forward_403": True, "actor_matched": True, "alert_source": "Microsoft Sentinel",
+                   "independent_source_review_required": True, "snapshot_sha256": "b" * 64, "alert": ident(901),
+                   "defender": {"provider_alert_matches": True, "actor_matched": True,
+                                "service_source": "microsoftSentinel"}}
+        self.assertTrue(verify_incident(bundle, receipt)["incident_link_verified"])
+        with self.assertRaisesRegex(ValueError, "primary denied"):
+            verify_incident(bundle, receipt | {"request": bundle["gateway"][0]["request_id"]})
+        receipt["federated_denial"]["policy_revision"] = "c" * 64
+        with self.assertRaisesRegex(ValueError, "binding mismatch"):
+            verify_incident(bundle, receipt)
+
     def test_requires_different_subscriptions_and_connection_references(self):
         binding, _, _ = fixture()
         binding["gateways"]["domain"] = copy.deepcopy(binding["gateways"]["platform"])

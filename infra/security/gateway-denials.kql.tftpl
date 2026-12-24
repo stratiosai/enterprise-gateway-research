@@ -1,5 +1,20 @@
 AppTraces
 | where tolower(_ResourceId) in (dynamic(${source_resources}))
+%{ if federated_role ~}
+| where Message == "mcp.decision"
+| extend a=parse_json(tostring(Properties.audit))
+| where tostring(a.method) == "tools/call" and tostring(a.decision) == "deny" and tostring(a.branch) == "deny_pre_forward"
+| where tostring(a.reason) == "missing_analyst" and tostring(a.tool) == "hf_models_search"
+| extend AadTenantId = tolower(tostring(toguid(tostring(a.tid)))),
+    AadUserId = tolower(tostring(toguid(tostring(a.userOid)))),
+    ClientId = tolower(tostring(toguid(tostring(a.clientId)))),
+    RequestId = tolower(tostring(toguid(tostring(a.requestId)))),
+    Gateway = tostring(split(tostring(a.gatewayResourceId), "/")[-1]),
+    PolicyRevision = tostring(a.policyVersion),
+    ToolClass = tostring(a.tool)
+| where AadTenantId == "${tenant_id}" and isnotempty(AadUserId) and isnotempty(ClientId) and isnotempty(RequestId)
+| where isnotempty(Gateway) and PolicyRevision matches regex @"^[a-f0-9]{64}$"
+%{ else ~}
 | where tostring(Properties.event) == "mcp_pre_forward_denial"
 | where tostring(Properties.outcome) == "unapproved_tool"
 | extend AadTenantId = tolower(tostring(toguid(tostring(Properties.tenant_id)))),
@@ -11,6 +26,7 @@ AppTraces
     ToolClass = tostring(Properties.tool_class)
 | where AadTenantId == "${tenant_id}" and isnotempty(AadUserId) and isnotempty(ClientId) and isnotempty(RequestId)
 | where isnotempty(Gateway) and PolicyRevision matches regex @"^[a-f0-9]{16}$" and ToolClass == "unapproved"
+%{ endif ~}
 %{ if proof != null ~}
 | where now() <= datetime(${proof.expires_utc})
 | where TimeGenerated between (datetime(${proof.starts_utc}) .. datetime(${proof.expires_utc}))
