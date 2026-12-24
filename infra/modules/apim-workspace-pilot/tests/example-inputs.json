@@ -1,0 +1,7 @@
+{
+  "service_id": "/subscriptions/1762a4b0-0feb-55cc-ace1-4581c92486ea/resourceGroups/rg-gateway-sandbox/providers/Microsoft.ApiManagement/service/gateway-sandbox",
+  "workspaces": {
+    "team-a": "Team A",
+    "team-b": "Team B"
+  }
+}

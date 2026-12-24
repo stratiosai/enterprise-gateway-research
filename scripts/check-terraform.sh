@@ -12,6 +12,7 @@ roots=(
   infra/lab/protected
   infra/lab/runtime
   infra/modules/api-center
+  infra/modules/apim-workspace-pilot
   infra/modules/edge
   infra/modules/egress-canary
   infra/modules/http-api
