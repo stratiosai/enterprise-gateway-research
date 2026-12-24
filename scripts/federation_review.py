@@ -80,10 +80,39 @@ def verify_ownership(binding, access):
             "cross_scope_policy_denials": 2, "cross_scope_query_denials": 4}
 
 
+def verify_discovery_source(discovery, capture, capture_sha, retirement, binding, runtime_sources):
+    """Check two Reader observations against the reviewed discovery projection."""
+    require(discovery.get("capture_sha256") == capture_sha
+            and capture["environment"] == binding["environment"]
+            and guid(capture["tenant_id"]) == guid(binding["tenant_id"])
+            and guid(capture["reader_id"]) == guid(discovery["reader_id"])
+            and capture["workspace_id"].lower() == discovery["workspace_id"].lower(),
+            "Reader discovery capture differs from the pinned source, identity, workspace or environment")
+    rows = capture["observations"]
+    observations = {row["asset"]: row for row in rows}
+    require(len(rows) == len(observations) == 2 and set(observations) == set(discovery["searched_assets"]),
+            "Reader discovery capture requires exactly one observation per gateway asset")
+    captured_at = timestamp(discovery["observed_at"])
+    withdrawal_at = timestamp(retirement["after_utc"])
+    refs = set()
+    for asset, row in observations.items():
+        ref = row["source_ref"]
+        require(isinstance(ref, str) and ref.strip() and ref not in runtime_sources and ref not in refs
+                and row["lookup_status"] == "completed"
+                and withdrawal_at <= timestamp(row["observed_at"]) <= captured_at
+                and row["advertised_endpoints"] == discovery["asset_endpoints"].get(asset, []),
+                "Reader discovery observations must follow withdrawal and match the endpoint and independent source")
+        refs.add(ref)
+    require(max(timestamp(row["observed_at"]) for row in rows) == captured_at,
+            "Reader discovery projection must use the last observed lookup time")
+    return {"post_withdrawal_discovery_capture_verified": True, "discovery_capture_sha256": capture_sha}
+
+
 def verify_surviving_client(sources, fingerprints, matrix):
     retirement = sources["catalog_retirement"]
     discovery = sources["post_withdrawal_discovery"]
     bundle = sources["post_withdrawal_bundle"]
+    baseline = sources["bundle"]
     native = sources["post_withdrawal_native"]
     other, = set(GATEWAYS) - {retirement["retired_side"]}
     key = f"federation-{other}"
@@ -111,16 +140,37 @@ def verify_surviving_client(sources, fingerprints, matrix):
             and set(native["native"]) == {slot} and guid(native["native"][slot]["request_id"]) == request
             and native["connections"][f"{other}/{case['surface']}"]["endpoint"] == endpoint,
             "client call is outside the approved surviving Reader endpoint")
-    require(not any(row["request_id"] and guid(row["request_id"]) == request
-                    for row in sources["bundle"]["attempts"]), "client call reused a pre-withdrawal request")
+    require(not any((row["request_id"] and guid(row["request_id"]) == request)
+                    or (row.get("case_ref") and guid(row["case_ref"]) == guid(attempt["case_ref"]))
+                    for row in baseline["attempts"]), "client call reused a pre-withdrawal request or case")
+    pair_sha = retirement.get("registration_pair_sha256")
+    if pair_sha is not None:
+        require(HEX_DIGEST.fullmatch(pair_sha) and native.get("pair_sha256") == pair_sha
+                and ("native_receipt" not in sources or sources["native_receipt"].get("pair_sha256") == pair_sha),
+                "native calls and catalog retirement must use the same reviewed federation handoff")
     gateway, = bundle["gateway"]
-    require(discovered <= timestamp(native["native"][slot]["invoked_utc"]) <= timestamp(gateway["timestamp"]) < expires,
+    backend, = bundle["backend"]
+    require(discovered <= timestamp(native["native"][slot]["invoked_utc"]) <= timestamp(gateway["timestamp"])
+            < timestamp(backend["window_end"]) <= expires,
             "surviving gateway call does not follow catalog discovery within the lease")
     status = reconcile(matrix | {"cases": {slot: case}}, bundle)
     require(status["status"] == "reconciled" and status["primary_grants"] == 1,
             "the surviving client invocation lacks its backend completion")
-    return {"post_withdrawal_client_verified": True, "surviving_route": other, "client_slot": slot,
-            "request_id": request, "discovery_source_sha256": fingerprints["post_withdrawal_discovery"]}
+    runtime_sources = {row["source_ref"] for name in ("attempts", "gateway", "backend") for row in bundle[name]}
+    require(discovery["source_ref"] not in runtime_sources,
+            "Reader discovery and the follow-up call require distinct sources")
+    report = {"post_withdrawal_client_verified": True, "surviving_route": other, "client_slot": slot,
+              "request_id": request, "discovery_source_sha256": fingerprints["post_withdrawal_discovery"],
+              "post_withdrawal_discovery_capture_verified": False,
+              "post_withdrawal_pair_verified": pair_sha is not None,
+              "primary_native_pair_verified": pair_sha is not None and "native_receipt" in sources}
+    if "post_withdrawal_discovery_source" in sources:
+        report.update(verify_discovery_source(discovery, sources["post_withdrawal_discovery_source"],
+                                              fingerprints["post_withdrawal_discovery_source"], retirement,
+                                              sources["bindings"], runtime_sources))
+    elif "capture_sha256" in discovery:
+        raise ValueError("provide the pinned Reader discovery source with its projection")
+    return report
 
 
 def q20_candidate(report, matrix, run, contract_hash):
@@ -133,7 +183,11 @@ def q20_candidate(report, matrix, run, contract_hash):
     registration_mode = report.get("catalog_registration_source_mode")
     live_registration_missing = matrix["environment"] != "synthetic" and registration_mode == "fixture"
     catalog_verified = report["catalog_retirement_verified"] and not live_registration_missing
-    client_verified = report.get("post_withdrawal_client_verified") is True
+    client_linked = report.get("post_withdrawal_client_verified") is True
+    live_followup_ready = (report.get("post_withdrawal_discovery_capture_verified") is True
+                           and report.get("post_withdrawal_pair_verified") is True
+                           and report.get("primary_native_pair_verified") is True)
+    client_verified = client_linked and (matrix["environment"] == "synthetic" or live_followup_ready)
     incident_verified = report["incident_link_verified"]
     checks = {"native_primary_invocations": native_complete, "two_catalog_sources": catalog_verified,
               "surviving_client_after_withdrawal": client_verified, "sentinel_and_defender_incident": incident_verified,
@@ -144,6 +198,8 @@ def q20_candidate(report, matrix, run, contract_hash):
                  "independent_retirement": 1 if catalog_verified and client_verified else None,
                  "incident_linked": 1 if incident_verified else None}
     open_checks = [name for name, passed in checks.items() if not passed]
+    if matrix["environment"] != "synthetic" and client_linked and not live_followup_ready:
+        open_checks.append("pinned_reader_discovery_and_gateway_handoff")
     if live_registration_missing:
         open_checks.append("live_catalog_registration_observation")
     if matrix["environment"] == "synthetic":
@@ -166,6 +222,10 @@ def prepare(args):
     if any(related.values()) and (not all(related.values()) or not paths["catalog_retirement"]):
         raise ValueError("post-withdrawal client review requires discovery, gateway and native evidence plus catalog retirement")
     paths.update(related)
+    capture = getattr(args, "post_withdrawal_discovery_source", None)
+    if capture and not all(related.values()):
+        raise ValueError("Reader discovery source requires the complete post-withdrawal follow-up packet")
+    paths["post_withdrawal_discovery_source"] = capture
     raw = {name: bounded_file(path, 8_000_000, private=True) for name, path in paths.items() if path is not None}
     sources = {name: unique_json(value) for name, value in raw.items()}
     fingerprints = {name: sha256(value).hexdigest() for name, value in raw.items()}
@@ -205,4 +265,4 @@ def prepare(args):
 def main(argv):
     return local_scenario.main(argv, scenario="federation", names=NAMES, prepare=prepare,
                                inputs=("bindings", "bundle", "native_receipt", "incident_receipt", "catalog_retirement", "access_review",
-                                       *POST_WITHDRAWAL), lane="offline-review")
+                                       *POST_WITHDRAWAL, "post_withdrawal_discovery_source"), lane="offline-review")

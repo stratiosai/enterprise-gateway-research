@@ -404,6 +404,7 @@ def verify_retirement(binding, plan, publication, before, after, side, plan_sha)
     if preserved not in observed["visible_controls"]:
         raise ValueError("the other gateway must stay visible in the shared catalog")
     return observed | {"tenant_id": plan["tenant_id"], "retired_side": side, "registration_plan_sha256": plan_sha,
+                       "registration_pair_sha256": plan["pair_sha256"],
                        "retired_source_api": entries[retired]["source_api"],
                        "preserved_source_api": entries[preserved]["source_api"],
                        "preserved_endpoint": entries[preserved]["endpoint"], "lease_expires_at": plan["expires_at"],

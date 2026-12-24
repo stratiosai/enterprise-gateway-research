@@ -120,6 +120,7 @@ class FederationTest(unittest.TestCase):
         sources = {"bindings": binding, "bundle": bundle, "post_withdrawal_bundle": after,
                    "catalog_retirement": {"retired_side": "platform", "workspace_id": "/test/catalog",
                                           "withdrawn_asset": "federation-platform", "preserved_endpoint": endpoint,
+                                          "registration_pair_sha256": "e" * 64,
                                           "after_utc": "2026-12-19T17:58:59Z", "lease_expires_at": "2026-12-19T18:02:00Z"},
                    "post_withdrawal_discovery": {"catalog_retirement_sha256": "c" * 64,
                                                  "workspace_id": "/test/catalog", "reader_id": binding["actors"]["reader"],
@@ -127,13 +128,59 @@ class FederationTest(unittest.TestCase):
                                                  "searched_assets": ["federation-platform", "federation-domain"],
                                                  "asset_endpoints": {"federation-domain": [endpoint]}},
                    "post_withdrawal_native": {"review_mode": "progress", "binding_sha256": "a" * 64,
-                                              "bundle_sha256": "b" * 64, "verified_primary_receipts": 1,
+                                              "bundle_sha256": "b" * 64, "pair_sha256": "e" * 64,
+                                              "verified_primary_receipts": 1,
                                               "independent_source_review_required": True,
                                               "connections": {"domain/foundry": {"endpoint": endpoint}},
                                               "native": {slot: {"request_id": new, "invoked_utc": "2026-12-19T17:59:58Z"}}}}
         pins = {"bindings": "a" * 64, "post_withdrawal_bundle": "b" * 64,
                 "catalog_retirement": "c" * 64, "post_withdrawal_discovery": "d" * 64}
-        self.assertTrue(verify_surviving_client(sources, pins, plan)["post_withdrawal_client_verified"])
+        legacy = verify_surviving_client(sources, pins, plan)
+        self.assertTrue(legacy["post_withdrawal_client_verified"])
+        self.assertFalse(legacy["post_withdrawal_discovery_capture_verified"])
+        discovery = sources["post_withdrawal_discovery"]
+        discovery["capture_sha256"] = "f" * 64
+        with self.assertRaisesRegex(ValueError, "provide the pinned Reader"):
+            verify_surviving_client(sources, pins, plan)
+
+        capture = {"environment": "synthetic", "tenant_id": binding["tenant_id"],
+                   "reader_id": binding["actors"]["reader"], "workspace_id": "/test/catalog",
+                   "observations": [
+                       {"asset": "federation-platform", "observed_at": "2026-12-19T17:59:10Z",
+                        "source_ref": "platform-catalog-lookup", "lookup_status": "completed",
+                        "advertised_endpoints": []},
+                       {"asset": "federation-domain", "observed_at": discovery["observed_at"],
+                        "source_ref": "domain-catalog-lookup", "lookup_status": "completed",
+                        "advertised_endpoints": [endpoint]}]}
+        sources["post_withdrawal_discovery_source"] = capture
+        pins["post_withdrawal_discovery_source"] = "f" * 64
+        self.assertFalse(verify_surviving_client(sources, pins, plan)["primary_native_pair_verified"])
+        result = verify_surviving_client(sources | {"native_receipt": {"pair_sha256": "e" * 64}}, pins, plan)
+        self.assertTrue(result["primary_native_pair_verified"])
+        self.assertTrue(result["post_withdrawal_discovery_capture_verified"])
+        self.assertTrue(result["post_withdrawal_pair_verified"])
+        self.assertEqual(result["discovery_capture_sha256"], "f" * 64)
+
+        with self.assertRaisesRegex(ValueError, "pinned source"):
+            verify_surviving_client(sources, pins | {"post_withdrawal_discovery_source": "a" * 64}, plan)
+        for edits in ({"lookup_status": "unauthorized"}, {"source_ref": after["gateway"][0]["source_ref"]},
+                      {"observed_at": "2026-12-19T17:58:55Z"}, {"advertised_endpoints": [endpoint]}):
+            changed = copy.deepcopy(capture)
+            changed["observations"][0].update(edits)
+            with self.subTest(edits=edits), self.assertRaisesRegex(ValueError, "must follow withdrawal"):
+                verify_surviving_client(sources | {"post_withdrawal_discovery_source": changed}, pins, plan)
+        with self.assertRaisesRegex(ValueError, "same reviewed federation handoff"):
+            verify_surviving_client(sources | {"native_receipt": {"pair_sha256": "0" * 64}}, pins, plan)
+        old_case = next(row for row in bundle["attempts"] if row["slot"] == slot)["case_ref"]
+        after["attempts"][0]["case_ref"] = old_case
+        with self.assertRaisesRegex(ValueError, "reused a pre-withdrawal request or case"):
+            verify_surviving_client(sources, pins, plan)
+        after["attempts"][0]["case_ref"] = case
+        window_end = after["backend"][0]["window_end"]
+        after["backend"][0]["window_end"] = "2026-12-19T18:03:00Z"
+        with self.assertRaisesRegex(ValueError, "does not follow catalog discovery"):
+            verify_surviving_client(sources, pins, plan)
+        after["backend"][0]["window_end"] = window_end
         sources["post_withdrawal_native"]["native"][slot]["invoked_utc"] = "2026-12-19T17:59:20Z"
         with self.assertRaisesRegex(ValueError, "does not follow catalog discovery"):
             verify_surviving_client(sources, pins, plan)
@@ -180,6 +227,28 @@ class FederationTest(unittest.TestCase):
         synthetic = q20_candidate(report, plan, "eg-123456789abc", contract_sha256("Q20"))
         self.assertEqual(synthetic["observed"]["catalog_sources"], 2)
         self.assertIn("live_source_evidence", synthetic["requires_review"])
+
+    def test_q20_live_followup_needs_both_reader_capture_and_handoff(self):
+        from federation_review import q20_candidate
+        from verify import contract_sha256
+
+        _, plan, bundle = fixture()
+        report = federation.reconcile(plan, bundle) | {
+            "native_primary_receipts": 0, "catalog_retirement_verified": True, "incident_link_verified": True,
+            "post_withdrawal_client_verified": True, "source_sha256": {"bundle": "a" * 64},
+        }
+        plan["environment"] = "lab"
+        args = (plan, "eg-123456789abc", contract_sha256("Q20"))
+        draft = q20_candidate(report, *args)
+        self.assertIsNone(draft["observed"]["independent_retirement"])
+        self.assertIn("pinned_reader_discovery_and_gateway_handoff", draft["requires_review"])
+        followup = report | {"post_withdrawal_discovery_capture_verified": True, "post_withdrawal_pair_verified": True}
+        self.assertIsNone(q20_candidate(followup, *args)["observed"]["independent_retirement"])
+        complete = followup | {"primary_native_pair_verified": True}
+        draft = q20_candidate(complete, *args)
+        self.assertEqual(draft["observed"]["independent_retirement"], 1)
+        self.assertNotIn("pinned_reader_discovery_and_gateway_handoff", draft["requires_review"])
+        self.assertEqual(draft["status"], "inconclusive")
 
     def test_requires_different_subscriptions_and_connection_references(self):
         binding, _, _ = fixture()
