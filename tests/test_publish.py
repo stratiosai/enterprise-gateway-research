@@ -1,5 +1,6 @@
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
+from hashlib import sha256
 from pathlib import Path
 import sys
 import tempfile
@@ -55,6 +56,45 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(plan["manifest_sha256"], publish.digest(self.manifest))
         self.assertEqual(plan["review_registry_sha256"], publish.digest(self.registry))
         self.assertTrue(all(route["endpoint"].startswith("https://") for route in plan["routes"]))
+
+    def native_mcp_fixture(self):
+        route = next(row for row in self.manifest["routes"] if row["name"] == "tools")
+        gateway = f"/subscriptions/{uuid4()}/resourceGroups/lab/providers/Microsoft.ApiManagement/service/research"
+        self.registry["hosts"][route["host"]]["apim_by_environment"] = {"sandbox": gateway}
+        self.registry["backends"][route["backend"]]["apim_backends"] = {gateway.lower(): "catalog-origin"}
+        xml = (publish.ROOT / "examples/team-api-policy.xml").read_bytes()
+        binding = {"api_name": "catalog-tools", "policy_sha256": sha256(xml).hexdigest()}
+        self.registry["native_mcp"] = {"sandbox": {"catalog": {"tools": binding}}}
+        return gateway, xml, binding
+
+    def test_native_mcp_handoff_binds_route_backend_and_reviewed_policy(self):
+        gateway, xml, binding = self.native_mcp_fixture()
+        plan = publish.proposal(self.manifest, self.registry)
+        reviewed = publish.digest(plan)
+        artifact = publish.render_mcp(self.manifest, self.registry, plan, reviewed, "tools", xml)
+        self.assertEqual(artifact["apim_api_id"], gateway + "/apis/catalog-tools")
+        self.assertEqual(artifact["terraform_inputs"], {"gateway_id": gateway, "route": {
+            "name": "catalog-tools", "path": "catalog", "display_name": "catalog-tools", "backend": "catalog-origin",
+        }})
+        self.assertEqual(artifact["policy_xml"].encode(), xml)
+        self.assertEqual(artifact["policy_sha256"], binding["policy_sha256"])
+        self.assertEqual(artifact["catalog"]["catalog-tools"]["endpoint"], "https://tools.internal.example.com/catalog/mcp")
+        self.assertFalse(artifact["deployment_performed"])
+        with self.assertRaisesRegex(ValueError, "policy bytes differ"):
+            publish.render_mcp(self.manifest, self.registry, plan, reviewed, "tools", xml + b" ")
+        with self.assertRaisesRegex(ValueError, "select one reviewed MCP"):
+            publish.render_mcp(self.manifest, self.registry, plan, reviewed, "records", xml)
+        binding["api_name"] = "other-tools"
+        with self.assertRaisesRegex(ValueError, "reviewed promotion and registry"):
+            publish.render_mcp(self.manifest, self.registry, plan, reviewed, "tools", xml)
+
+    def test_native_mcp_handoff_requires_inheritance_even_with_reviewed_bytes(self):
+        _, xml, binding = self.native_mcp_fixture()
+        broken = xml.replace(b"<base />", b"", 1)
+        binding["policy_sha256"] = sha256(broken).hexdigest()
+        plan = publish.proposal(self.manifest, self.registry)
+        with self.assertRaisesRegex(ValueError, "parent-policy inheritance"):
+            publish.render_mcp(self.manifest, self.registry, plan, publish.digest(plan), "tools", broken)
 
     def test_release_diff_scopes_both_reviews_and_preserves_catalog_owner(self):
         before = publish.proposal(self.manifest, self.registry)

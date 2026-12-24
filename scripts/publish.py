@@ -4,14 +4,16 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 from uuid import UUID
+from xml.etree.ElementTree import ParseError
 
 from jsonschema import Draft202012Validator, ValidationError
 import yaml
 
 from lab_cost import timestamp
 from receipt_signatures import bounded_file, unique_json
-from scenario import utc, write_once
+from scenario import checkpoint_once, guid, utc, write_once
 from tool_contract import complete_tool_list, verify_tool_list
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -224,6 +226,58 @@ def retirement_intent(diff, route_name):
     }
 
 
+def render_mcp(manifest, registry, plan, reviewed_digest, route_name, policy_bytes):
+    from catalog_release import APIM_ROUTE, promotion_metadata
+    from guard_policy import block, check_inheritance, policy
+
+    if (digest(plan) != reviewed_digest or plan["manifest_sha256"] != digest(manifest)
+            or plan["review_registry_sha256"] != digest(registry)):
+        raise ValueError("MCP handoff requires the reviewed promotion and registry")
+    routes = [item for item in manifest["routes"] if item["kind"] == "mcp" and item["name"] == route_name]
+    if len(routes) != 1:
+        raise ValueError("select one reviewed MCP route")
+    route = routes[0]
+    if route["transport"] != "streamable-http" or route["path"] == "/mcp" or not route["path"].endswith("/mcp"):
+        raise ValueError("native MCP handoff requires streamable HTTP and an API path ending in /mcp")
+    environment = manifest["environment"]
+    service = manifest["service"]
+    gateway_id = registry["hosts"][route["host"]]["apim_by_environment"][environment]
+    backend = registry["backends"][route["backend"]]["apim_backends"][gateway_id.lower()]
+    binding = registry["native_mcp"][environment][service][route_name]
+    api_name = binding["api_name"]
+    api_id = f"{gateway_id}/apis/{api_name}"
+    target = APIM_ROUTE.fullmatch(api_id)
+    if (not target or not re.fullmatch(r"[a-z][a-z0-9-]{0,62}", api_name)
+            or not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", backend)):
+        raise ValueError("MCP handoff requires an exact APIM service, API name and existing backend name")
+    guid(target[1].lower())
+    policy_sha = hashlib.sha256(policy_bytes).hexdigest()
+    if policy_sha != binding["policy_sha256"]:
+        raise ValueError("MCP policy bytes differ from the reviewed policy")
+    xml = policy_bytes.decode("utf-8")
+    document = policy(xml)
+    check_inheritance(document)
+    if any(block(node) for node in document.iter("return-response")):
+        raise ValueError("team-authored policy cannot define a security-owned block")
+    catalog_asset = f"{service}-{route_name}"
+    return {
+        "promotion_sha256": reviewed_digest,
+        "scope": {"service": service, "owner": manifest["owner"], "environment": environment,
+                  "gateway": manifest["gateway"], "tenant": route["authorization"]["tenant"]},
+        "apim_api_id": api_id,
+        "terraform_inputs": {
+            "gateway_id": gateway_id,
+            "route": {"name": api_name, "path": route["path"][1:-4], "display_name": catalog_asset,
+                      "backend": backend},
+        },
+        "authorization": route["authorization"],
+        "policy_sha256": policy_sha,
+        "policy_xml": xml,
+        "catalog": {catalog_asset: promotion_metadata(plan)["assets"][catalog_asset]},
+        "deployment_performed": False,
+    }
+
+
 def verify_discovery(plan, route_name, reviewed_digest, observation, released_at, now):
     if digest(plan) != reviewed_digest:
         raise ValueError("promotion does not match the reviewed plan digest")
@@ -246,13 +300,14 @@ def verify_discovery(plan, route_name, reviewed_digest, observation, released_at
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["validate", "plan", "diff", "withdraw", "verify-tools"])
+    parser.add_argument("command", choices=["validate", "plan", "diff", "withdraw", "verify-tools", "render-mcp"])
     parser.add_argument("manifest", type=Path)
     parser.add_argument("--phase", choices=["design", "promotion"], default="design")
     parser.add_argument("--registry", type=Path)
     parser.add_argument("--out", type=Path)
     parser.add_argument("--route")
     parser.add_argument("--observation", type=Path)
+    parser.add_argument("--policy", type=Path)
     parser.add_argument("--reviewed-plan-sha256")
     parser.add_argument("--released-at")
     parser.add_argument("--previous-manifest", type=Path)
@@ -261,10 +316,11 @@ def main():
     args = parser.parse_args()
     try:
         manifest = validate_declaration(load(args.manifest))
-        if args.phase == "promotion" or args.command in {"plan", "diff", "withdraw", "verify-tools"}:
+        if args.phase == "promotion" or args.command in {"plan", "diff", "withdraw", "verify-tools", "render-mcp"}:
             if not args.registry:
                 raise ValueError("promotion requires the separately maintained approved registry")
-            result = proposal(manifest, load(args.registry))
+            registry = load(args.registry)
+            result = proposal(manifest, registry)
         else:
             result = {"manifest_sha256": digest(manifest), "design_valid": True,
                       "open_decisions": manifest["open_decisions"]}
@@ -284,6 +340,13 @@ def main():
                 output_key = "retirement_intent"
             write_once(args.out, report)
             print(json.dumps({output_key: str(args.out), "sha256": digest(report), "deployment_performed": False}))
+        elif args.command == "render-mcp":
+            if not all((args.route, args.policy, args.reviewed_plan_sha256, args.out)):
+                raise ValueError("render-mcp requires a route, policy, reviewed digest and output")
+            report = render_mcp(manifest, registry, result, args.reviewed_plan_sha256, args.route,
+                                bounded_file(args.policy, SIZE_LIMIT))
+            checkpoint_once(args.out, report)
+            print(json.dumps({"handoff": str(args.out), "sha256": digest(report), "deployment_performed": False}))
         elif args.command == "verify-tools":
             if not all((args.route, args.observation, args.reviewed_plan_sha256, args.released_at, args.out)):
                 raise ValueError("verify-tools requires a route, observation, reviewed digest, release time and output")
@@ -303,7 +366,7 @@ def main():
     except ValidationError as error:
         field = ".".join(map(str, error.absolute_path))
         parser.exit(2, f"Manifest schema rejected {field or 'document'} ({error.validator})\n")
-    except (RecursionError, OSError, ValueError, KeyError, TypeError, OverflowError, yaml.YAMLError) as error:
+    except (RecursionError, OSError, ValueError, KeyError, TypeError, OverflowError, ParseError, yaml.YAMLError) as error:
         parser.exit(2, f"Manifest refused: {error}\n")
 
 

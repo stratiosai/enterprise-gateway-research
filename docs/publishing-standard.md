@@ -100,6 +100,20 @@ The output pins the two promotions and their diff. It identifies the previous en
 
 For live retirement, bind the selected logical route to the installed APIM revision and any exact API Center deployment. Establish a baseline for unrelated assets in the shared catalog. Prove the gateway and backend block current and fresh requests with zero downstream effects before removing the route through the owning pipeline. Verify the catalog withdraws the selected deployment and surviving assets still work. Retain the approval, before and after evidence, and rollback inputs. See [M03.15 in the implementation plan](../plans.md).
 
+## Render a reviewed native MCP release for Terraform
+
+The platform registry adds three lookups for native MCP. Under `hosts[hostname].apim_by_environment[environment]`, store the existing APIM service ARM ID. Under `backends[backend_alias].apim_backends[lowercase_service_id]`, store the existing APIM backend name. Under `native_mcp[environment][service][route]`, store the APIM `api_name` and the SHA-256 of the exact reviewed team policy bytes in `policy_sha256`. Review those bindings in the platform registry before pinning the promotion digest. Keep credentials in the platform's managed configuration.
+
+```sh
+python3 scripts/publish.py render-mcp "$MANIFEST" --registry "$APPROVED_REGISTRY" \
+  --route "$ROUTE" --policy "$REVIEWED_POLICY_XML" \
+  --reviewed-plan-sha256 "$REVIEWED_PLAN_SHA256" --out "$PRIVATE_MCP_HANDOFF"
+```
+
+The command renders one streamable HTTP route whose public path matches the native gateway path, for example `/catalog/mcp`. It emits `terraform_inputs.gateway_id` and `terraform_inputs.route` for the [native MCP module](../infra/modules/mcp/README.md), the reviewed XML and its hash, the caller authorization contract, and the expected API Center asset. It requires one leading parent-policy element in every policy section and refuses a team-authored security block. An offline CLI rehearsal fed the resulting inputs to a mocked Terraform plan and verified the HTTPS route, APIM parent, backend and MCP endpoint.
+
+The deployment pipeline still needs to check the real gateway's tenant, SKU and backend ownership, enforce approved traffic exposure, and compare the new policy with live state while preserving any security-owned block. Attach and verify effective authorization before admitting traffic. After deployment, verify authorized invocation, denial, downstream effects and catalog readback using the live acceptance procedures. Apply remains under the owning root and pipeline.
+
 ## Verify live tool discovery against a reviewed plan
 
 Review the canonical `promotion_sha256` returned by `publish.py plan`. Pin the SHA-256 of each tool's input JSON Schema in `schema_sha256` and use `output_schema_sha256` when the approved tool declares an output schema. The hashes use sorted JSON object keys and compact separators. The tool's declared effect and approval control still come from the reviewed registry. [MCP tool discovery specification](https://github.com/modelcontextprotocol/modelcontextprotocol/blob/main/docs/specification/2025-06-18/server/tools.mdx)
