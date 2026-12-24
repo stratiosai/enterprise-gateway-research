@@ -1,6 +1,10 @@
 terraform {
   required_version = ">= 1.7.0"
   required_providers {
+    azapi = {
+      source  = "Azure/azapi"
+      version = "2.8.0"
+    }
     azurerm = {
       source  = "hashicorp/azurerm"
       version = ">= 4.81.0, < 5.0.0"
@@ -138,14 +142,26 @@ resource "azurerm_application_gateway" "employee" {
     private_ip_address            = var.deployment.frontend_ip
   }
 
+  dynamic "frontend_ip_configuration" {
+    for_each = var.external == null ? [] : [var.external.public_ip_id]
+    content {
+      name                 = "external-ipv4"
+      public_ip_address_id = frontend_ip_configuration.value
+    }
+  }
+
   frontend_port {
     name = "https"
     port = 443
   }
 
-  ssl_certificate {
-    name                = "employee-listener"
-    key_vault_secret_id = var.listener.certificate_secret_id
+  dynamic "ssl_certificate" {
+    for_each = local.listener_configurations
+    iterator = listener
+    content {
+      name                = listener.value.certificate_name
+      key_vault_secret_id = listener.value.certificate_secret_id
+    }
   }
 
   ssl_policy {
@@ -153,81 +169,119 @@ resource "azurerm_application_gateway" "employee" {
     policy_name = "AppGwSslPolicy20220101S"
   }
 
-  http_listener {
-    name                           = "employee-private"
-    frontend_ip_configuration_name = "employee-private"
-    frontend_port_name             = "https"
-    host_name                      = var.listener.hostname
-    protocol                       = "Https"
-    ssl_certificate_name           = "employee-listener"
-    require_sni                    = true
-    firewall_policy_id             = azurerm_web_application_firewall_policy.employee.id
-  }
-
-  backend_address_pool {
-    name  = "regional-apim"
-    fqdns = [var.apim.hostname]
-  }
-
-  backend_http_settings {
-    name                                 = "apim-https"
-    protocol                             = "Https"
-    port                                 = 443
-    cookie_based_affinity                = "Disabled"
-    host_name                            = var.apim.hostname
-    sni_name                             = var.apim.hostname
-    sni_validation_enabled               = true
-    certificate_chain_validation_enabled = true
-    probe_name                           = "apim-status"
-    request_timeout                      = var.apim.request_timeout_seconds
-  }
-
-  probe {
-    name                = "apim-status"
-    protocol            = "Https"
-    host                = var.apim.hostname
-    path                = "/status-0123456789abcdef"
-    interval            = 30
-    timeout             = 10
-    unhealthy_threshold = 3
-
-    match {
-      status_code = ["200"]
+  dynamic "http_listener" {
+    for_each = local.listener_configurations
+    iterator = listener
+    content {
+      name                           = listener.value.listener_name
+      frontend_ip_configuration_name = listener.value.frontend_name
+      frontend_port_name             = "https"
+      host_name                      = listener.value.hostname
+      protocol                       = "Https"
+      ssl_certificate_name           = listener.value.certificate_name
+      require_sni                    = true
+      firewall_policy_id             = listener.value.policy_id
     }
   }
 
-  rewrite_rule_set {
-    name = "employee-forwarding"
+  dynamic "backend_address_pool" {
+    for_each = local.listener_configurations
+    iterator = listener
+    content {
+      name  = listener.value.pool_name
+      fqdns = [listener.value.apim_hostname]
+    }
+  }
 
-    rewrite_rule {
-      name          = "employee-request-context"
-      rule_sequence = 100
+  dynamic "backend_http_settings" {
+    for_each = local.listener_configurations
+    iterator = listener
+    content {
+      name                                 = listener.value.settings_name
+      protocol                             = "Https"
+      port                                 = 443
+      cookie_based_affinity                = "Disabled"
+      host_name                            = listener.value.apim_hostname
+      sni_name                             = listener.value.apim_hostname
+      sni_validation_enabled               = true
+      certificate_chain_validation_enabled = true
+      probe_name                           = listener.value.probe_name
+      request_timeout                      = var.apim.request_timeout_seconds
+    }
+  }
 
-      request_header_configuration {
-        header_name  = "X-Forwarded-For"
-        header_value = "{var_client_ip}"
-      }
+  dynamic "probe" {
+    for_each = local.listener_configurations
+    iterator = listener
+    content {
+      name                = listener.value.probe_name
+      protocol            = "Https"
+      host                = listener.value.apim_hostname
+      path                = "/status-0123456789abcdef"
+      interval            = 30
+      timeout             = 10
+      unhealthy_threshold = 3
 
-      request_header_configuration {
-        header_name  = "X-Forwarded-Host"
-        header_value = var.listener.hostname
-      }
-
-      request_header_configuration {
-        header_name  = "X-Forwarded-Proto"
-        header_value = "https"
+      match {
+        status_code = ["200"]
       }
     }
   }
 
-  request_routing_rule {
-    name                       = "employee-to-regional-apim"
-    rule_type                  = "Basic"
-    priority                   = 100
-    http_listener_name         = "employee-private"
-    rewrite_rule_set_name      = "employee-forwarding"
-    backend_address_pool_name  = "regional-apim"
-    backend_http_settings_name = "apim-https"
+  dynamic "rewrite_rule_set" {
+    for_each = local.listener_configurations
+    iterator = listener
+    content {
+      name = "${listener.key}-forwarding"
+
+      rewrite_rule {
+        name          = "${listener.key}-request-context"
+        rule_sequence = 100
+
+        request_header_configuration {
+          header_name  = "X-Forwarded-For"
+          header_value = "{var_client_ip}"
+        }
+
+        request_header_configuration {
+          header_name  = "X-Forwarded-Host"
+          header_value = listener.value.hostname
+        }
+
+        request_header_configuration {
+          header_name  = "X-Forwarded-Proto"
+          header_value = "https"
+        }
+      }
+    }
+  }
+
+  dynamic "request_routing_rule" {
+    for_each = local.listener_configurations
+    iterator = listener
+    content {
+      name                       = listener.value.route_name
+      rule_type                  = "Basic"
+      priority                   = listener.value.priority
+      http_listener_name         = listener.value.listener_name
+      rewrite_rule_set_name      = "${listener.key}-forwarding"
+      backend_address_pool_name  = listener.value.pool_name
+      backend_http_settings_name = listener.value.settings_name
+    }
+  }
+
+  depends_on = [data.azapi_resource.external_frontend, data.azapi_resource.external_apim]
+
+  lifecycle {
+    precondition {
+      condition = (
+        length(distinct(local.listener_hosts)) == length(local.listener_hosts) &&
+        length(distinct(local.apim_hosts)) == length(local.apim_hosts) &&
+        (var.external == null ? true :
+        split("/", lower(var.external.public_ip_id))[2] == split("/", lower(var.deployment.subnet_id))[2])
+      )
+      error_message = "Each audience needs a distinct listener hostname and APIM origin. The public IPv4 resource must belong to the gateway subscription."
+    }
   }
 }
 

@@ -1,12 +1,13 @@
 # Regional employee ingress
 
-This Terraform module adds a private HTTPS Application Gateway v2 listener in front of a regional Standard v2 APIM gateway. Start by comparing the module's controls against the existing enterprise edge. The first disposable use is the employee listener on the separately budgeted `edge-waf` profile. Partner and public listeners require separate reviewed policies and routes.
+This Terraform module adds a private HTTPS Application Gateway v2 listener in front of a regional Standard v2 APIM gateway. Start by comparing the module's controls against the existing enterprise edge. The first disposable use is the employee listener on the separately budgeted `edge-waf` profile. Partner and public are optional listeners on the same gateway, each with a separate policy and APIM origin.
 
 | Input | Binding |
 |---|---|
 | `deployment` | Regional group and tags, an existing dedicated subnet delegated to `Microsoft.Network/applicationGateways`, a reserved private frontend IP in that subnet and an approved Log Analytics workspace. |
 | `listener` | An exact employee DNS name covered by the certificate, an existing user-assigned identity, and a versionless Key Vault certificate secret URI. The certificate and its private key stay in the vault. |
 | `apim` | The exact default `.azure-api.net` hostname and the route's request timeout. The configured resolver must return the gateway private endpoint IP from the Application Gateway subnet. |
+| `external` | Optional existing public IPv4 ARM ID and one or both audience entries. Each entry has the listener hostname, versionless certificate URI, APIM ARM ID, private endpoint ARM ID, and partner source CIDRs where applicable. |
 
 The caller owns the network, DNS record, certificate lifecycle, scope approvals and the budget foundation. Require the private Application Gateway feature to read back as registered. Confirm that the identity can retrieve the certificate from the approved vault network path and that the WAF access and firewall logs may enter the chosen workspace. Reserve the frontend IP in the dedicated subnet and use the enterprise DNS workflow to point the employee hostname to it. [Private Application Gateway prerequisites](https://learn.microsoft.com/en-us/azure/application-gateway/application-gateway-private-deployment) · [Application Gateway Key Vault integration](https://learn.microsoft.com/en-us/azure/application-gateway/key-vault-certs)
 
@@ -35,6 +36,22 @@ The Basic routing rule attaches one unconditional rewrite to the employee listen
 
 The control phase of `scripts/verify_edge_lab.py` checks the live ARM attachment, the three exact rewrite values, and the linked APIM TLS origin and health probe. Its summary distinguishes configuration readback from a runtime header observation. The [disposable runtime harness](../../lab/network/README.md#verify-the-employee-edge) sends a clean read and a second read with synthetic forwarded headers. APIM returns an equality flag and the receipt verifier joins each result to a distinct APIM request ID and the WAF access row, including the independently reported immediate peer. The live proof remains open.
 
+## Partner and public listeners
+
+The [architecture diagram](../../../diagrams/milestones/M04.02-ingress-audiences.png) uses audience labels for ingress populations. Configure the actual Entra token audience in each API policy.
+
+The employee lab omits `external` and preserves its existing private-only scope. For an approved external rollout, the same WAF can host both external listeners behind one existing Standard static IPv4 address. The module reads that frontend and each exact APIM origin using AzAPI before planning the attachment. It requires the frontend in the gateway subscription and region, disabled public gateway access on the external APIM services, and the named approved private endpoint. Verify privately resolved DNS, effective routes and backend health from the gateway subnet during rollout. [Shared IPv4 listeners and subnet NSGs](https://learn.microsoft.com/en-us/azure/application-gateway/configuration-frontend-ip) · [APIM ARM readback](https://learn.microsoft.com/en-us/rest/api/apimanagement/api-management-service/get?view=rest-apimanagement-2024-05-01)
+
+| Audience | Listener and policy | Origin and identity |
+| --- | --- | --- |
+| Employee | Exact private HTTPS listener, TLS with SNI, employee WAF policy in Prevention. | Existing employee private APIM gateway. |
+| Partner | Exact public-facing HTTPS listener, independent Prevention policy, and a `RemoteAddr` rule that blocks sources outside the approved IPv4 CIDRs. Allowed sources continue through the managed rules. | Dedicated private APIM origin with partner caller and API-level authorization. The CIDRs describe Application Gateway's immediate network peers. |
+| Public API | Separate exact HTTPS listener on the same public IPv4, independent Prevention policy, and managed inspection. | Dedicated private APIM origin that serves approved public-facing APIs. APIM owns token validation and endpoint authorization for protected operations. |
+
+The Terraform binds distinct hostnames and APIM origins to avoid making the employee API inventory reachable through an external listener. This design reuses existing external origins where available. Provision or select those origins through a separately scoped, cost-reviewed rollout if the platform lacks them. The module adds no APIM instance, public IP, DNS record or second WAF. Direct web sign-in and its session callbacks use the separate [web publishing route](../../../docs/publishing-standard.md#render-and-verify-a-disabled-web-route). [WAF policy precedence and custom rules](https://learn.microsoft.com/en-us/azure/web-application-firewall/ag/custom-waf-rules-overview)
+
+Before publishing DNS, verify consent and endpoint policy for the approved partner and public API scopes and run a restricted canary against each exact listener. Compare DNS, certificate SAN and versionless renewal, listener WAF association, WAF access result, and exact APIM origin event. Include an approved partner client, an outside-range partner attempt that receives a WAF denial before APIM, a valid public API invocation, and cross-audience attempts that verify the intended denial and origin boundaries. If reusing a gateway, update its owning Terraform state. Roll back the audience's DNS and reviewed listener/policy configuration together and recheck the employee path. [Synthetic Terraform input and mocked cases](tests/external.tftest.hcl)
+
 ## Apply to the Stryker baseline
 
 | Existing Terraform | Adoption change |
@@ -51,7 +68,7 @@ The control phase of `scripts/verify_edge_lab.py` checks the live ARM attachment
 4. Run the authorized API and [transport probe](../../../docs/transport-proof.md) through the employee listener. Preserve the matched WAF access event, APIM request ID, runtime outcome, and the server cancellation control. The disposable root explicitly enables the synthetic header block. Use the [employee edge verifier](../../lab/network/README.md#verify-the-employee-edge) to join the denied access and firewall events and confirm absence of backend forwarding. The reusable module defaults to leaving the lab rule disabled. Run certificate renewal and check the deployed certificate fingerprint independently of the secret reference.
 5. Export the approved evidence, remove the temporary DNS record by its owner workflow, and tear down the edge and its disposable dependencies. Verify the resource group contents and Terraform state.
 
-The module and disposable root are locally validated. Applied controls and partner/public listener evidence remain open. Use the existing Standard v2 network runbook for M04.03 without introducing an additional WAF meter.
+The module and disposable root are locally validated. Applied controls and partner/public runtime evidence remain open. Use the existing Standard v2 network runbook for M04.03 without introducing an additional WAF meter.
 
 ## Quote the private WAF slice
 
@@ -66,4 +83,4 @@ python3 scripts/campaign_cost.py --out "$PRIVATE_COST_RECEIPT" \
   --next-estimate-usd "$(jq -er .estimate_usd "$PRIVATE_EDGE_ESTIMATE")"
 ```
 
-The quote selects the regional WAF v2 fixed and capacity meters. It prices at least 10 capacity units per hour for the one configured instance. Use `--capacity-units` for a higher reviewed load. The module has no public IP. A December 20 two-hour East US example priced WAF at **$1.01** and the complete illustrative run at **$11.54**, including $1 each for certificates and incremental diagnostics pending owner pricing. The campaign had **$0.05** of room. The guarded edge stage requires an independent `edge-waf` reservation that fits the active campaign limit. [Application Gateway capacity billing](https://learn.microsoft.com/en-us/azure/application-gateway/understanding-pricing#capacity-units-related-to-instance-count)
+The quote selects the regional WAF v2 fixed and capacity meters. It prices at least 10 capacity units per hour for the one configured instance. Use `--capacity-units` for a higher reviewed load. The employee lab profile has no public IP. A December 20 two-hour East US example priced WAF at **$1.01** and the complete illustrative run at **$11.54**, including $1 each for certificates and incremental diagnostics pending owner pricing. The campaign had **$0.05** of room. The guarded edge stage requires an independent `edge-waf` reservation that fits the active campaign limit. [Application Gateway capacity billing](https://learn.microsoft.com/en-us/azure/application-gateway/understanding-pricing#capacity-units-related-to-instance-count)
