@@ -82,6 +82,30 @@ python3 scripts/verify_transport_runtime.py --probe "$PRIVATE_EVIDENCE/transport
 
 The [sequence diagram](../diagrams/milestones/M04.06-stream-correlation.png) shows the two request identifiers and the three stream outcomes validated by this proof.
 
+For the disposable Developer path, the [two-phase Azure collector](../infra/lab/transport/README.md#sequence-the-short-cloud-run) binds the ARM policy and diagnostics before the probe. It compares a second readback before querying the two log sources. It uses the run's exact resources, attempt IDs and UTC window and exports only the fields used by the verifier. The policy readback applies to the self-contained operation in this fixture. The manual instructions below also describe the separate private edge path.
+
+[Azure service and trust-boundary diagram](../diagrams/milestones/M04.06-transport-evidence-collector.png)
+
+| Hop | Identity or evidence boundary | Fields pinned to the run |
+|---|---|---|
+| 1 · Collector to Azure Resource Manager | Lab operator with Azure resource read access | Operation ARM ID, active API revision, policy XML, effective diagnostics, Azure Monitor workspace |
+| 2 · Client to APIM | Entra access token for the transport API, delegated `Transport.Probe` scope, approved OAuth client | JSON-RPC `id` and returned `X-MCP-Request-Id` |
+| 3 · APIM to Container Apps | APIM managed identity with `Gateway.Forward`, independently validated caller token | APIM-generated `X-Transport-Gateway-Request-Id` and expected caller audience |
+| 4 · Container Apps to Azure Monitor | Diagnostic connection on the run's managed environment | `request_id`, `gateway_request_id`, terminal outcome |
+| 5 · Collector to Azure Monitor | Lab operator with query access on the bound workspace | APIM `CorrelationId`, operation, revision, HTTP outcome and the matching runtime event |
+
+Illustrative runtime projection for a disconnected stream. The collector joins the two identifiers with the probe receipt and APIM log entry.
+
+```json
+{
+  "event": "transport_probe_terminal",
+  "request_id": "51ad572589e84266944df9a3415c0767",
+  "gateway_request_id": "bc452ea0-f3a6-4191-bb8a-636d60856fe5",
+  "outcome": "stream_closed_before_result"
+}
+```
+
+
 On the isolated streaming operation, place these policies in the corresponding sections of the effective policy. The existing gateway identity policy supplies the separately signed workload token. APIM replaces both correlation header values with its own request ID. The Container Apps fixture validates the gateway token before using the private header and logs only the JSON-RPC request ID, gateway request ID and terminal outcome.
 
 ```xml

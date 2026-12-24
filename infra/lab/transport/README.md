@@ -25,12 +25,19 @@ Before starting, build the container locally and prepare the timing targets and 
      --plan-sha256 "$REVIEWED_TRANSPORT_PLAN_SHA"
    ```
 
-4. The live probe reads the approved metadata route, checks that unauthenticated direct origin access returns 403, and measures the three actual streaming requests. It keeps the access token in memory. Collect the APIM and runtime projections using the [correlation runbook](../../../docs/transport-proof.md#join-the-client-apim-and-runtime).
+4. Use a new evidence directory under private storage. Before the probe, the collector reads the exact active operation and diagnostics through ARM and verifies unbuffered forwarding and metadata-only logging. After the probe, use the same evidence directory to check for configuration drift and query Azure Monitor. The probe keeps the token in memory, checks the discovery route and requires an unauthenticated direct-origin 403.
 
    ```bash
+   python3 scripts/collect_transport_path.py configuration --run "$RUN" \
+     --out "$PRIVATE_TRANSPORT_COLLECTION"
    python3 scripts/transport_live.py --run "$RUN" --as-subject A \
      --timing-targets "$PRIVATE_TIMING_TARGETS" --out "$PRIVATE_EVIDENCE/transport-probe.json"
+   python3 scripts/collect_transport_path.py logs --run "$RUN" \
+     --out "$PRIVATE_TRANSPORT_COLLECTION" --probe "$PRIVATE_EVIDENCE/transport-probe.json" \
+     --timing-targets "$PRIVATE_TIMING_TARGETS" --reviewed-timing-sha256 "$REVIEWED_TIMING_SHA" --polls 5
    ```
+
+   Each collection attempt that finds the six source rows gets a new private `logs-*` directory. The script prints the path to `path-verified.json` only after matching the three gateway request IDs to the three runtime outcomes and checking the approved timing targets. If ingestion is delayed, rerun only the `logs` command within the approved lease using the original probe receipt. [Correlation fields and manual collection](../../../docs/transport-proof.md#join-the-client-apim-and-runtime)
 
 5. Preserve the evidence and invoke scoped cleanup on success or failure. The reviewed transport root is destroyed before the gateway, runtime foundation and Entra app. Confirm group absence and empty Terraform state before starting the next batch.
 

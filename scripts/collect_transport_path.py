@@ -1,0 +1,283 @@
+"""Collect and verify ARM and Log Analytics evidence for the disposable Developer streaming proof."""
+
+import argparse
+from datetime import timedelta
+from pathlib import Path
+import re
+import time
+from uuid import uuid4
+from xml.etree import ElementTree
+
+from lab_cost import timestamp
+from protected_stage import TRANSPORT_STAGE, cloud_preflight, cost_check, outputs
+from scenario import RUNS, az, checkpoint_once, digest, guid, rg_scope, run_lock, run_tags, utc
+from verify_sse_path import load_private, verify as verify_sse
+from verify_transport_path import ATTEMPTS, INPUTS, LOG_DELAY, require, verify as verify_path
+
+
+def targets(manifest):
+    scope, run = rg_scope(manifest), manifest["run"]
+    gateway = f"{scope}/providers/Microsoft.ApiManagement/service/{run}-apim"
+    api = gateway + "/apis/transport"
+    return {
+        "gateway": gateway, "api": api, "operation": api + "/operations/invoke",
+        "app": f"{scope}/providers/Microsoft.App/containerApps/{run}-transport",
+        "environment": f"{scope}/providers/Microsoft.App/managedEnvironments/{run}-apps",
+        "workspace": f"{scope}/providers/Microsoft.OperationalInsights/workspaces/{run}-logs",
+        "gateway_diagnostic": gateway + "/providers/Microsoft.Insights/diagnosticSettings/protected-read",
+        "url": f"https://{run}-apim.azure-api.net/transport/mcp",
+    }
+
+
+def fetch_arm(manifest, identifier, api_version, *, query="", fetch=az):
+    url = f"https://management.azure.com{identifier}?api-version={api_version}{query}"
+    item = fetch(manifest, "rest", "--method", "get", "--url", url)
+    if "id" in item:
+        require(item["id"].rstrip("/").lower() == identifier.lower(), "Azure returned a different ARM resource")
+    return item
+
+
+def diagnostic_set(manifest, scope, fetch):
+    data = fetch_arm(manifest, scope + "/diagnostics", "2024-05-01", fetch=fetch)
+    require(not data.get("nextLink") and isinstance(data["value"], list) and len(data["value"]) <= 12,
+            "diagnostics inventory is incomplete")
+    result = {}
+    for item in data["value"]:
+        name = item["name"].lower()
+        expected = f"{scope}/diagnostics/{name}"
+        require(re.fullmatch(r"[a-z0-9_.-]{1,80}", name) and name not in result
+                and item["id"].lower() == expected.lower(), "unexpected diagnostics resource")
+        result[name] = item
+    return result
+
+
+def capture(manifest, deployed, *, fetch=az):
+    ids = targets(manifest)
+    require(deployed["gateway_id"].lower() == ids["gateway"].lower()
+            and deployed["api_id"].lower() == ids["api"].lower()
+            and deployed["runtime_id"].lower() == ids["app"].lower()
+            and deployed["url"] == ids["url"] and deployed["operation"] == "invoke",
+            "Terraform outputs differ from the reviewed disposable transport lane")
+
+    def read_id(key, version="2024-05-01"):
+        item = fetch_arm(manifest, ids[key], version, fetch=fetch)
+        require(item["id"].lower() == ids[key].lower(), "a scoped resource readback is missing its ARM ID")
+        return item
+
+    gateway = read_id("gateway")
+    api = read_id("api")
+    operation = read_id("operation")
+    app = read_id("app", "2025-01-01")
+    environment = read_id("environment", "2025-01-01")
+    workspace = read_id("workspace", "2023-09-01")
+    require(all(gateway["tags"].get(key) == expected and app["tags"].get(key) == expected
+                and environment["tags"].get(key) == expected and workspace["tags"].get(key) == expected
+                for key, expected in run_tags(manifest).items()), "runtime or telemetry resource is outside the run")
+    require(gateway["sku"]["name"] == "Developer" and gateway["properties"]["gatewayUrl"].rstrip("/") == ids["url"].removesuffix("/transport/mcp")
+            and api["properties"]["apiRevision"] == "1" and api["properties"]["path"] == "transport"
+            and api["properties"]["isCurrent"] is True
+            and operation["properties"]["method"] == "POST" and operation["properties"]["urlTemplate"] == "/mcp",
+            "APIM readback is not the exact active Developer operation")
+    app_props = app["properties"]
+    ingress = app_props["configuration"]["ingress"]
+    require((app_props.get("environmentId") or app_props.get("managedEnvironmentId", "")).lower()
+            == ids["environment"].lower() and "https://" + ingress["fqdn"] == deployed["origin"],
+            "Container Apps origin or managed environment differs from deployment")
+    customer = guid(workspace["properties"]["customerId"])
+    env_logs = environment["properties"]["appLogsConfiguration"]
+    monitor = read_id("gateway_diagnostic", "2021-05-01-preview")["properties"]
+    require(env_logs["destination"] == "log-analytics"
+            and guid(env_logs["logAnalyticsConfiguration"]["customerId"]) == customer
+            and monitor["workspaceId"].lower() == ids["workspace"].lower()
+            and monitor["logAnalyticsDestinationType"] == "Dedicated"
+            and any(row.get("category") == "GatewayLogs" and row.get("enabled") is True for row in monitor["logs"]),
+            "gateway and workload logs are not configured for the same approved workspace")
+    raw_policy = fetch_arm(manifest, ids["operation"] + "/policies/policy", "2024-05-01",
+                           query="&format=rawxml", fetch=fetch)
+    require(raw_policy["id"].lower() == (ids["operation"] + "/policies/policy").lower()
+            and raw_policy["properties"]["format"] in {"rawxml", "xml"}, "unexpected operation policy readback")
+    policy = raw_policy["properties"]["value"]
+    global_rules = diagnostic_set(manifest, ids["gateway"], fetch)
+    api_rules = diagnostic_set(manifest, ids["api"], fetch)
+    effective = []
+    for _, item in sorted((global_rules | api_rules).items()):
+        props = item["properties"]
+        effective.append({"id": item["id"], "properties": {
+            leg: {side: {"body": {"bytes": props.get(leg, {}).get(side, {}).get("body", {}).get("bytes", 0)}}
+                  for side in ("request", "response")} for leg in ("frontend", "backend")
+        }})
+    require(effective, "transport API has no diagnostics readback")
+    route = {
+        "api_id": ids["api"], "operation": "invoke", "transports": ["streamable-http-json", "streamable-http-sse"],
+        "hops": [{"kind": "api_management", "resource_id": ids["gateway"]},
+                 {"kind": "runtime", "resource_id": ids["app"]}],
+        "effective_diagnostic_ids": [row["id"] for row in effective],
+    }
+    row = route | {
+        "source_ref": raw_policy["id"], "policy_scope": ids["operation"],
+        "apim": {"id": gateway["id"], "sku": gateway["sku"], "properties": {
+            key: gateway["properties"][key] for key in ("provisioningState", "gatewayUrl")
+        }},
+        "effective_policy_xml": policy, "diagnostics": effective,
+    }
+    return {"ids": ids, "workspace_customer_id": customer, "route": route, "row": row}
+
+
+def save_configuration(folder, manifest, readback, started):
+    finished = utc()
+    binding = {"run": manifest["run"], "tenant_id": manifest["tenant_id"], "routes": [readback["route"]]}
+    binding_file = folder / "configuration-binding.json"
+    checkpoint_once(binding_file, binding)
+    binding_sha = digest(binding_file)
+    packet = {
+        "run": manifest["run"], "tenant_id": manifest["tenant_id"], "binding_sha256": binding_sha,
+        "source_mode": "owner_projection", "starts_utc": started.isoformat(), "ends_utc": finished.isoformat(),
+        "routes": [readback["row"] | {"observed_utc": finished.isoformat()}],
+    }
+    checked = verify_sse(binding, binding_sha, packet, finished)
+    packet_file = folder / "configuration-packet.json"
+    checkpoint_once(packet_file, packet)
+    result_file = folder / "configuration.json"
+    checkpoint_once(result_file, checked | {"packet_sha256": digest(packet_file)})
+    checkpoint_once(folder / "capture.json", readback | {
+        "configuration_hashes": {path.name: digest(path) for path in (binding_file, packet_file, result_file)}
+    })
+
+
+def probe_ids(probe, manifest, ids, now):
+    start, end = (timestamp(probe[key]) for key in ("started_utc", "finished_utc"))
+    rpc = [probe[case]["request_id"] for case in ATTEMPTS]
+    gateway = [guid(probe[case]["gateway_request_id"]) for case in ATTEMPTS]
+    require(probe["run"] == manifest["run"] and probe["url"] == ids["url"] and probe["fixture_scope"] == "remote"
+            and probe["resource_metadata_verified"] is True and probe["direct_unauthenticated_status"] == 403
+            and timedelta() < end - start <= timedelta(hours=1) and timedelta() <= now - end <= timedelta(hours=4)
+            and len(set(gateway)) == len(set(rpc)) == 3 and all(re.fullmatch(r"[0-9a-f]{32}", key) for key in rpc),
+            "probe receipt is not the approved stream and discovery test")
+    return start, end + LOG_DELAY, rpc, gateway
+
+
+def statements(ids, app_name, start, end, rpc, gateway):
+    bounds = f"TimeGenerated between (datetime({start.isoformat()}) .. datetime({end.isoformat()}))"
+    rpc_array = ", ".join(f"'{key}'" for key in rpc)
+    gateway_array = ", ".join(f"'{key}'" for key in gateway)
+    return {
+        "gateway": f"""ApiManagementGatewayLogs
+| where {bounds} and _ResourceId =~ '{ids["gateway"]}'
+| where tolower(CorrelationId) in ({gateway_array})
+| project gateway_request_id=tolower(CorrelationId), resource_id=_ResourceId, api_id=ApiId,
+  operation=OperationId, api_revision=ApiRevision, method=Method, url=Url, event_utc=TimeGenerated,
+  response_status=ResponseCode, backend_status=BackendResponseCode
+| take 4""",
+        "runtime": rf"""ContainerAppConsoleLogs_CL
+| where {bounds} and ContainerAppName_s =~ '{app_name}'
+| where _ResourceId in~ ('{ids["app"]}', '{ids["environment"]}')
+| extend d=parse_json(extract(@"(\{{.*\}})$", 1, Log_s))
+| where d.event == 'transport_probe_terminal' and tostring(d.request_id) in ({rpc_array})
+| project app=ContainerAppName_s, resource_id=_ResourceId, event_utc=TimeGenerated,
+  event=tostring(d.event), request_id=tostring(d.request_id), outcome=tostring(d.outcome),
+  gateway_request_id=tostring(d.gateway_request_id)
+| take 4""",
+    }
+
+
+def poll_logs(manifest, readback, probe, *, attempts, pause=time.sleep, fetch=az):
+    ids = readback["ids"]
+    start, end, rpc, gateway = probe_ids(probe, manifest, ids, utc())
+    app_name = manifest["run"] + "-transport"
+    queries = statements(ids, app_name, start, end, rpc, gateway)
+    expected = {"gateway": ("gateway_request_id", set(gateway)), "runtime": ("request_id", set(rpc))}
+    rows = {"gateway": [], "runtime": []}
+    for poll in range(attempts):
+        for source, query in queries.items():
+            rows[source] = fetch(manifest, "monitor", "log-analytics", "query", "-w", readback["workspace_customer_id"],
+                                 "--analytics-query", query, "--timespan", "P1D")
+            field, ids_for_source = expected[source]
+            actual = [row[field] for row in rows[source]]
+            require(len(actual) == len(set(actual)) and set(actual) <= ids_for_source,
+                    "an exact case has ambiguous or out-of-scope log rows")
+        if all(len(result) == 3 for result in rows.values()):
+            return rows
+        if poll < attempts - 1:
+            pause(15)
+    raise ValueError("gateway or runtime logs are still incomplete")
+
+
+def finish(folder, manifest, recaptured, probe_file, timing_file, reviewed_timing_sha, polls):
+    capture_file = folder / "capture.json"
+    before, _ = load_private(capture_file)
+    require({key: value for key, value in before.items() if key != "configuration_hashes"} == recaptured,
+            "route, policy, diagnostics or workspace changed between readbacks")
+    configuration_hashes = before["configuration_hashes"]
+    require(set(configuration_hashes) == {"configuration.json", "configuration-binding.json", "configuration-packet.json"}
+            and all(digest(folder / name) == checksum for name, checksum in configuration_hashes.items()),
+            "prior configuration evidence has changed")
+    probe, probe_sha = load_private(probe_file)
+    timing, timing_sha = load_private(timing_file)
+    require(timing_sha == reviewed_timing_sha, "timing targets differ from the approved file")
+    config, config_sha = load_private(folder / "configuration.json")
+    binding, binding_sha = load_private(folder / "configuration-binding.json")
+    rows = poll_logs(manifest, recaptured, probe, attempts=polls)
+    runtime_id, = {row["resource_id"].lower() for row in rows["runtime"]}
+    path_binding = {
+        "run": manifest["run"], "tenant_id": manifest["tenant_id"], "source_mode": "owner_projection",
+        "api_id": recaptured["ids"]["api"], "operation": "invoke", "api_revision": "1",
+        "app": manifest["run"] + "-transport", "runtime_app_id": recaptured["ids"]["app"],
+        "runtime_log_resource_id": runtime_id, "url": recaptured["ids"]["url"], "gateway_url": recaptured["ids"]["url"],
+    }
+    attempt_folder = folder / f"logs-{uuid4().hex}"
+    attempt_folder.mkdir(mode=0o700)
+    for source, result in rows.items():
+        checkpoint_once(attempt_folder / f"{source}.json", result)
+    source_hashes = {"probe": probe_sha, "timing": timing_sha, "configuration": config_sha,
+                     "configuration_binding": binding_sha}
+    source_hashes.update({source: digest(attempt_folder / f"{source}.json") for source in rows})
+    require(set(source_hashes) == set(INPUTS), "incomplete path evidence hash set")
+    path_binding["source_sha256"] = source_hashes
+    checkpoint_once(attempt_folder / "path-binding.json", path_binding)
+    verified = verify_path(path_binding, rows | {"probe": probe, "timing": timing, "configuration": config,
+                                                 "configuration_binding": binding}, binding_sha)
+    receipt = attempt_folder / "path-verified.json"
+    checkpoint_once(receipt, verified | {"binding_sha256": digest(attempt_folder / "path-binding.json"),
+                                         "source_sha256": source_hashes, "azure_readback_performed": True})
+    return receipt
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("phase", choices=("configuration", "logs"))
+    parser.add_argument("--run", required=True)
+    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--probe", type=Path)
+    parser.add_argument("--timing-targets", type=Path)
+    parser.add_argument("--reviewed-timing-sha256")
+    parser.add_argument("--polls", type=int, default=5)
+    args = parser.parse_args()
+    if not re.fullmatch(r"eg-[a-f0-9]{12}", args.run) or not 1 <= args.polls <= 12:
+        parser.error("use the bound run alias and one to twelve log polls")
+    if args.phase == "logs" and not (args.probe and args.timing_targets
+                                     and re.fullmatch(r"[0-9a-f]{64}", args.reviewed_timing_sha256 or "")):
+        parser.error("the logs phase requires the probe and independently reviewed timing targets")
+    try:
+        directory = RUNS / args.run
+        with run_lock(directory):
+            binding, _ = load_private(directory / "binding.json")
+            require(binding["run"] == args.run and not (directory / "cleanup.json").exists(),
+                    "run is outside its approved live scope")
+            cost_check(directory, binding)
+            cloud_preflight(binding)
+            started = utc()
+            readback = capture(binding, outputs(directory, TRANSPORT_STAGE)["transport"])
+            if args.phase == "configuration":
+                args.out.mkdir(mode=0o700)
+                save_configuration(args.out, binding, readback, started)
+                result = args.out / "configuration.json"
+            else:
+                result = finish(args.out, binding, readback, args.probe, args.timing_targets,
+                                args.reviewed_timing_sha256, args.polls)
+        print(result)
+    except (OSError, KeyError, TypeError, ValueError, AttributeError, ElementTree.ParseError) as error:
+        parser.exit(2, f"Transport evidence collection stopped: {error}. Check the private run before teardown.\n")
+
+
+if __name__ == "__main__":
+    main()
