@@ -395,6 +395,7 @@ Run `python3 scripts/catalog_fixture.py --run "$RUN"` against the applied Free f
 
   - [x] Add the two-phase Azure evidence collector. Read the exact operation and diagnostics before the probe, reject configuration drift, retrieve metadata-only rows for the three exact attempts and verify their timing, revision and runtime cancellation. Rehearse immutable retries, duplicate detection and workspace scope rejection offline. [Collector commands and cleanup](infra/lab/transport/README.md#sequence-the-short-cloud-run) · [Architecture diagram](diagrams/milestones/M04.06-transport-evidence-collector.png)
 
+  - [x] Rehearse a 48-second SSE response locally and verify the independently selected timing limits. Run the short and extended Azure profiles with separate receipts and one authorized sign-in. [Extended timing profile](infra/lab/transport/README.md#sequence-the-short-cloud-run)
   - [x] Verify the run-scoped $25, $50 and $100 notifications and the signed Entra `Transport.Probe` token from the exact synthetic caller before the gateway apply.
   - [ ] Deploy the direct Developer-tier stream, collect exact ARM, client, APIM and runtime evidence, and verify teardown.
 

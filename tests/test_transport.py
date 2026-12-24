@@ -1,9 +1,10 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import ssl
 import sys
+from tempfile import TemporaryDirectory
 import threading
 import time
 import unittest
@@ -16,6 +17,8 @@ from services.transport_mcp.app import create_app, timed_response
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import transport
+import transport_live
+from scenario import checkpoint_once, read
 from verify_transport_runtime import verify as verify_runtime
 from verify_transport_runtime import verify_timing
 
@@ -207,6 +210,42 @@ class TransportTests(unittest.TestCase):
         with self.assertRaisesRegex(transport.ProbeError, "different resource metadata"):
             transport.verify(parts, "test", 4, .2, 1, 1, True,
                              expected_metadata="https://example.invalid/other-metadata")
+
+    def test_live_cli_reuses_one_authorized_login_for_two_timing_receipts(self):
+        run = "eg-123456789abc"
+        endpoint = {"url": f"https://{run}-apim.azure-api.net/transport/mcp",
+                    "metadata": f"https://{run}-apim.azure-api.net/transport/oauth-protected-resource/mcp",
+                    "origin": "https://synthetic.example.invalid"}
+        identity = {"transport": {"app_id": "app", "public_client": "client"}}
+        example = {"hold": 8000, "first_max": 8000, "gap_max": 6000, "timeout": 45000, "completion_max": 21000}
+        extended = example | {"hold": 24000, "gap_max": 14000, "timeout": 75000, "completion_max": 55000}
+        with TemporaryDirectory() as temporary:
+            runs = Path(temporary)
+            directory = runs / run
+            directory.mkdir(mode=0o700)
+            checkpoint_once(directory / "binding.json", {"run": run, "tenant_id": "tenant",
+                            "expires_at": (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()})
+            checkpoint_once(directory / "identity.inputs.json", {"subjects": {"A": "subject"}})
+            first_timing, second_timing = directory / "short.json", directory / "long.json"
+            first_result, second_result = directory / "short-result.json", directory / "long-result.json"
+            checkpoint_once(first_timing, example)
+            checkpoint_once(second_timing, extended)
+            argv = ["transport_live.py", "--run", run, "--as-subject", "A", "--timing-targets", str(first_timing),
+                    "--additional-profile", str(second_timing), str(second_result), "--out", str(first_result)]
+            with (patch.object(sys, "argv", argv), patch.object(transport_live, "RUNS", runs),
+                  patch.object(transport_live, "cost_check"), patch.object(transport_live, "cloud_preflight"),
+                  patch.object(transport_live, "outputs", side_effect=[identity, {"transport": endpoint},
+                                                                        {"transport": endpoint}]),
+                  patch.object(transport_live, "observe_metadata", return_value=True),
+                  patch.object(transport_live, "observe_origin_denial", return_value=True),
+                  patch.object(transport_live, "sign_in", return_value="synthetic") as login,
+                  patch.object(transport, "verify", return_value={}) as verify, patch("builtins.print")):
+                transport_live.main()
+            login.assert_called_once()
+            self.assertEqual([call.args[2:6] for call in verify.call_args_list],
+                             [(45.0, 8.0, 8.0, 6.0), (75.0, 24.0, 8.0, 14.0)])
+            self.assertEqual(read(first_result)["threshold_ms"]["hold"], 8000)
+            self.assertEqual(read(second_result)["threshold_ms"]["hold"], 24000)
 
     def test_https_uses_bundled_trust_when_python_has_no_system_bundle(self):
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)

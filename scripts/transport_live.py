@@ -50,11 +50,25 @@ def observe_origin_denial(origin, run):
         conn.close()
 
 
+def load_targets(path):
+    targets = unique_json(bounded_file(path, 65536, private=True))
+    names = set(TRANSPORT_THRESHOLDS) | {"completion_max"}
+    if set(targets) != names or any(type(value) is not int or not 0 < value <= 600000 for value in targets.values()):
+        raise ValueError("use reviewed timing targets in whole milliseconds")
+    hold, first, gap, timeout = (targets[key] / 1000 for key in TRANSPORT_THRESHOLDS)
+    if not (0.2 <= hold <= 120 and 2 * hold < timeout and first < timeout and gap < timeout
+            and targets["completion_max"] <= targets["timeout"]):
+        raise ValueError("inconsistent transport thresholds")
+    return targets
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run", required=True)
     parser.add_argument("--as-subject", choices=("A", "B"), required=True)
     parser.add_argument("--timing-targets", type=Path)
+    parser.add_argument("--additional-profile", type=Path, nargs=2, metavar=("TIMING_TARGETS", "RECEIPT"),
+                        help="run a second reviewed timing profile with the same verified credential")
     parser.add_argument("--identity-only", action="store_true",
                         help="Verify the delegated user before deploying APIM or the runtime")
     parser.add_argument("--identity-timeout", type=int, default=180, metavar="30..600",
@@ -67,17 +81,16 @@ def main():
         parser.error("use a 30 to 600 second identity timeout on the identity-only preflight")
     if (args.timing_targets is None) != args.identity_only:
         parser.error("reviewed timing targets are required for the live probe only")
+    if args.identity_only and args.additional_profile:
+        parser.error("an additional timing profile requires the live route")
     try:
-        targets = (unique_json(bounded_file(args.timing_targets, 65536, private=True))
-                   if args.timing_targets else None)
-        names = {"hold", "first_max", "gap_max", "timeout", "completion_max"}
-        if targets is not None:
-            if set(targets) != names or any(type(value) is not int or not 0 < value <= 600000 for value in targets.values()):
-                raise ValueError("use reviewed timing targets in whole milliseconds")
-            hold, first, gap, timeout = (targets[key] / 1000 for key in TRANSPORT_THRESHOLDS)
-            if not (0.2 <= hold <= 120 and 2 * hold < timeout and first < timeout and gap < timeout
-                    and targets["completion_max"] <= targets["timeout"]):
-                raise ValueError("inconsistent transport thresholds")
+        profiles = [] if args.identity_only else [(args.timing_targets, args.out)]
+        if args.additional_profile:
+            profiles.append(tuple(args.additional_profile))
+        destinations = {path.resolve() for _, path in profiles}
+        if len(destinations) != len(profiles) or any(path.exists() or path.is_symlink() for _, path in profiles):
+            raise ValueError("each timing profile needs a distinct new receipt path")
+        profiles = [(load_targets(path), destination) for path, destination in profiles]
         directory = RUNS / args.run
         with run_lock(directory):
             binding = unique_json(bounded_file(directory / "binding.json", 65536, private=True))
@@ -110,17 +123,23 @@ def main():
                 raise ValueError("run teardown already started")
             cost_check(directory, binding)
             cloud_preflight(binding)
-            if timestamp(binding["expires_at"]) - utc() < timedelta(seconds=5 * timeout + 120):
-                raise ValueError("the lease does not leave enough time for the probe and teardown")
+            max_probe_seconds = sum(5 * targets["timeout"] / 1000 for targets, _ in profiles)
+            if timestamp(binding["expires_at"]) - utc() < timedelta(seconds=max_probe_seconds + 120):
+                raise ValueError("the lease does not leave enough time for the probes and teardown")
             if outputs(directory, TRANSPORT_STAGE)["transport"] != endpoint:
                 raise ValueError("the deployed transport binding changed after sign-in")
-            receipt = transport.verify(transport.target(expected), credential, timeout, hold, first, gap,
-                                       True, require_gateway_id=True, expected_metadata=endpoint["metadata"])
-            checkpoint_once(args.out, receipt | {"threshold_ms": {key: targets[key] for key in TRANSPORT_THRESHOLDS},
-                                                 "fixture_scope": "remote", "run": args.run,
-                                                 "resource_metadata_verified": True, "direct_unauthenticated_status": 403,
-                                                 "observed_utc": utc().isoformat()})
-        print(args.out)
+            parts = transport.target(expected)
+            for targets, destination in profiles:
+                hold, first, gap, timeout = (targets[key] / 1000 for key in TRANSPORT_THRESHOLDS)
+                receipt = transport.verify(parts, credential, timeout, hold, first, gap,
+                                           True, require_gateway_id=True, expected_metadata=endpoint["metadata"])
+                checkpoint_once(destination, receipt | {
+                    "threshold_ms": {key: targets[key] for key in TRANSPORT_THRESHOLDS},
+                    "fixture_scope": "remote", "run": args.run,
+                    "resource_metadata_verified": True, "direct_unauthenticated_status": 403,
+                    "observed_utc": utc().isoformat(),
+                })
+                print(destination, flush=True)
     except (AttributeError, KeyError, OSError, TypeError, ValueError, RuntimeError, http.client.HTTPException) as error:
         parser.exit(2, f"Transport probe stopped ({type(error).__name__}). Check the private run receipts.\n")
 
