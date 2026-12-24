@@ -138,7 +138,34 @@ python3 scripts/http_release.py --handoff "$PRIVATE_HANDOFF" --reviewed-handoff-
 
 The [HTTP module](../infra/modules/http-api/README.md) orders the API, API-level 403 hold and operation children. The portable Terraform reviewer checks the exact three scoped resource definitions for the sample. The handoff also includes the reviewed team policy XML, API Center metadata for a REST asset and post-release invocation checks. Verify the effective authorization before publishing that asset in API Center. [API Center API resource](https://learn.microsoft.com/en-us/azure/templates/microsoft.apicenter/2024-03-01/services/workspaces/apis)
 
-The offline Service Desk rehearsal generated one operation from the team manifest, checked Terraform's resource dependency graph and verified the mocked plan. The tests refused a missing hold, an unapproved method and an extra role assignment. Live activation and the separate web route template remain open.
+The offline Service Desk rehearsal generated one operation from the team manifest, checked Terraform's resource dependency graph and verified the mocked plan. The tests refused a missing hold, an unapproved method and an extra role assignment. Live HTTP activation remains open.
+
+## Render and verify a disabled web route
+
+![Numbered browser, Entra ID, Front Door Premium and App Service flow with the mock route JSON](../diagrams/milestones/M03.02-staged-web-route.png)
+
+This profile stages a route on an existing **Azure Front Door Premium** endpoint. The private origin is an existing Azure App Service app. The platform registry pins the exact custom domain, origin group and WAF association. The app retains its Entra tenant, application registration, browser callback and required-authentication setting. For this profile, the registry expects App Service's forwarded-host handling to be `Standard` and the app token store disabled. [Front Door private origins](https://learn.microsoft.com/en-us/azure/frontdoor/private-link) · [App Service authentication behind Front Door](https://learn.microsoft.com/en-us/azure/app-service/overview-authentication-authorization#considerations-for-using-azure-front-door)
+
+Use a single app on the registered web-session domain so the reserved sign-in and callback paths go to its origin. A prefix such as `/portal` gets an exact path, a subtree and the three explicit session paths. The fixture keeps HTTPS forwarding, the custom domain, a disabled route and no cache configuration. Its proposed browser traffic bypasses APIM. Protected API calls require their own route and access decision.
+
+```sh
+umask 077
+MANIFEST=examples/team-onboarding/web-manifest.yaml
+REGISTRY=examples/team-onboarding/web-registry.yaml
+python3 scripts/publish.py plan "$MANIFEST" --registry "$REGISTRY" --out "$PRIVATE_PROMOTION"
+python3 scripts/publish.py render-web "$MANIFEST" --registry "$REGISTRY" --route portal \
+  --reviewed-plan-sha256 "$PROMOTION_SHA256" --out "$PRIVATE_HANDOFF"
+jq '.terraform_inputs' "$PRIVATE_HANDOFF" > "$ABS_PRIVATE_TFVARS"
+terraform -chdir=infra/modules/web-edge init -backend=false -input=false -lockfile=readonly
+terraform -chdir=infra/modules/web-edge test -test-directory=rehearsal \
+  -var-file="$ABS_PRIVATE_TFVARS" -json -verbose > "$PRIVATE_TEST_EVENTS"
+jq -s -e '[.[] | select(.type == "test_plan") | .test_plan] | if length == 1 then .[0] else error("expected one plan") end' \
+  "$PRIVATE_TEST_EVENTS" > "$PRIVATE_TERRAFORM_PLAN"
+python3 scripts/web_release.py --handoff "$PRIVATE_HANDOFF" --reviewed-handoff-sha256 "$HANDOFF_SHA256" \
+  --plan-json "$PRIVATE_TERRAFORM_PLAN" --out "$PRIVATE_PLAN_REVIEW"
+```
+
+The mocked Service Desk review verified exactly one disabled route and left App Service settings untouched. It refused a different origin group, shared callback hostname, mismatched callback, enabled cache, default endpoint linkage and extra resources. The handoff includes checks for effective WAF scope, private origin denial, actual sign-in and sign-out through the registered hostname and prefix, cookie isolation and separate API access. Live activation needs those owner-reviewed results.
 
 ## Render a managed-identity model route
 

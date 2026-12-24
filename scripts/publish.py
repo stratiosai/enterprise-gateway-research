@@ -330,7 +330,7 @@ def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=["validate", "plan", "diff", "withdraw", "verify-tools", "render-mcp",
-                                            "verify-submission", "render-http", "render-model"])
+                                            "verify-submission", "render-http", "render-model", "render-web"])
     parser.add_argument("manifest", type=Path)
     parser.add_argument("--phase", choices=["design", "promotion"], default="design")
     parser.add_argument("--registry", type=Path)
@@ -385,6 +385,14 @@ def main():
                 output_key = "retirement_intent"
             write_once(args.out, report)
             print(json.dumps({output_key: str(args.out), "sha256": digest(report), "deployment_performed": False}))
+        elif args.command == "render-web":
+            from web_release import render
+
+            if not all((args.route, args.reviewed_plan_sha256, args.out)) or args.policy:
+                raise ValueError("render-web requires a route, reviewed digest and output")
+            report = render(manifest, registry, result, args.reviewed_plan_sha256, args.route)
+            checkpoint_once(args.out, report)
+            print(json.dumps({"handoff": str(args.out), "sha256": digest(report), "deployment_performed": False}))
         elif args.command in {"render-http", "render-model"}:
             from http_release import render
 

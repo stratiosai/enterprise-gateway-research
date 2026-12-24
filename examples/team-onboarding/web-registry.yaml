@@ -1,0 +1,66 @@
+# Synthetic edge and App Service references for the staged web rehearsal.
+owners:
+  example-service-desk-team:
+    support_queue: service-desk-support
+    grant_owner: service-desk-data-owner
+    suspension_contact: service-desk-on-call
+    processing_regions:
+    - eastus
+    limits:
+      monthly_usd: 50
+      requests_per_minute: 12
+      concurrency: 2
+workspaces:
+  service-desk-lab-workspace:
+    owner: example-service-desk-team
+    region: eastus
+    max_retention_days: 30
+hosts:
+  service-desk-web.internal.example.com:
+    owner: example-service-desk-team
+    gateway: central
+    exposure:
+    - employee
+    transports:
+    - web-session
+    front_door_by_environment:
+      sandbox:
+        endpoint_id: /subscriptions/1762a4b0-0feb-55cc-ace1-4581c92486ea/resourceGroups/rg-edge-sandbox/providers/Microsoft.Cdn/profiles/enterprise-edge-sandbox/afdEndpoints/employee
+        domain_id: /subscriptions/1762a4b0-0feb-55cc-ace1-4581c92486ea/resourceGroups/rg-edge-sandbox/providers/Microsoft.Cdn/profiles/enterprise-edge-sandbox/customDomains/service-desk
+        security_policy_id: /subscriptions/1762a4b0-0feb-55cc-ace1-4581c92486ea/resourceGroups/rg-edge-sandbox/providers/Microsoft.Cdn/profiles/enterprise-edge-sandbox/securityPolicies/employee-waf
+        hostname: service-desk-web.internal.example.com
+        sku: Premium_AzureFrontDoor
+        tenant_id: 1762a4b0-0feb-55cc-ace1-4581c92486ea
+backends:
+  service-desk-web:
+    owner: example-service-desk-team
+    kind: web
+    regions:
+    - eastus
+    authorization:
+      mode: application-session
+      backend_permission: employee-session
+    front_door_by_environment:
+      sandbox:
+        origin_group: /subscriptions/1762a4b0-0feb-55cc-ace1-4581c92486ea/resourceGroups/rg-edge-sandbox/providers/Microsoft.Cdn/profiles/enterprise-edge-sandbox/originGroups/service-desk-private
+        application_id: /subscriptions/ca32b367-786e-4d49-ab9c-4a5a1af61342/resourceGroups/rg-web-sandbox/providers/Microsoft.Web/sites/service-desk-web
+        origin_host: service-desk-web.azurewebsites.net
+        origin_isolation: private-link
+        session:
+          provider: entra
+          tenant_id: 1762a4b0-0feb-55cc-ace1-4581c92486ea
+          application_client_id: 2679cb2d-765f-526a-aff2-df998871018b
+          redirect_uri: https://service-desk-web.internal.example.com/.auth/login/aad/callback
+          token_store_enabled: false
+          require_authentication: true
+          forward_proxy_convention: Standard
+routes:
+- service: service-desk
+  name: tools
+  host: service-desk.internal.example.com
+  path: /service-desk/mcp
+web_routes:
+  sandbox:
+    service-desk:
+      portal:
+        route_name: service-desk-portal

@@ -18,6 +18,7 @@ roots=(
   infra/modules/lab-budget
   infra/modules/log-retention
   infra/modules/regional-diagnostics
+  infra/modules/web-edge
   infra/security
   infra/security/defender-cloud
 )

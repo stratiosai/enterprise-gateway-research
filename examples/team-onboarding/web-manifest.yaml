@@ -1,0 +1,41 @@
+# Synthetic edge and App Service references for the staged web rehearsal.
+schema_version: 1
+service: service-desk
+owner: example-service-desk-team
+support_queue: service-desk-support
+grant_owner: service-desk-data-owner
+environment: sandbox
+gateway: central
+lifecycle: preview
+routes:
+- name: portal
+  kind: web
+  host: service-desk-web.internal.example.com
+  path: /portal
+  backend: service-desk-web
+  exposure: employee
+  transport: web-session
+  authorization:
+    mode: application-session
+    backend_permission: employee-session
+residency:
+  processing:
+  - eastus
+  logs:
+  - eastus
+  fail_closed: true
+recovery:
+  rto_seconds: 900
+  rpo_seconds: 0
+budget:
+  monthly_usd: 50
+  requests_per_minute: 12
+  concurrency: 2
+audit:
+  destination: service-desk-lab-workspace
+  retention_days: 30
+  capture_bodies: false
+  capture_tokens: false
+suspension_contact: service-desk-on-call
+retirement_days: 30
+open_decisions: []

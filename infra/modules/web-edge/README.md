@@ -1,0 +1,7 @@
+# Disabled Front Door web route
+
+The module stages one disabled HTTPS route in an existing Azure Front Door Premium profile. It binds the approved custom domain and origin group in the same profile and preserves the app path. A prefixed route includes the exact App Service sign-in, callback and sign-out paths needed by the application session. The planned route has no cache configuration, rule set or default Front Door hostname linkage. [Front Door route resource](https://learn.microsoft.com/en-us/azure/templates/microsoft.cdn/2024-02-01/profiles/afdendpoints/routes) · [Route matching](https://learn.microsoft.com/en-us/azure/frontdoor/front-door-route-matching)
+
+The platform owner supplies the existing Front Door profile, endpoint, custom domain, WAF association and Private Link origin. The product owner controls App Service authentication. Verify the WAF attachment, approved private connection, direct-origin refusal, forwarded host behavior and actual sign-in before activation. [Front Door Premium Private Link](https://learn.microsoft.com/en-us/azure/frontdoor/private-link) · [App Service authentication with Front Door](https://learn.microsoft.com/en-us/azure/app-service/overview-authentication-authorization#considerations-for-using-azure-front-door)
+
+Use the [offline web handoff](../../../docs/publishing-standard.md#render-and-verify-a-disabled-web-route) to verify the exact generated Terraform plan using its mock provider. Activation and live session proof are separate release steps.
