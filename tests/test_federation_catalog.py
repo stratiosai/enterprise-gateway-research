@@ -208,6 +208,60 @@ class FederationCatalogTest(unittest.TestCase):
                     self.assertEqual(result.returncode, 0 if interrupted_side == "domain" else 2, result.stderr)
                     self.assertEqual(json.loads(output.read_text())["observation_sha256"], digest)
 
+                    keys = ("federation-platform", "federation-domain")
+                    workspace = plan["workspace"]
+                    asset = keys[0]
+                    deployment = f"{workspace}/apis/{asset}/deployments/leased-apim"
+                    if interrupted_side == "domain":
+                        withdrawal_plan = catalog.plan_withdrawal(self.manifest, plan, marker_sha, "platform", fetch)
+                        deletes = []
+
+                        def delete(scope, method, resource):
+                            self.assertEqual((scope, method, resource), (self.manifest, "delete", deployment))
+                            deletes.append(resource)
+                            del store[resource]
+
+                        withdrawal = catalog.apply_withdrawal(self.manifest, plan, marker_sha, withdrawal_plan,
+                                                              Mock(), fetch=fetch, writer=delete)
+                        self.assertEqual(deletes, [deployment])
+                    else:
+                        # The incomplete registration must be refused before projection checks.
+                        withdrawal = {"run": plan["run"], "workspace": workspace, "withdrawn_asset": asset,
+                                      "deployment": deployment, "asset_history_preserved": True,
+                                      "deployment_absent": True, "before": {}, "after": {}}
+                    withdrawal["registration_plan_sha256"] = marker_sha
+                    review = [sys.executable, str(script), "verify-retirement", "--side", "platform",
+                              "--plan-sha256", marker_sha]
+                    for name, content in {"bindings": self.binding, "withdrawal-receipt": withdrawal}.items():
+                        path = directory / f"{name}.json"
+                        path.touch(mode=0o600)
+                        raw = json.dumps(content).encode()
+                        path.write_bytes(raw)
+                        review.extend((f"--{name}", str(path)))
+                        if name == "withdrawal-receipt":
+                            review.extend(("--withdrawal-receipt-sha256", catalog.sha256(raw).hexdigest()))
+                    retirement = directory / "retirement.json"
+                    review.extend(("--registration-plan", str(directory / "registration-plan.json"),
+                                   "--catalog-binding", str(directory / "binding.json"),
+                                   "--registration-observation", str(directory / "observation.json"),
+                                   "--out", str(retirement), "--registration-observation-sha256"))
+                    result = subprocess.run(review + ["0" * 64], text=True, capture_output=True)
+                    self.assertIn("registration observation differs from the reviewed digest", result.stderr)
+                    self.assertFalse(retirement.exists())
+                    result = subprocess.run(review + [digest], text=True, capture_output=True)
+                    if interrupted_side == "domain":
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        proof = json.loads(retirement.read_text())
+                        self.assertEqual(proof["visible_controls"], [keys[1]])
+                        self.assertEqual(proof["registration_source_mode"], "fixture")
+                        self.assertEqual(proof["source_sha256"]["registration_observation"], digest)
+                        from federation_review import verify_catalog_retirement
+                        result = verify_catalog_retirement(self.binding, proof["source_sha256"]["bindings"], proof)
+                        self.assertEqual(result["catalog_registration_source_mode"], "fixture")
+                    else:
+                        self.assertIn("differs from the approved federation publication", result.stderr)
+                        self.assertFalse(retirement.exists())
+
     def test_offline_retirement_links_two_sources_and_preserves_the_other_gateway(self):
         from federation_review import verify_catalog_retirement
 

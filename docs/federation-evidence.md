@@ -277,6 +277,11 @@ Synthetic review `eg-7bc96b8503a2` reconciled 12 allows and six denials across a
 
 ### Verify one gateway's catalog withdrawal offline
 
+![Six steps from pinned registration through one-sided catalog withdrawal, Reader discovery, and a new MCP client request to the surviving APIM and backend](../diagrams/milestones/Q20-independent-gateway-withdrawal.png)
+
+The diagram shows the intended proof. After discovery returns the surviving endpoint, the native client sends a fresh request directly to that gateway. The withdrawal removes the platform deployment from discovery and preserves its catalog asset history.
+
+
 Retain the reviewed federation registration plan, its exact SHA-256, and the scoped registration receipt. Capture the same Free API Center workspace before and after the owning pipeline withdraws a deployment. Use `catalog.py snapshot` for each capture and keep them within the approved lease.
 
 ```sh
@@ -287,6 +292,19 @@ python3 scripts/federation_catalog.py verify-retirement --bindings "$PRIVATE_BIN
 ```
 
 The verifier checks the registration receipt against both exact APIM source APIs and catalog deployments. It checks that the selected side loses its advertised runtime URL while the other side stays discoverable and unrelated inventory stays intact. Use `--side domain` to review the opposite withdrawal. Add `--catalog-retirement "$RETIREMENT_RECEIPT"` to the federation offline-review plan and apply commands. The scenario checks that both catalog sources match the reviewed federation binding. For snapshots recorded by the guarded workflow, replace `--before` and `--after` with `--withdrawal-receipt` and `--withdrawal-receipt-sha256`. The verifier checks the exact receipt digest, registration, side and deployment before opening its two snapshots.
+
+When registration was recovered with a saved observation, pass the original observation and its reviewed digest to the withdrawal verifier. The command reruns the registration checks before evaluating withdrawal, then records the observation digest, capture source and number of reads in the retirement receipt.
+
+```sh
+python3 scripts/federation_catalog.py verify-retirement --bindings "$PRIVATE_BINDINGS" \
+  --registration-plan "$REVIEWED_REGISTRATION_PLAN" --plan-sha256 "$REGISTRATION_PLAN_SHA256" \
+  --catalog-binding "$CATALOG_RUN_BINDING" --registration-observation "$PRIVATE_REGISTRATION_OBSERVATION" \
+  --registration-observation-sha256 "$REGISTRATION_OBSERVATION_SHA256" --side platform \
+  --withdrawal-receipt "$PRIVATE_GUARDED_WITHDRAWAL" --withdrawal-receipt-sha256 "$WITHDRAWAL_SHA256" \
+  --out "$RETIREMENT_RECEIPT"
+```
+
+An observation that confirms a partial registration stops the withdrawal review. A fixture can rehearse the full verification chain. The Q20 lab and corporate drafts withholds measured catalog and retirement credit when the registration source is a fixture.
 
 Offline run `eg-e058a4555643` verified a synthetic platform withdrawal, a surviving domain entry and an exact Sentinel incident against the same 18-call matrix. Live retirement, consumer discovery and invocation still require evidence from the owning pipeline.
 

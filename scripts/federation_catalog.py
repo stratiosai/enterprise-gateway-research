@@ -412,15 +412,28 @@ def verify_retirement(binding, plan, publication, before, after, side, plan_sha)
 
 def retirement_cli(argv):
     parser = argparse.ArgumentParser(description="Verify independent federation catalog retirement offline.")
-    for key in ("bindings", "registration-plan", "registration-receipt", "out"):
+    for key in ("bindings", "registration-plan", "out"):
         parser.add_argument(f"--{key}", type=Path, required=True)
+    registration = parser.add_mutually_exclusive_group(required=True)
+    registration.add_argument("--registration-receipt", type=Path)
+    registration.add_argument("--registration-observation", type=Path)
+    parser.add_argument("--registration-observation-sha256")
+    parser.add_argument("--catalog-binding", type=Path)
     for key in ("before", "after", "withdrawal-receipt"):
         parser.add_argument(f"--{key}", type=Path)
     parser.add_argument("--withdrawal-receipt-sha256")
     parser.add_argument("--side", choices=GATEWAYS, required=True)
     parser.add_argument("--plan-sha256", required=True)
     args = parser.parse_args(argv)
-    required = ("bindings", "registration_plan", "registration_receipt")
+    required = ("bindings", "registration_plan")
+    if args.registration_observation:
+        if not args.catalog_binding or not args.registration_observation_sha256:
+            raise ValueError("provide the private catalog binding and reviewed registration observation digest")
+        required += ("catalog_binding", "registration_observation")
+    elif args.catalog_binding or args.registration_observation_sha256:
+        raise ValueError("use catalog binding and observation digest with a registration observation")
+    else:
+        required += ("registration_receipt",)
     if args.withdrawal_receipt:
         if args.before or args.after or not args.withdrawal_receipt_sha256:
             raise ValueError("supply a pinned withdrawal receipt or two separate snapshots")
@@ -429,11 +442,25 @@ def retirement_cli(argv):
         raise ValueError("supply a pinned withdrawal receipt or two separate snapshots")
     else:
         required += ("before", "after")
-    payloads = {key: bounded_file(getattr(args, key), 2 * 1024 * 1024, private=True) for key in required}
+    payloads = {key: bounded_file(getattr(args, key), MAX_OBSERVATION_BYTES if key == "registration_observation"
+                                 else 2 * 1024 * 1024, private=True) for key in required}
     pins = {key: sha256(value).hexdigest() for key, value in payloads.items()}
     if pins["registration_plan"] != args.plan_sha256:
         raise ValueError("registration plan differs from the reviewed digest")
     data = {key: unique_json(value) for key, value in payloads.items()}
+    registration_evidence = {}
+    if args.registration_observation:
+        if pins["registration_observation"] != args.registration_observation_sha256:
+            raise ValueError("registration observation differs from the reviewed digest")
+        publication = verify_registration_observation(data["catalog_binding"], data["registration_plan"],
+                                                       args.plan_sha256, data["registration_observation"])
+        registration_evidence = {"registration_observation_replayed": True,
+                                 "registration_source_mode": publication["observation_source_mode"],
+                                 "registration_control_plane_reads": publication["control_plane_reads_verified"]}
+    else:
+        publication = data["registration_receipt"]
+        if "observation_sha256" in publication:
+            raise ValueError("provide the original registration observation and reviewed digest for replay")
     if args.withdrawal_receipt:
         receipt = data["withdrawal_receipt"]
         plan = data["registration_plan"]
@@ -446,9 +473,9 @@ def retirement_cli(argv):
                 or receipt["asset_history_preserved"] is not True or receipt["deployment_absent"] is not True):
             raise ValueError("withdrawal receipt differs from the reviewed deployment or digest")
         data["before"], data["after"] = receipt["before"], receipt["after"]
-    report = verify_retirement(data["bindings"], data["registration_plan"], data["registration_receipt"],
+    report = verify_retirement(data["bindings"], data["registration_plan"], publication,
                                data["before"], data["after"], args.side, args.plan_sha256)
-    checkpoint_once(args.out, report | {"source_sha256": pins, "live_collection_performed": False})
+    checkpoint_once(args.out, report | registration_evidence | {"source_sha256": pins, "live_collection_performed": False})
     print(args.out)
 
 

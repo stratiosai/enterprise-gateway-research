@@ -52,7 +52,17 @@ def verify_catalog_retirement(binding, binding_sha, retirement):
             and retirement["retired_source_api"].lower() == retired.lower()
             and retirement["preserved_source_api"].lower() == preserved.lower(),
             "catalog retirement fails to distinguish the two gateway sources")
-    return {"catalog_retirement_verified": True, "retired_catalog_side": side, "preserved_catalog_side": other}
+    report = {"catalog_retirement_verified": True, "retired_catalog_side": side, "preserved_catalog_side": other}
+    if "registration_observation" in retirement["source_sha256"] or "registration_source_mode" in retirement:
+        mode = retirement.get("registration_source_mode")
+        require(retirement.get("registration_observation_replayed") is True and mode in {"fixture", "azure_control_plane"}
+                and HEX_DIGEST.fullmatch(retirement["source_sha256"].get("registration_observation", ""))
+                and HEX_DIGEST.fullmatch(retirement["source_sha256"].get("catalog_binding", ""))
+                and type(retirement.get("registration_control_plane_reads")) is int
+                and retirement["registration_control_plane_reads"] > 0,
+                "catalog retirement lacks a replayed and pinned registration observation")
+        report["catalog_registration_source_mode"] = mode
+    return report
 
 
 def verify_ownership(binding, access):
@@ -120,7 +130,9 @@ def q20_candidate(report, matrix, run, contract_hash):
                   "unique_cases": len(report["primary_cases"]), "allows": report["primary_grants"],
                   "denies": report["primary_refusals"], "denied_forwards": 0}
     native_complete = report["native_primary_receipts"] == len(report["primary_cases"])
-    catalog_verified = report["catalog_retirement_verified"]
+    registration_mode = report.get("catalog_registration_source_mode")
+    live_registration_missing = matrix["environment"] != "synthetic" and registration_mode == "fixture"
+    catalog_verified = report["catalog_retirement_verified"] and not live_registration_missing
     client_verified = report.get("post_withdrawal_client_verified") is True
     incident_verified = report["incident_link_verified"]
     checks = {"native_primary_invocations": native_complete, "two_catalog_sources": catalog_verified,
@@ -132,11 +144,14 @@ def q20_candidate(report, matrix, run, contract_hash):
                  "independent_retirement": 1 if catalog_verified and client_verified else None,
                  "incident_linked": 1 if incident_verified else None}
     open_checks = [name for name, passed in checks.items() if not passed]
+    if live_registration_missing:
+        open_checks.append("live_catalog_registration_observation")
     if matrix["environment"] == "synthetic":
         open_checks.append("live_source_evidence")
     return {"kind": "federation_review_candidate", "question": "Q20", "run": run,
             "evidence_environment": matrix["environment"], "status": "inconclusive", "acceptance_sha256": contract_hash,
             "normalized_matrix": normalized, "observed": observed, "source_pins": report["source_sha256"],
+            "catalog_registration_source_mode": registration_mode,
             "requires_review": [*open_checks, "live_source_provenance", "independent_source_review"]}
 
 

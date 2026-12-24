@@ -160,6 +160,27 @@ class FederationTest(unittest.TestCase):
         self.assertIn("live_source_evidence", draft["requires_review"])
         self.assertEqual(set(draft["observed"]), {key for key, _, _ in contracts()[0]["Q20"][2]})
 
+    def test_q20_live_candidates_withhold_fixture_registration_metrics(self):
+        from federation_review import q20_candidate
+        from verify import contract_sha256
+
+        _, plan, bundle = fixture()
+        report = federation.reconcile(plan, bundle) | {
+            "native_primary_receipts": 0, "catalog_retirement_verified": True, "incident_link_verified": True,
+            "post_withdrawal_client_verified": True, "source_sha256": {"bundle": "a" * 64},
+            "catalog_registration_source_mode": "fixture",
+        }
+        for environment in ("lab", "corporate"):
+            with self.subTest(environment=environment):
+                draft = q20_candidate(report, plan | {"environment": environment}, "eg-123456789abc",
+                                      contract_sha256("Q20"))
+                self.assertIsNone(draft["observed"]["catalog_sources"])
+                self.assertIsNone(draft["observed"]["independent_retirement"])
+                self.assertIn("live_catalog_registration_observation", draft["requires_review"])
+        synthetic = q20_candidate(report, plan, "eg-123456789abc", contract_sha256("Q20"))
+        self.assertEqual(synthetic["observed"]["catalog_sources"], 2)
+        self.assertIn("live_source_evidence", synthetic["requires_review"])
+
     def test_requires_different_subscriptions_and_connection_references(self):
         binding, _, _ = fixture()
         binding["gateways"]["domain"] = copy.deepcopy(binding["gateways"]["platform"])
