@@ -24,3 +24,19 @@ The [retention Terraform module](../infra/modules/log-retention/main.tf) patches
 4. Require the application ledger to reconcile each mandatory audit entry with a business commit. The [local approval-store tests](../tests/test_approved_write.py) demonstrate rollback on a failed receipt insert and one commit across retries. Re-run those conditions against the approved deployed data store before crediting live transactional coupling.
 
 Configured retention, storage access and key settings are readback evidence. Completion still requires protected live receipts for expiry, key rotation, permitted and denied access, ingestion delays, alerts and the deployed transaction path.
+
+## Verify the count-only regional export
+
+Use the [regional access binding and reader receipts](regional-diagnostics.md#verify-one-approved-cross-workspace-count-query) and the retention readback for the same tenant and workspaces. The approved retention binding must include the `AppRequests` table used for the access proof in each workspace. The regional owner records the SHA-256 of the restricted artifact inside its approved region. Keep the artifact there and share its digest through the approved review process.
+
+The export packet has three fields. Use the bound run alias in `run` and the verified team and shared counts in `workspace_counts`. In `regional_pointer` include only the restricted workspace's lowercase ARM ID in `workspace_id`, its `region` and the approved `artifact_sha256`.
+
+```sh
+python3 scripts/regional_locality.py --binding "$PRIVATE_ACCESS_BINDING" --receipts "$READER_RECEIPTS" \
+  --cross-workspace-receipt "$CROSS_WORKSPACE_RECEIPT" \
+  --retention-binding "$PRIVATE_RETENTION_BINDING" --retention-receipt "$RETENTION_RECEIPT" \
+  --export-packet "$COUNT_EXPORT" --restricted-artifact-sha256 "$REGIONAL_ARTIFACT_SHA256" \
+  --out "$PRIVATE_LOCALITY_RECEIPT"
+```
+
+The command verifies only the supplied export and records source digests. An offline rehearsal accepted the exact count-only packet and rejected raw payload fields, a changed regional pointer and mismatched retention. A Q16 acceptance review still needs live source receipts and an independent check of retention, expiry and other export paths.

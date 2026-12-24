@@ -8,6 +8,7 @@ from unittest.mock import Mock, patch
 from uuid import uuid4
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+from regional_locality import verify as verify_locality
 from regional_access import (
     AUDIENCE, MATRIX, approved_scope, query_row, reader_token, reconcile, run_cross_workspace, run_reader,
 )
@@ -90,6 +91,44 @@ class RegionalAccessTest(unittest.TestCase):
         query.return_value = (200, {"tables": [table], "error": {"code": "PartialError"}})
         with self.assertRaisesRegex(ValueError, "complete count table"):
             run_cross_workspace(self.binding, self.now, token, query)
+
+    def test_locality_requires_bound_retention_and_count_only_export(self):
+        stamp = {"binding_sha256": "access-pin", "utc": self.now.isoformat(), "run": self.binding["run"]}
+        locations = stamp | {"verified": True, "regions": {
+            name: row["region"] for name, row in self.binding["workspaces"].items()}}
+        readers = {role: stamp | {"role": role, "observed": observed.copy(),
+                                   "passed": True, "principal_id": self.binding["principals"][role]}
+                   for role, observed in MATRIX.items()}
+        table = {"columns": [{"name": "scope"}, {"name": "matches"}], "rows": [["team", 1], ["shared", 1]]}
+        cross = run_cross_workspace(self.binding, self.now, Mock(return_value="fixture"),
+                                    Mock(return_value=(200, {"tables": [table]}))) | stamp
+        desired = {"plan": "Analytics", "analytics_days": 30, "total_days": 30}
+        retention = {"tenant_id": self.tenant, "workspaces": [
+            {"id": row["workspace_id"], "region": row["region"], "tables": {"AppRequests": desired}}
+            for row in self.binding["workspaces"].values()
+        ]}
+        readback = {"binding_sha256": "retention-pin", "observed_utc": stamp["utc"],
+                    "all_configured_checks_match": True, "workspaces": [
+                        {"workspace_id": row["id"], "region": row["region"], "tables": {
+                            "AppRequests": {"matched": True, "expected": desired, "observed": desired}
+                        }} for row in retention["workspaces"]]}
+        restricted = self.binding["workspaces"]["restricted"]
+        packet = {"run": self.binding["run"], "workspace_counts": {"team": 1, "shared": 1},
+                  "regional_pointer": {"workspace_id": restricted["workspace_id"].lower(),
+                                       "region": restricted["region"], "artifact_sha256": "a" * 64}}
+
+        def check(export):
+            return verify_locality(self.binding, "access-pin", locations, readers, cross, retention,
+                                   "retention-pin", readback, export, "a" * 64, self.now)
+
+        self.assertTrue(check(packet)["reviewed_export_matches_projection"])
+        with self.assertRaisesRegex(ValueError, "approved counts and regional pointer"):
+            check(packet | {"raw": ["restricted request payload"]})
+        with self.assertRaisesRegex(ValueError, "approved counts and regional pointer"):
+            check(packet | {"regional_pointer": packet["regional_pointer"] | {"artifact_sha256": "b" * 64}})
+        readback["workspaces"][-1]["tables"]["AppRequests"]["observed"] = desired | {"analytics_days": 60}
+        with self.assertRaisesRegex(ValueError, "approved table values"):
+            check(packet)
 
     def test_reconcile_requires_positive_restricted_owner_control(self):
         stamp = {"binding_sha256": "digest", "utc": self.now.isoformat()}
