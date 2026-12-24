@@ -126,6 +126,22 @@ The command renders one streamable HTTP route whose public path matches the nati
 
 The deployment pipeline still needs to check the real gateway's tenant, SKU and backend ownership, enforce approved traffic exposure, and compare the new policy with live state while preserving any security-owned block. Attach and verify effective authorization before admitting traffic. After deployment, verify authorized invocation, denial, downstream effects and catalog readback using the live acceptance procedures. Apply remains under the owning root and pipeline.
 
+### Check the Terraform plan against the reviewed MCP handoff
+
+Use the SHA-256 printed by `publish.py render-mcp`. Run the check against the saved plan for the isolated MCP route definition stage.
+
+```sh
+umask 077
+terraform show -json "$SAVED_TERRAFORM_PLAN" > "$PRIVATE_TERRAFORM_PLAN_JSON"
+python3 scripts/mcp_plan_review.py --handoff "$PRIVATE_MCP_HANDOFF" \
+  --reviewed-handoff-sha256 "$REVIEWED_HANDOFF_SHA256" \
+  --plan-json "$PRIVATE_TERRAFORM_PLAN_JSON" --out "$PRIVATE_PLAN_RECEIPT"
+```
+
+The verifier checks the approved APIM service, API name, transport, route path, backend and HTTPS protocol. It rejects deletion, replacement, changes to other resources, and unresolved values in the request body. The receipt records the reviewed handoff and JSON plan hashes. The offline CLI accepted a Terraform-generated mock plan and refused a copy containing a different backend.
+
+Keep the binary Terraform plan under the pipeline's normal approval. The receipt covers the API definition stage. The calling root must keep access closed until the reviewed policy is attached and the effective policy has passed live validation.
+
 ## Verify live tool discovery against a reviewed plan
 
 Review the canonical `promotion_sha256` returned by `publish.py plan`. Pin the SHA-256 of each tool's input JSON Schema in `schema_sha256` and use `output_schema_sha256` when the approved tool declares an output schema. The hashes use sorted JSON object keys and compact separators. The tool's declared effect and approval control still come from the reviewed registry. [MCP tool discovery specification](https://github.com/modelcontextprotocol/modelcontextprotocol/blob/main/docs/specification/2025-06-18/server/tools.mdx)
