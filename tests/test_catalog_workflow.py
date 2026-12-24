@@ -91,7 +91,8 @@ class FreeCatalogWorkflowTest(TestCase):
                     folder = root / "evidence" / RUN / f"catalog-deployment-{attempt}"
                     folder.mkdir(parents=True, mode=0o700)
                     checkpoint_once(directory / "catalog-deployment-fixture.started.json",
-                                    {"run": RUN, "evidence": str(folder.relative_to(root)), "utc": utc().isoformat()})
+                                    {"run": RUN, "evidence": str(folder.relative_to(root)), "utc": utc().isoformat(),
+                                     "schema": catalog_deployment_fixture.EVIDENCE_SCHEMA})
 
                     def record_step(name, result):
                         checkpoint_once(folder / f"{name}.json", result | {"run": RUN, "utc": utc().isoformat()})
@@ -149,7 +150,19 @@ class FreeCatalogWorkflowTest(TestCase):
                                    "--index-sha256", digest(journal / "evidence.json"),
                                    "--teardown-sha256", digest(journal / "teardown.json"))
                 self.assertEqual(evidence["observed"]["withdrawals_verified"], 2)
+                self.assertTrue(evidence["observed"]["exact_readback_fields_verified"])
                 self.assertFalse(evidence["observed"]["actual_apim_route"])
+                index = read(journal / "evidence.json")
+                sources = {name: read(root / "evidence" / RUN / name) for name in index["sha256"]}
+                folder, = {Path(name).parent.name for name in sources}
+                verified = sources[f"{folder}/verify-fixture-v2.json"]["observed"]
+                with patch.dict(verified, {"definition_path": verified["definition_path"].replace("fixture-v2", "fixture-v1")}):
+                    with self.assertRaisesRegex(ValueError, "exact fixture-v2 deployment"):
+                        workload_evidence.verify_catalog_readbacks(folder, sources)
+                withdrawal = sources[f"{folder}/withdraw-fixture-v2.json"]["observed"]
+                with patch.dict(withdrawal, {"unrelated_sha256": "f" * 64}):
+                    with self.assertRaisesRegex(ValueError, "exact fixture-v2 baseline"):
+                        workload_evidence.verify_catalog_readbacks(folder, sources)
                 invoices = root / "billing.json"
                 with patch.dict(os.environ, {"LAB_TENANT": binding["tenant_id"],
                                              "LAB_PLATFORM_SUBSCRIPTION": binding["subscription_id"],

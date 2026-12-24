@@ -17,6 +17,7 @@ def private(path):
 
 def catalog(directory, folder, sources, started_at, closed_at):
     from catalog_run import CHECKPOINTS
+    from catalog_deployment_fixture import EVIDENCE_SCHEMA
 
     marker = private(directory / "catalog-deployment-fixture.started.json")
     marked_at = lab_cost.timestamp(marker["utc"])
@@ -33,13 +34,44 @@ def catalog(directory, folder, sources, started_at, closed_at):
                 or any(row.get(key) != value for key, value in contract.items())):
             raise ValueError(f"catalog checkpoint failed offline review: {name}")
         latest = observed
+    schema = marker.get("schema")
+    if schema == EVIDENCE_SCHEMA:
+        verify_catalog_readbacks(folder.name, sources)
+    elif schema is not None or any("observed" in row or "unrelated_sha256" in row for row in sources.values()):
+        raise ValueError("unsupported or inconsistent catalog evidence schema")
     return {"versions_verified": 2, "withdrawals_verified": 2,
             "actual_apim_route": False, "portal_reader_verified": False,
+            "exact_readback_fields_verified": schema == EVIDENCE_SCHEMA,
             "assertions": ["owner_and_support_metadata", "fixture_v1_reference_and_wrong_version_refusal",
                            "fixture_v1_withdrawal_and_unrelated_assets_preserved",
                            "fixture_v2_reference_and_wrong_version_refusal",
                            "fixture_v2_withdrawal_and_unrelated_assets_preserved"],
             "open_checks": ["portal_reader_authorization", "live_apim_invocation", "catalog_only_invocation_denial"]}
+
+
+def verify_catalog_readbacks(folder, sources):
+    from catalog_deployment_fixture import ASSET, DEFINITION, DEPLOYMENT, ENDPOINT, ENVIRONMENT, TOOL_DIGEST
+    from catalog_release import document_hash
+
+    asset = sources[f"{folder}/asset.json"]
+    baseline = asset["unrelated_sha256"]
+    if (type(asset["baseline_count"]) is not int or asset["baseline_count"] not in (0, 1)
+            or not re.fullmatch(r"[a-f0-9]{64}", baseline)
+            or (asset["baseline_count"] == 0) != (baseline == document_hash([]))):
+        raise ValueError("invalid catalog baseline fingerprint or count")
+    workspace = "/workspaces/default"
+    api = f"{workspace}/apis/{ASSET}"
+    for version in ("fixture-v1", "fixture-v2"):
+        expected = {"deployment_path": f"{api}/deployments/{DEPLOYMENT}",
+                    "definition_path": f"{api}/versions/{version}/definitions/{DEFINITION}",
+                    "environment_path": f"{workspace}/environments/{ENVIRONMENT}",
+                    "endpoints": [ENDPOINT], "tool_contract_sha256": TOOL_DIGEST, "unrelated_sha256": baseline}
+        if sources[f"{folder}/verify-{version}.json"]["observed"] != expected:
+            raise ValueError(f"catalog readback differs from the exact {version} deployment")
+        withdrawn = sources[f"{folder}/withdraw-{version}.json"]["observed"]
+        if (withdrawn != {"version": version, "deployment_count": 0, "endpoints": [], "unrelated_sha256": baseline}
+                or type(withdrawn["deployment_count"]) is not int):
+            raise ValueError(f"catalog withdrawal differs from the exact {version} baseline")
 
 
 def network_observations(manifest, run, folder, sources, hashes, started_at, closed_at, *, recovering=False):

@@ -8,7 +8,7 @@ from uuid import uuid4
 
 from catalog import API, ARM, inventory, pages
 from catalog_fixture import asset_path, request
-from catalog_release import document_hash, verify_catalog
+from catalog_release import center_ref, document_hash, verify_catalog
 from protected_stage import cloud_preflight
 from scenario import ROOT, RUNS, az, checkpoint_once, lab_cost, read, run_lock, utc
 
@@ -21,6 +21,7 @@ OWNER = "synthetic-team"
 SUPPORT = "synthetic-support"
 TOOL_DIGEST = document_hash({"transport_probe": "b" * 64})
 METADATA = {"owner": OWNER, "supportQueue": SUPPORT, "toolContractSha256": TOOL_DIGEST}
+EVIDENCE_SCHEMA = "catalog-deployment-readback-v2"
 
 
 def read_catalog(manifest, baseline, *, fetch=az):
@@ -29,7 +30,7 @@ def read_catalog(manifest, baseline, *, fetch=az):
     other = [row for row in assets if row["key"] != ASSET]
     if other != baseline or len(target) != 1:
         raise ValueError("fixture inventory changed unexpectedly or did not preserve its baseline")
-    return target[0]
+    return target[0], document_hash(other)
 
 
 def rehearsal(manifest, checkpoint, *, fetch=az, writer=request, pause=time.sleep):
@@ -53,11 +54,14 @@ def rehearsal(manifest, checkpoint, *, fetch=az, writer=request, pause=time.slee
         reviewed = {"environment": ENVIRONMENT, "deployment": DEPLOYMENT, "version": version,
                     "definition": DEFINITION, "version_lifecycle": "preview", "owner": OWNER,
                     "support": SUPPORT, "endpoint": ENDPOINT, "tool_contract_sha256": TOOL_DIGEST}
-        observed = read_catalog(manifest, baseline, fetch=fetch)
+        observed, unrelated_sha = read_catalog(manifest, baseline, fetch=fetch)
         found = verify_catalog(manifest, workspace, ASSET, reviewed, observed, fetch)
-        if found.lower() != deployment.lower():
+        if found.lower() != deployment.lower() or len(observed["deployments"]) != 1:
             raise ValueError("deployment binding differs from fixture")
-        properties = observed["deployments"][0]["properties"]
+        actual = observed["deployments"][0]
+        properties = actual["properties"]
+        references = {name: center_ref(workspace, properties[field]).lower().removeprefix(root.lower())
+                      for name, field in (("environment_path", "environmentId"), ("definition_path", "definitionId"))}
         try:
             verify_catalog(manifest, workspace, ASSET, reviewed | {"version": "unapproved-version"}, observed, fetch)
         except ValueError as error:
@@ -70,15 +74,22 @@ def rehearsal(manifest, checkpoint, *, fetch=az, writer=request, pause=time.slee
                                          "state_present": "state" in properties,
                                          "default_flag_present": "isDefault" in properties,
                                          "environment": ENVIRONMENT, "deployment": DEPLOYMENT,
+                                         "observed": references | {"deployment_path": actual["id"].lower().removeprefix(root.lower()),
+                                                                   "endpoints": observed["endpoints"],
+                                                                   "tool_contract_sha256": observed["metadata"]["toolContractSha256"],
+                                                                   "unrelated_sha256": unrelated_sha},
                                          "runtime_endpoint_is_synthetic": True})
 
     def withdraw(version):
         # Withdrawal is allowed only after the catalog readback matched this exact version and fixture.
         writer(manifest, "delete", deployment)
         for attempt in range(8):
-            observed = read_catalog(manifest, baseline, fetch=fetch)
+            observed, unrelated_sha = read_catalog(manifest, baseline, fetch=fetch)
             if not observed["deployments"] and not observed["endpoints"]:
-                checkpoint("withdraw-" + version, {"deployment_absent": True, "unrelated_assets_preserved": True})
+                checkpoint("withdraw-" + version, {"deployment_absent": True, "unrelated_assets_preserved": True,
+                                                    "observed": {"version": version, "deployment_count": len(observed["deployments"]),
+                                                                 "endpoints": observed["endpoints"],
+                                                                 "unrelated_sha256": unrelated_sha}})
                 return
             if attempt < 7:
                 pause(3)
@@ -92,7 +103,8 @@ def rehearsal(manifest, checkpoint, *, fetch=az, writer=request, pause=time.slee
     create(asset, {"title": "Disposable remote deployment fixture", "kind": "mcp", "lifecycleStage": "preview",
                    "description": f"Run {manifest['run']}. Synthetic endpoint under a reserved domain.",
                    "customProperties": METADATA})
-    checkpoint("asset", {"schemas": sorted(METADATA), "baseline_count": len(baseline)})
+    checkpoint("asset", {"schemas": sorted(METADATA), "baseline_count": len(baseline),
+                         "unrelated_sha256": document_hash(baseline)})
 
     # Azure deployment references use API Center-scoped paths, independent of subscription.
     for version in ("fixture-v1", "fixture-v2"):
@@ -117,8 +129,8 @@ def main():
     parser.add_argument("--run", required=True)
     parser.add_argument("--attempt", default=uuid4().hex)
     args = parser.parse_args()
-    if not re.fullmatch(r"eg-[0-9a-f]{12}", args.run):
-        parser.error("invalid run alias")
+    if not re.fullmatch(r"eg-[0-9a-f]{12}", args.run) or not re.fullmatch(r"[a-f0-9]{32}", args.attempt):
+        parser.error("invalid run alias or attempt ID")
     directory = RUNS / args.run
     try:
         with run_lock(directory):
@@ -134,7 +146,8 @@ def main():
                 raise ValueError("unexpected scope or SKU")
             marker = directory / "catalog-deployment-fixture.started.json"
             evidence = ROOT / "evidence" / args.run / ("catalog-deployment-" + args.attempt)
-            checkpoint_once(marker, {"run": args.run, "utc": utc().isoformat(), "evidence": str(evidence.relative_to(ROOT))})
+            checkpoint_once(marker, {"run": args.run, "utc": utc().isoformat(),
+                                     "evidence": str(evidence.relative_to(ROOT)), "schema": EVIDENCE_SCHEMA})
             evidence.mkdir(parents=True, mode=0o700)
 
             def checkpoint(step, fields):

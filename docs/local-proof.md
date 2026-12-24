@@ -336,6 +336,8 @@ python3 -m unittest discover -s tests -p test_catalog_workflow.py
 
 The rehearsal runs the actual scenario CLI for plan, apply, evidence review and workload closeout. It uses a local provider for the Azure and Terraform operations and exercises the production catalog lifecycle against that provider. The plan makes no provider calls. Apply verifies the $25, $50 and $100 actual-spend notifications, the separately reviewed Terraform digest, and both synthetic version publications and withdrawals. It confirms that an unrelated catalog entry survives both withdrawals. The evidence review checks six saved files after scoped teardown.
 
+The current fixture records the scoped deployment, definition and environment references, the synthetic endpoint and the tool contract digest after each publication. It also saves the unrelated inventory fingerprint before publication and after each withdrawal. Evidence review checks these against the two expected versions and confirms no fixture deployments or endpoints remain after either withdrawal. The local test rejects a receipt with the first definition reused for the second version or a different unrelated inventory fingerprint. Older archives retain their original six-file summary verification and report `exact_readback_fields_verified: false`.
+
 The final test joins a simulated posted charge to the same run, tenant, subscription and teardown, while preserving the separately reviewed zero estimate and cost owner. This rehearsal incurred no Azure charges. Live validation of the revised command chain and the portal reader and API invocation checks remain open.
 
 ## Offline recovery scenario
