@@ -67,6 +67,10 @@ run "leases_an_isolated_employee_client" {
     condition = (
       one([for rule in azurerm_network_security_group.isolation["bastion"].security_rule :
       rule if rule.name == "operator"]).source_address_prefix == "192.0.2.20" &&
+      one([for rule in azurerm_network_security_group.isolation["bastion"].security_rule :
+      rule if rule.name == "client"]).destination_address_prefix == "VirtualNetwork" &&
+      one([for rule in azurerm_network_security_group.isolation["bastion"].security_rule :
+      rule if rule.name == "internal"]).protocol == "*" &&
       one([for rule in azurerm_network_security_group.isolation["client"].security_rule :
       rule if rule.name == "waf"]).destination_address_prefix == "10.216.225.126" &&
       length([for rule in azurerm_network_security_group.isolation["client"].security_rule :

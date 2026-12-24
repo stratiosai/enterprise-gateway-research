@@ -506,7 +506,7 @@ def review_transport_stage(address, attrs, parameters, manifest):
 def review_edge_client(address, attrs, manifest, parameters):
     client = parameters["client"]
     vnet = ip_network(client["address_space"])
-    bastion, clients = str(list(vnet.subnets(new_prefix=26))[3]), str(list(vnet.subnets(new_prefix=27))[2])
+    bastion = str(list(vnet.subnets(new_prefix=26))[3])
     run = manifest["run"]
     if address == "azurerm_subnet.bastion":
         approved = attrs["name"] == "AzureBastionSubnet" and attrs["address_prefixes"] == [bastion]
@@ -554,7 +554,7 @@ def review_edge_client(address, attrs, manifest, parameters):
                 "management": ("Inbound", 110, "GatewayManager", "*", ("443",)),
                 "health": ("Inbound", 120, "AzureLoadBalancer", "*", ("443",)),
                 "internal_in": ("Inbound", 130, "VirtualNetwork", "VirtualNetwork", ("5701", "8080")),
-                "client": ("Outbound", 100, "*", clients, ("22", "3389")),
+                "client": ("Outbound", 100, "*", "VirtualNetwork", ("22", "3389")),
                 "arm": ("Outbound", 110, "*", "AzureCloud", ("443",)),
                 "internal": ("Outbound", 120, "VirtualNetwork", "VirtualNetwork", ("5701", "8080")),
                 "validation": ("Outbound", 130, "*", "Internet", ("80",)),
@@ -563,7 +563,9 @@ def review_edge_client(address, attrs, manifest, parameters):
         rules = attrs["security_rule"]
         allows = {row["name"]: (row["direction"], row["priority"], row["source_address_prefix"],
                   row["destination_address_prefix"], tuple(sorted(row["destination_port_ranges"])))
-                  for row in rules if row["access"] == "Allow" and row["protocol"] == "Tcp" and row["source_port_range"] == "*"}
+                  for row in rules if row["access"] == "Allow" and row["source_port_range"] == "*"
+                  and row["protocol"] == ("*" if target == "bastion" and row["name"] in
+                                          {"internal_in", "internal", "client", "validation"} else "Tcp")}
         denies = {row["direction"] for row in rules if row["access"] == "Deny" and row["priority"] == 400
                   and all(row[key] == "*" for key in ("protocol", "source_port_range", "destination_port_range",
                                                        "source_address_prefix", "destination_address_prefix"))}
@@ -1529,9 +1531,58 @@ def cleanup_network_auxiliary(directory, manifest, stage, allowed, settling):
     return True
 
 
+def recover_unrecorded_employee_gateway(directory, manifest, state, *, pause=time.sleep, attempts=45):
+    """Clean an interrupted private WAF create whose resource never entered Terraform state."""
+    address = "module.employee_edge[0].azurerm_application_gateway.employee"
+    started = directory / f"{EDGE_STAGE}.started.json"
+    if address in state or not started.is_file() or not group_exists(manifest):
+        return
+    if (directory / f"{EDGE_STAGE}.applied.json").exists():
+        return
+    run = manifest["run"]
+    name, group = run + "-employee", "rg-" + run
+    scope = rg_scope(manifest)
+    expected = (scope + "/providers/Microsoft.Network/applicationGateways/" + name).lower()
+    gateways = az(manifest, "network", "application-gateway", "list", "--resource-group", group)
+    if not gateways:
+        return
+    work = directory / STAGES[EDGE_STAGE]
+    saved = work / f"{EDGE_STAGE}.tfplan"
+    if digest(saved) != read(started)["sha256"]:
+        raise ValueError("orphan WAF recovery refuses an unreviewed plan")
+    plan = terraform_json(work, "show", "-json", saved.name)
+    review(plan, EDGE_STAGE, manifest, read(directory / f"{EDGE_STAGE}.inputs.json"))
+    group_row = az(manifest, "group", "show", "--name", group)
+    if group_row["id"].lower() != scope.lower() or group_row["tags"] != run_tags(manifest):
+        raise ValueError("orphan WAF recovery refuses a different resource group")
+    subnet_id = (scope + f"/providers/Microsoft.Network/virtualNetworks/{run}-network/subnets/employee-edge").lower()
+    requested = False
+    for attempt in range(attempts):
+        if not gateways:
+            return
+        if len(gateways) != 1:
+            raise ValueError("orphan WAF recovery refuses multiple gateways")
+        row, = gateways
+        frontend, = row["frontendIPConfigurations"]
+        gateway_ip, = row["gatewayIPConfigurations"]
+        if (row["id"].lower() != expected or row["tags"] != run_tags(manifest)
+                or row["sku"]["tier"] != "WAF_v2" or row["sku"].get("capacity") != 1
+                or frontend.get("publicIPAddress") or gateway_ip["subnet"]["id"].lower() != subnet_id):
+            raise ValueError("orphan WAF recovery refuses a gateway outside the private lab binding")
+        if not requested and row["provisioningState"] in {"Succeeded", "Failed", "Canceled"}:
+            command("az", "network", "application-gateway", "delete", "--subscription", manifest["subscription_id"],
+                    "--resource-group", group, "--name", name, "--no-wait", "--only-show-errors", "--output", "none")
+            requested = True
+        if attempt + 1 < attempts:
+            pause(20)
+            gateways = az(manifest, "network", "application-gateway", "list", "--resource-group", group)
+    raise ValueError("the unrecorded WAF did not finish deleting in the scoped recovery window")
+
+
 def cleanup_network(directory, manifest):
     work = directory / STAGES["network-foundation"]
     active = terraform_state(work)
+    recover_unrecorded_employee_gateway(directory, manifest, active)
     identity = terraform_state(directory / STAGES[EDGE_IDENTITY_STAGE])
     identity_ids = cleanup_identity_scope(manifest, identity, active, gateway_suffix="-network-gateway")
     completed = []

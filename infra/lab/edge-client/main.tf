@@ -101,7 +101,7 @@ locals {
     management  = { direction = "Inbound", rank = 110, source = "GatewayManager", destination = "*", ports = ["443"] }
     health      = { direction = "Inbound", rank = 120, source = "AzureLoadBalancer", destination = "*", ports = ["443"] }
     internal_in = { direction = "Inbound", rank = 130, source = "VirtualNetwork", destination = "VirtualNetwork", ports = ["8080", "5701"] }
-    client      = { direction = "Outbound", rank = 100, source = "*", destination = local.client_net, ports = ["22", "3389"] }
+    client      = { direction = "Outbound", rank = 100, source = "*", destination = "VirtualNetwork", ports = ["22", "3389"] }
     arm         = { direction = "Outbound", rank = 110, source = "*", destination = "AzureCloud", ports = ["443"] }
     internal    = { direction = "Outbound", rank = 120, source = "VirtualNetwork", destination = "VirtualNetwork", ports = ["8080", "5701"] }
     validation  = { direction = "Outbound", rank = 130, source = "*", destination = "Internet", ports = ["80"] }
@@ -127,7 +127,7 @@ resource "azurerm_network_security_group" "isolation" {
       direction                  = security_rule.value.direction
       priority                   = security_rule.value.rank
       access                     = "Allow"
-      protocol                   = "Tcp"
+      protocol                   = contains(["internal_in", "internal", "client", "validation"], security_rule.key) && each.key == "bastion" ? "*" : "Tcp"
       source_port_range          = "*"
       source_address_prefix      = security_rule.value.source
       destination_address_prefix = security_rule.value.destination
