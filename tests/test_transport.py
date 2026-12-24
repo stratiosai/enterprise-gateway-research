@@ -111,7 +111,10 @@ class TransportTests(unittest.TestCase):
         app = create_app(lambda _: None, lambda _: None, "https://example.invalid/meta",
                          require_gateway_request_id=True)
 
+        marks = []
+
         def simulated_gateway(request, start):
+            marks.append(request["QUERY_STRING"])
             request_id = str(uuid4())
 
             def with_gateway_id(status, headers, exc_info=None):
@@ -125,7 +128,10 @@ class TransportTests(unittest.TestCase):
             try:
                 parts = transport.target(f"http://127.0.0.1:{server.server_port}/mcp", True)
                 with self.assertLogs("services.transport_mcp.app", "INFO") as logs:
-                    receipt = transport.verify(parts, "", 4, .2, 1, 1, False, require_gateway_id=True)
+                    receipt = transport.verify(parts, "", 4, .2, 1, 1, False, require_gateway_id=True, mark_edge=True)
+                self.assertTrue(receipt["edge_marked"])
+                self.assertEqual(marks, ["", *(f"edge_stream={receipt[case]['request_id']}"
+                                               for case in ("first", "client_disconnect", "fresh_request"))])
                 self.assertEqual(receipt["first"]["progress_events"], 2)
                 self.assertEqual(receipt["fresh_request"]["heartbeats"], 2)
                 resource = f"/subscriptions/{uuid4()}/resourceGroups/lab/providers/Microsoft.App/containerApps/probe"

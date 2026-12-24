@@ -79,10 +79,14 @@ def verify_loggers(approved, diagnostics, apim_id, api_id):
                     and "/" not in diagnostic_id.removeprefix(f"{scope}/diagnostics/")
                     and diagnostic_id.rsplit("/", 1)[1] for scope in (apim_id, api_id)),
                 "diagnostic settings belong to a different APIM service or API")
+        settings = item["properties"]
+        require(settings.get("logClientIp", False) is False, "effective diagnostic logs the caller IP")
         for pipeline in ("frontend", "backend"):
             for direction in ("request", "response"):
-                count = item["properties"][pipeline][direction]["body"]["bytes"]
+                message = settings[pipeline][direction]
+                count = message["body"]["bytes"]
                 require(type(count) is int and count == 0, "effective diagnostic logs message bodies")
+                require(message.get("headers") in (None, []), "effective diagnostic logs message headers")
 
 
 def verify_application_gateway(edge, hops, readback):
@@ -154,6 +158,7 @@ def verify(binding, binding_digest, packet, now):
             "read back the entire approved operation inventory")
     refs = set()
     verified, other = [], []
+    edge_origins = {}
     for identity, route in routes.items():
         row = evidence[identity]
         modes = set(route["transports"])
@@ -172,6 +177,8 @@ def verify(binding, binding_digest, packet, now):
         if modes.intersection(SSE_MODES):
             verify_sse_route(route, row, hops, identity)
             verified.append(identity)
+            if hops[0]["kind"] == "application_gateway":
+                edge_origins[identity] = row["apim"]["properties"]["gatewayUrl"].rstrip("/")
         else:
             other.append(identity)
     require(verified, "inventory contains no SSE operation to verify")
@@ -180,7 +187,7 @@ def verify(binding, binding_digest, packet, now):
             "starts_utc": start.isoformat(), "ends_utc": end.isoformat(),
             "sse_operations_with_verified_settings": sorted(verified), "other_operations_inventoried": sorted(other),
             "stream_delivery_verified": False, "independent_source_review_required": True,
-            "azure_operations_performed": False}
+            "azure_operations_performed": False} | ({"edge_apim_origins": edge_origins} if edge_origins else {})
 
 
 def load_private(path):

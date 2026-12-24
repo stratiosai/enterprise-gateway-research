@@ -100,6 +100,34 @@ Teardown finished at 21:07 UTC. The Container Apps environment stayed scheduled 
 M04.06 remains open for the private WAF path, supported native clients, and their reconnect semantics. The disposable direct probe uses a fresh request ID and nonce on retry, and verifies completed read-only results and server-side cancellation.
 
 
+## Join the private WAF path
+
+[Private streaming evidence diagram](../diagrams/milestones/M04.06-private-streaming-evidence.png)
+
+The direct Developer lab used unmarked calls. For the employee path, the probe adds a single `edge_stream` query parameter to each of the three read-only tool calls. The value is the same random JSON-RPC request ID used in that call's body. APIM's backend rewrite must drop unmatched query strings, as it does on the disposable operation. The anonymous challenge and tool listing stay unmarked.
+
+| Source | Exact join and policy checks |
+|---|---|
+| Application Gateway WAF v2 | Match `OriginalRequestUriWithArgs` on the approved gateway, listener, hostname and WAF policy. Verify Prevention mode, HTTPS, the reviewed APIM private endpoint address, and the attempt window. Retain the unique `TransactionId` without the caller IP. |
+| API Management Standard v2 | Match the same query marker in the gateway URL and the APIM response request ID to `CorrelationId`. Verify the approved operation, API revision, method and outcome. |
+| Azure Container Apps | Match the JSON-RPC request ID and the APIM request ID to the terminal event in the bound workspace. Require the early-close event for the disconnected request. |
+
+After the private streaming route and trusted listener are in place, use the existing TLS-verified probe from the approved inside host. Supply the approved fixture bearer in `MCP_TRANSPORT_TOKEN` and the exact OAuth resource metadata URL advertised on that listener.
+
+```bash
+python3 scripts/transport.py --url "$EMPLOYEE_STREAM_URL" --expected-metadata "$EMPLOYEE_METADATA_URL" \
+  --require-apim-correlation --mark-edge-attempts --hold 8 --first-max 8 --gap-max 6 --timeout 45 \
+  > "$PRIVATE_EDGE_PROBE"
+
+python3 scripts/collect_edge_stream_access.py --run "$RUN" --probe "$PRIVATE_EDGE_PROBE" --out "$PRIVATE_EDGE_ACCESS"
+```
+
+Use a private output directory and a restrictive umask. Run the WAF collector in the budgeted lab before teardown. It reads the exact workspace from the reviewed edge-stage input and verifies the Azure diagnostic setting before querying. Retain the sanitized APIM and Container Apps projections from the same attempt window. For the APIM URL projection, preserve the exact synthetic query marker and the reviewed APIM host. [WAF access log schema](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/agwaccesslogs) · [APIM gateway log schema](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/apimanagementgatewaylogs)
+
+Use the path verifier invocation below and add `--edge-access "$PRIVATE_EDGE_ACCESS"`. In the binding, set `url` to the employee HTTPS endpoint, `gateway_url` to the configured APIM URL for the same path, and `edge_backend_ipv4` to the approved APIM private endpoint read from the network stage and verified by the network owner. Include the WAF projection digest under `source_sha256.edge_access`. The offline result carries distinct WAF transaction IDs for all three requests.
+
+The WAF marker and join passed the local rehearsal. The Standard v2 deployment still needs the protected streaming route and private runtime attached to the budgeted edge topology, followed by live WAF and supported-client tests.
+
 ## Join the client, APIM and runtime
 
 The [sequence diagram](../diagrams/milestones/M04.06-stream-correlation.png) shows the two request identifiers and the three stream outcomes validated by this proof.

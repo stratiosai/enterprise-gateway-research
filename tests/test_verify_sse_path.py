@@ -111,6 +111,16 @@ class VerifySsePathTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "exact APIM TLS hostname"):
             self.verify()
 
+    def test_rejects_caller_ip_and_header_capture(self):
+        settings = self.sse_observation["diagnostics"][0]["properties"]
+        settings["logClientIp"] = True
+        with self.assertRaisesRegex(ValueError, "logs the caller IP"):
+            self.verify()
+        settings["logClientIp"] = False
+        settings["frontend"]["request"]["headers"] = ["Authorization"]
+        with self.assertRaisesRegex(ValueError, "logs message headers"):
+            self.verify()
+
     def test_rejects_body_logging_and_wrong_operation_scope(self):
         self.sse_observation["diagnostics"][0]["properties"]["backend"]["response"]["body"]["bytes"] = 1
         with self.assertRaisesRegex(ValueError, "logs message bodies"):

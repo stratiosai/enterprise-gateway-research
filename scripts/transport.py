@@ -49,8 +49,17 @@ def connection_for(parts, timeout):
     return http.client.HTTPSConnection(parts.hostname, parts.port, timeout=timeout, context=context)
 
 
+def edge_stream_query(request_id):
+    require(bool(re.fullmatch(r"[0-9a-f]{32}", request_id)), "invalid stream marker")
+    return f"edge_stream={request_id}"
+
+
+def marked_stream_path(path, request_id):
+    return path + "?" + edge_stream_query(request_id)
+
+
 @contextmanager
-def post(parts, method, params, credential, timeout):
+def post(parts, method, params, credential, timeout, *, mark_edge=False):
     connection = connection_for(parts, timeout)
     request_id = uuid4().hex
     metadata = {
@@ -77,7 +86,8 @@ def post(parts, method, params, credential, timeout):
         deadline.daemon = True
         deadline.start()
         try:
-            connection.request("POST", parts.path, json.dumps(body), headers)
+            path = marked_stream_path(parts.path, request_id) if mark_edge else parts.path
+            connection.request("POST", path, json.dumps(body), headers)
             with connection.getresponse() as response:
                 yield response, wire, request_id, started
         finally:
@@ -141,14 +151,14 @@ def stream_events(response, wire, started, timeout):
 
 
 def stream_call(parts, credential, timeout, hold, first_max, gap_max, *, disconnect=False,
-                require_gateway_id=False):
+                require_gateway_id=False, mark_edge=False):
     nonce = uuid4().hex
     params = {"name": TOOL, "arguments": {"nonce": nonce, "holdMs": round(hold * 1000)},
               "_meta": {"progressToken": nonce}}
     progress = []
     heartbeats = []
     attempt_start = datetime.now(timezone.utc)
-    with post(parts, "tools/call", params, credential, timeout) as (response, wire, request_id, started):
+    with post(parts, "tools/call", params, credential, timeout, mark_edge=mark_edge) as (response, wire, request_id, started):
         observation = {"request_id": request_id, "started_utc": attempt_start.isoformat()}
         if require_gateway_id:
             ids = response.headers.get_all("X-MCP-Request-Id", [])
@@ -197,7 +207,8 @@ def stream_call(parts, credential, timeout, hold, first_max, gap_max, *, disconn
 
 
 def verify(parts, credential, timeout, hold, first_max, gap_max, require_challenge, *, require_gateway_id=False,
-           expected_metadata=None):
+           expected_metadata=None, mark_edge=False):
+    require(not mark_edge or require_gateway_id, "edge evidence requires gateway request IDs")
     started = datetime.now(timezone.utc)
     if require_challenge:
         with post(parts, "tools/list", {}, "", timeout) as (response, _, _, _):
@@ -213,14 +224,16 @@ def verify(parts, credential, timeout, hold, first_max, gap_max, require_challen
         require(isinstance(tools, list) and len(tools) == 1 and tools[0].get("name") == TOOL
                 and tools[0].get("annotations", {}).get("readOnlyHint") is True and not result.get("nextCursor"),
                 "expected an isolated route exposing only the synthetic read-only probe")
-    first = stream_call(parts, credential, timeout, hold, first_max, gap_max, require_gateway_id=require_gateway_id)
+    first = stream_call(parts, credential, timeout, hold, first_max, gap_max,
+                        require_gateway_id=require_gateway_id, mark_edge=mark_edge)
     cancelled = stream_call(parts, credential, timeout, hold, first_max, gap_max, disconnect=True,
-                            require_gateway_id=require_gateway_id)
-    retry = stream_call(parts, credential, timeout, hold, first_max, gap_max, require_gateway_id=require_gateway_id)
+                            require_gateway_id=require_gateway_id, mark_edge=mark_edge)
+    retry = stream_call(parts, credential, timeout, hold, first_max, gap_max,
+                        require_gateway_id=require_gateway_id, mark_edge=mark_edge)
     return {"protocol": VERSION, "challenge_verified": require_challenge, "url": parts.geturl(),
             "started_utc": started.isoformat(), "finished_utc": datetime.now(timezone.utc).isoformat(),
             "first": first, "client_disconnect": cancelled, "fresh_request": retry,
-            "server_cancellation_verified": False}
+            "server_cancellation_verified": False} | ({"edge_marked": True} if mark_edge else {})
 
 
 def main():
@@ -229,11 +242,16 @@ def main():
     parser.add_argument("--loopback", action="store_true", help="Permit HTTP on 127.0.0.1 only, without credentials")
     parser.add_argument("--require-apim-correlation", action="store_true",
                         help="Require one gateway-assigned response request ID per streaming attempt")
+    parser.add_argument("--expected-metadata", help="Approved OAuth resource metadata URL for the Bearer challenge")
+    parser.add_argument("--mark-edge-attempts", action="store_true",
+                        help="Mark the three synthetic tool calls for an approved WAF evidence collection")
     parser.add_argument("--hold", type=float, default=2)
     parser.add_argument("--first-max", type=float, default=1.5)
     parser.add_argument("--gap-max", type=float, default=2)
     parser.add_argument("--timeout", type=float, default=15)
     args = parser.parse_args()
+    if args.mark_edge_attempts and not args.loopback and not args.expected_metadata:
+        parser.error("edge evidence requires the approved OAuth resource metadata URL")
     if not (0.2 <= args.hold <= 120 and 0 < args.first_max < args.timeout <= 600
             and 0 < args.gap_max < args.timeout and 2 * args.hold < args.timeout):
         parser.error("invalid timing thresholds")
@@ -243,8 +261,13 @@ def main():
     try:
         parts = target(args.url, args.loopback)
         require(not args.loopback or parts.scheme == "http", "loopback mode requires local HTTP")
+        if args.expected_metadata:
+            metadata = target(args.expected_metadata)
+            require((metadata.hostname, metadata.port) == (parts.hostname, parts.port),
+                    "the OAuth resource metadata must use the approved listener")
         evidence = verify(parts, credential, args.timeout, args.hold, args.first_max, args.gap_max, not args.loopback,
-                          require_gateway_id=args.require_apim_correlation)
+                          require_gateway_id=args.require_apim_correlation, expected_metadata=args.expected_metadata,
+                          mark_edge=args.mark_edge_attempts)
         print(json.dumps({"utc": datetime.now(timezone.utc).isoformat(), "fixture_scope": "local" if args.loopback else "remote",
                           "threshold_ms": {"hold": round(args.hold * 1000), "first_max": round(args.first_max * 1000),
                                            "gap_max": round(args.gap_max * 1000), "timeout": round(args.timeout * 1000)}}

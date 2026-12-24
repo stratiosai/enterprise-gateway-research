@@ -4,7 +4,7 @@ from uuid import uuid4
 
 from scenario import utc
 import test_verify_sse_path
-from transport import VERSION
+from transport import VERSION, marked_stream_path
 from verify_transport_path import verify
 from verify_transport_runtime import ATTEMPTS
 
@@ -66,6 +66,58 @@ class TransportPathTest(unittest.TestCase):
         self.assertTrue(result["server_cancellation_verified_in_packet"])
         self.assertFalse(result["azure_operations_performed"])
         self.assertEqual(set(result["attempts"]), set(ATTEMPTS))
+
+    def enable_edge_projection(self):
+        self.binding["source_mode"] = "owner_projection"
+        self.binding["edge_backend_ipv4"] = "10.40.2.4"
+        self.records["configuration"]["source_mode"] = "owner_projection"
+        self.records["probe"]["edge_marked"] = True
+        route = self.records["configuration_binding"]["routes"][0]
+        edge = route["edge"]
+        rows = []
+        for case, gateway_record in zip(ATTEMPTS, self.records["gateway"]):
+            probe = self.records["probe"][case]
+            uri = marked_stream_path("/catalog/mcp", probe["request_id"])
+            gateway_record["url"] = "https://platform-apim.azure-api.net" + uri
+            rows.append({
+                "uri": uri, "resource_id": route["hops"][0]["resource_id"],
+                "listener": edge["listener_id"].rsplit("/", 1)[-1], "host": edge["listener_host"],
+                "waf_policy_id": edge["waf_id"], "waf_mode": "Prevention",
+                "method": "POST", "tls": "TLSv1.2", "origin_routed": "10.40.2.4:443",
+                "event_utc": gateway_record["event_utc"], "transaction_id": str(uuid4()),
+                "status": 499 if case == "client_disconnect" else 200, "origin_status": 200,
+            })
+        self.records["edge_access"] = rows
+
+    def test_requires_and_joins_the_exact_waf_access_record_for_owner_evidence(self):
+        self.enable_edge_projection()
+        result = self.verify()
+        self.assertTrue(result["private_edge_verified_in_packet"])
+        self.assertEqual(result["attempts"]["client_disconnect"]["waf_transaction_id"],
+                         self.records["edge_access"][1]["transaction_id"])
+        del self.records["edge_access"]
+        with self.assertRaisesRegex(ValueError, "requires exact WAF access evidence"):
+            self.verify()
+
+    def test_rejects_shadow_listener_reused_marker_wrong_ip_and_wrong_apim_url(self):
+        self.enable_edge_projection()
+        row = self.records["edge_access"][0]
+        for name, value, expected in (
+            ("listener", "shadow", "private backend or request"),
+            ("origin_routed", "10.40.2.5:443", "private backend or request"),
+            ("waf_mode", "Detection", "private backend or request"),
+            ("uri", self.records["edge_access"][1]["uri"], "duplicated stream marker"),
+        ):
+            with self.subTest(field=name):
+                previous = row[name]
+                row[name] = value
+                with self.assertRaisesRegex(ValueError, expected):
+                    self.verify()
+                row[name] = previous
+        gateway_row = self.records["gateway"][0]
+        gateway_row["url"] = self.binding["gateway_url"]
+        with self.assertRaisesRegex(ValueError, "API revision, URL or outcome"):
+            self.verify()
 
     def test_refuses_a_gateway_id_from_another_stream(self):
         self.records["runtime"][1]["gateway_request_id"] = self.records["gateway"][0]["gateway_request_id"]
