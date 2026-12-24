@@ -212,3 +212,23 @@ For the same approved tenant and lane, add `lane` to the agent audit and regiona
 Create a private coverage binding with `tenant_id`, `lane`, `audit_run`, `regional_run`, `tenant_run`, `regional_review_sha256` and `tenant_review_sha256`. Add `--coverage-binding "$COVERAGE_BINDING" --regional-review "$REGIONAL_REVIEW" --tenant-review "$TENANT_REVIEW"` to the agent-audit plan and apply commands. Include the incident binding and packet. The reviewed plan pins every file used by the combined report. Each source can use its own run alias, and the tenant and lane must match across all three.
 
 Offline rehearsal `eg-603157010603` recorded two matched incident cases and one unresolved case for Q06, an approved two-workspace count-only projection for Q16, and eight open tenant owner handoffs for Q19. The receipt is a combined index of those findings. Independent source review and live evidence still gate the three acceptance receipts.
+
+#### Reproduce the combined review after expiry
+
+![Three evidence tracks join in a private replay of Agent 365 and APIM correlation, regional count-only export, and eight tenant handoffs](../diagrams/milestones/Q06-Q16-Q19-agent-evidence-replay.png)
+
+The diagram shows the review workflow. The replay reads saved projections and receipts. The regional digest points to evidence held in the approved region.
+
+
+Regenerate the regional and tenant receipts with the original private inputs. Use the [count-only regional export verifier](evidence-retention.md#verify-the-count-only-regional-export) and [tenant readiness verifier](tenant-preflight.md#reconcile-the-eight-owner-handoffs-offline). The combined review checks both outputs against the original approval.
+
+```sh
+python3 scripts/scenario.py agent-audit --run "$REVIEW_RUN" --verify-sources \
+  --plan-sha256 "$REVIEWED_WORKLOAD_SHA" --binding "$AUDIT_BINDING" --gateway "$APIM_PROJECTION" \
+  --audit "$AUDIT_PROJECTION" --incident-binding "$INCIDENT_BINDING" --incident-packet "$INCIDENT_PACKET" \
+  --coverage-binding "$COVERAGE_BINDING" --regional-review "$REGIONAL_REVIEW" --tenant-review "$TENANT_REVIEW"
+```
+
+Add `--dependencies` if the original plan included it. The verifier checks the private source digests, reruns the APIM-to-audit and incident joins, and compares the complete report with the archived result. The regional verifier checks a digest pointer to the retained artifact. Share the approved count-only export through the regional review handoff.
+
+For `eg-603157010603`, both regenerated receipts matched their original bytes, and the expired run reproduced its saved combined report. Q06 kept the unresolved link and Q19 kept all eight owner handoffs open.

@@ -5,6 +5,7 @@ import sys
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 from uuid import uuid4
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
@@ -58,7 +59,13 @@ class AgentAuditTests(unittest.TestCase):
             self.assertEqual(result["counts"], {"contextual": 1})
             self.assertEqual(result["matched_denials"], 0)
             self.assertFalse(result["technical_join_complete"])
-            paths["audit"].write_text("[]")
+            archived = {key: value for key, value in plan.items() if key != "plan_sha256"}
+            with patch("local_scenario.utc", side_effect=AssertionError("replay must not open a new lease")):
+                _, ((_, replay),) = prepare(args, archived=archived)
+                self.assertEqual(replay(None), result)
+                paths["audit"].write_text("[]")
+                with self.assertRaisesRegex(ValueError, "sources differ from the archived approved plan"):
+                    prepare(args, archived=archived)
             changed, _ = prepare(args)
             self.assertNotEqual(changed["plan_sha256"], plan["plan_sha256"])
             self.assertEqual(review(root), result)

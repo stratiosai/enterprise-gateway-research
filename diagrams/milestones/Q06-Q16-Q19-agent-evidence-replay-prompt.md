@@ -1,0 +1,7 @@
+# Agent evidence replay across Q06, Q16 and Q19
+
+Generated with the built-in ImageGen tool.
+
+```text
+Use case: infographic-diagram. A crisp enterprise architecture workbook sheet for a senior principal Azure architect, landscape 3:2, white background with navy bars, readable Segoe-style typography, Azure blue, teal and lavender rounded technical zones. Title exactly "Offline Agent Evidence Review". Subtitle "One approved tenant and lane • Three evidence tracks". Three stacked horizontal lanes, each with two small boxes and an arrow. Lane 1 title "Q06 | Agent-to-backend correlation". Boxes "Agent 365 / Purview + APIM" → "Exact request and backend outcome". Tiny subline "Keep contextual joins open". Lane 2 title "Q16 | Regional evidence limits". Boxes "Azure Monitor workspace receipts" → "Counts + regional digest pointer". Tiny subline "Restricted rows stay regional". Lane 3 title "Q19 | Tenant readiness". Boxes "Saved tenant inventory + owner receipts" → "Eight owner handoffs". Tiny subline "Missing evidence stays open". Three thin separate lines converge from the output of each lane into a large simple right-side box titled "Pinned private review", with exactly three steps "1  Check approval and source digests", "2  Recompute the archived findings", "3  Preserve unresolved evidence". Footer "Offline replay uses saved files" and "Independent review still required". Use recognizable Azure/Entra/monitoring style pictograms with no company logo. Technical, legible, generous space, no extra words or implied cloud connections from the offline review.
+```

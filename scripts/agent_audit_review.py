@@ -101,7 +101,7 @@ def summarize_coverage(data, report):
     }
 
 
-def prepare(args):
+def prepare(args, *, archived=None):
     if any(getattr(args, name) is None for name in REQUIRED):
         raise ValueError("provide a private binding, gateway projection and audit projection")
     if (args.incident_binding is None) != (args.incident_packet is None):
@@ -113,11 +113,16 @@ def prepare(args):
                for name in (*REQUIRED, *OPTIONAL) if getattr(args, name, None) is not None}
     data = {name: unique_json(payload) for name, payload in sources.items()}
     fingerprints = {name: sha256(payload).hexdigest() for name, payload in sources.items()}
+    stage = "reconcile-approved-projections"
+    fields = {"audit_run": data["binding"]["run"], "source_sha256": fingerprints}
+    if archived is None:
+        plan = local_scenario.plan(args.run, args.expires_at, "agent-audit", (stage,), **fields)
+    else:
+        if any(archived.get(key) != value for key, value in fields.items()) or archived["stages"] != [stage]:
+            raise ValueError("agent audit sources differ from the archived approved plan")
+        plan = archived
     if "coverage_binding" in data:
         bind_coverage(data, fingerprints)
-    audit_run = data["binding"]["run"]
-    plan = local_scenario.plan(args.run, args.expires_at, "agent-audit", ("reconcile-approved-projections",),
-                               audit_run=audit_run, source_sha256=fingerprints)
 
     def review(_):
         report = reconcile(data["binding"], data["gateway"]["gateway"], data["audit"], data.get("dependencies", []))
@@ -135,6 +140,11 @@ def prepare(args):
     return plan, ((NAMES[0], review),)
 
 
+def replay(args, archived):
+    _, checkpoints = prepare(args, archived=archived)
+    return {name: step(None) for name, step in checkpoints}
+
+
 def main(argv):
     return local_scenario.main(argv, scenario="agent-audit", names=NAMES, prepare=prepare,
-                               inputs=(*REQUIRED, *OPTIONAL))
+                               inputs=(*REQUIRED, *OPTIONAL), replay=replay)
