@@ -141,6 +141,25 @@ class FederationTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "client discovery differs"):
             verify_surviving_client(sources, pins, plan)
 
+    def test_q20_candidate_keeps_normalized_rows_separate_from_native_acceptance(self):
+        from federation_review import q20_candidate
+        from verify import contract_sha256, contracts
+
+        _, plan, bundle = fixture()
+        report = federation.reconcile(plan, bundle) | {
+            "native_primary_receipts": 0, "catalog_retirement_verified": True,
+            "incident_link_verified": True, "source_sha256": {"bundle": "a" * 64},
+        }
+        draft = q20_candidate(report, plan, "eg-123456789abc", contract_sha256("Q20"))
+        self.assertEqual(draft["normalized_matrix"]["unique_cases"], 18)
+        self.assertIsNone(draft["observed"]["unique_cases"])
+        self.assertEqual(draft["observed"]["catalog_sources"], 2)
+        self.assertIsNone(draft["observed"]["independent_retirement"])
+        self.assertEqual(draft["observed"]["incident_linked"], 1)
+        self.assertEqual(draft["status"], "inconclusive")
+        self.assertIn("live_source_evidence", draft["requires_review"])
+        self.assertEqual(set(draft["observed"]), {key for key, _, _ in contracts()[0]["Q20"][2]})
+
     def test_requires_different_subscriptions_and_connection_references(self):
         binding, _, _ = fixture()
         binding["gateways"]["domain"] = copy.deepcopy(binding["gateways"]["platform"])

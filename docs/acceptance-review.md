@@ -69,3 +69,9 @@ python3 scripts/verify.py --scope "$LANE" --run "$RUN" --q Q06 \\
 ```
 
 Omit `--q` to check all 23 decisions. Verification fails when required measurements, approved trust, either signature or referenced evidence is missing. Scope, run and decision identifiers are signed as receipt content. A lab signature copied into the corporate lane cannot satisfy its scope. The measured artifacts and criteria still need independent source inspection and the approved internal release pipeline must invoke this gate before promotion.
+
+## Prepare the federation review draft
+
+Run the [offline federation review](federation-evidence.md#run-the-offline-federation-review) with the saved matrix and any available native, incident and catalog receipts. The resulting `federation-review.json` includes a `q20_candidate` section. The approved run pins the Q20 decision row and each source file. The draft reports the reconciled matrix separately from the primary native client evidence. It also shows the remaining receipt and review requirements.
+
+Use the draft to prepare the reviewed Q20 evidence packet after the live run. Attach the originating portal or runtime receipts and the independent reviewer evidence. The draft stays inconclusive even when the normalized checks pass.

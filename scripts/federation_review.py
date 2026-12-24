@@ -5,6 +5,7 @@ from hashlib import sha256
 from federation import GATEWAYS, guid, make_plan, match_fields, reconcile, require, timestamp, verify_native
 import local_scenario
 from receipt_signatures import HEX_DIGEST, bounded_file, unique_json
+from verify import contract_sha256
 from verify_sentinel import SENTINEL_PRODUCTS
 
 NAMES = ("federation-review.json",)
@@ -112,6 +113,33 @@ def verify_surviving_client(sources, fingerprints, matrix):
             "request_id": request, "discovery_source_sha256": fingerprints["post_withdrawal_discovery"]}
 
 
+def q20_candidate(report, matrix, run, contract_hash):
+    cases = matrix["cases"].values()
+    normalized = {"subscriptions": len({case["subscription_id"] for case in cases}),
+                  "clients": len({case["surface"] for case in cases}),
+                  "unique_cases": len(report["primary_cases"]), "allows": report["primary_grants"],
+                  "denies": report["primary_refusals"], "denied_forwards": 0}
+    native_complete = report["native_primary_receipts"] == len(report["primary_cases"])
+    catalog_verified = report["catalog_retirement_verified"]
+    client_verified = report.get("post_withdrawal_client_verified") is True
+    incident_verified = report["incident_link_verified"]
+    checks = {"native_primary_invocations": native_complete, "two_catalog_sources": catalog_verified,
+              "surviving_client_after_withdrawal": client_verified, "sentinel_and_defender_incident": incident_verified,
+              "retry_reconciliation": report["unmatched_retries"] == 0}
+    observed = {key: value if native_complete or key in ("subscriptions", "denied_forwards") else None
+                for key, value in normalized.items()}
+    observed |= {"catalog_sources": 2 if catalog_verified else None,
+                 "independent_retirement": 1 if catalog_verified and client_verified else None,
+                 "incident_linked": 1 if incident_verified else None}
+    open_checks = [name for name, passed in checks.items() if not passed]
+    if matrix["environment"] == "synthetic":
+        open_checks.append("live_source_evidence")
+    return {"kind": "federation_review_candidate", "question": "Q20", "run": run,
+            "evidence_environment": matrix["environment"], "status": "inconclusive", "acceptance_sha256": contract_hash,
+            "normalized_matrix": normalized, "observed": observed, "source_pins": report["source_sha256"],
+            "requires_review": [*open_checks, "live_source_provenance", "independent_source_review"]}
+
+
 def prepare(args):
     if args.bindings is None or args.bundle is None:
         raise ValueError("provide private federation bindings and a normalized evidence bundle")
@@ -129,9 +157,10 @@ def prepare(args):
     if sources["bundle"].get("review_mode") == "progress":
         raise ValueError("progress evidence cannot close the federation matrix")
     matrix = make_plan(sources["bindings"])
+    contract_hash = contract_sha256("Q20")
     approved = local_scenario.plan(args.run, args.expires_at, "federation", ("verify-two-gateway-matrix",),
                                    source_sha256=fingerprints, input_environment=matrix["environment"],
-                                   matrix_cases=len(matrix["cases"]))
+                                   matrix_cases=len(matrix["cases"]), acceptance_sha256=contract_hash)
 
     def review(_):
         bundle = sources["bundle"]
@@ -152,6 +181,7 @@ def prepare(args):
             receipt.update(verify_surviving_client(sources, fingerprints, matrix))
         if "access_review" in sources:
             receipt.update(verify_ownership(sources["bindings"], sources["access_review"]))
+        receipt["q20_candidate"] = q20_candidate(receipt, matrix, args.run, contract_hash)
         return receipt
 
     return approved, ((NAMES[0], review),)
