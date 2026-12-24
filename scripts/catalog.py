@@ -1,12 +1,15 @@
 """Read and compare a disposable API Center inventory against approved MCP endpoints."""
 import argparse
+from hashlib import sha256
 import json
 import os
 import re
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from scenario import RUNS, az, read, rg_scope, verify_account, write_once
+from lab_cost import timestamp
+from receipt_signatures import bounded_file, unique_json
+from scenario import RUNS, az, checkpoint_once, read, rg_scope, utc, verify_account, write_once
 
 API = "2024-03-01"
 ARM = "https://management.azure.com"
@@ -125,18 +128,82 @@ def inventory(manifest, fetch=az, *, details=False):
     return entries
 
 
+def indexed_snapshot(snapshot, workspace):
+    if snapshot["workspace_id"].lower() != workspace.lower():
+        raise ValueError("catalog snapshot is from a different workspace")
+    rows = snapshot["assets"]
+    assets = {asset["key"]: asset for asset in rows}
+    if len(assets) != len(rows):
+        raise ValueError("catalog snapshot contains duplicate asset keys")
+    return assets
+
+
+def verify_withdrawal(intent, reviewed_sha, before, after, workspace):
+    from catalog_release import document_hash
+
+    if document_hash(intent) != reviewed_sha or intent.get("deployment_performed") is not False:
+        raise ValueError("catalog withdrawal requires the reviewed retirement intent")
+    requested = intent["catalog_assets_to_withdraw"]
+    if len(requested) != 1 or intent["retiring_route"]["kind"] != "mcp":
+        raise ValueError("select a retirement intent for one MCP catalog asset")
+    key, = requested
+    if key != f"{intent['scope']['service']}-{intent['retiring_route']['name']}":
+        raise ValueError("retirement asset differs from the selected service and route")
+    initial = indexed_snapshot(before, workspace)
+    final = indexed_snapshot(after, workspace)
+    if timestamp(before["observed_at"]) >= timestamp(after["observed_at"]):
+        raise ValueError("catalog withdrawal snapshots are out of order")
+    preserved = intent["catalog_assets_to_preserve"]
+    expected = requested | preserved
+    baseline = compare(expected, [initial[name] for name in expected if name in initial])
+    if baseline["differences"]:
+        raise ValueError("catalog baseline differs from the reviewed route and surviving assets")
+
+    retired = final.get(key)
+    if retired is not None and retired != (initial[key] | {"endpoints": []}):
+        raise ValueError("retired catalog asset is still advertised or its metadata changed")
+    unrelated_before = {name: asset for name, asset in initial.items() if name != key}
+    unrelated_after = {name: asset for name, asset in final.items() if name != key}
+    if unrelated_before != unrelated_after:
+        raise ValueError("catalog withdrawal changed an unrelated asset")
+    visible_controls = sorted(name for name, asset in unrelated_after.items() if asset["endpoints"])
+    return {"retirement_intent_sha256": reviewed_sha, "workspace_id": workspace, "withdrawn_asset": key,
+            "asset_record_retained": retired is not None, "visible_controls": visible_controls,
+            "preserved_assets": sorted(unrelated_after), "before_utc": before["observed_at"],
+            "after_utc": after["observed_at"], "apim_runtime_verified": False}
+
+
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["diff", "plan", "verify"])
+    parser.add_argument("command", choices=["diff", "plan", "verify", "snapshot", "verify-withdrawal"])
     parser.add_argument("--run")
-    parser.add_argument("--plan", type=Path, required=True)
+    parser.add_argument("--plan", type=Path)
+    parser.add_argument("--intent", type=Path)
+    parser.add_argument("--reviewed-sha256")
+    parser.add_argument("--before", type=Path)
+    parser.add_argument("--after", type=Path)
+    parser.add_argument("--workspace-id")
     parser.add_argument("--release", type=Path, help="Protected deployment binding for verify")
     parser.add_argument("--out", type=Path, help="New private verification receipt")
     args = parser.parse_args()
-    if args.command != "plan" and not re.fullmatch(r"eg-[0-9a-f]{12}", args.run or ""):
+    if args.command in {"snapshot", "diff", "verify"} and not re.fullmatch(r"eg-[0-9a-f]{12}", args.run or ""):
         parser.error("invalid run alias")
     try:
+        if args.command in {"diff", "plan", "verify"} and not args.plan:
+            raise ValueError("this catalog command requires --plan")
+        if args.command == "verify-withdrawal":
+            if not all((args.intent, args.reviewed_sha256, args.before, args.after, args.workspace_id, args.out)):
+                raise ValueError("verify-withdrawal requires intent, reviewed digest, snapshots, workspace and output")
+            intent = unique_json(bounded_file(args.intent, 256 * 1024))
+            before = bounded_file(args.before, 2 * 1024 * 1024)
+            after = bounded_file(args.after, 2 * 1024 * 1024)
+            receipt = verify_withdrawal(intent, args.reviewed_sha256, unique_json(before), unique_json(after),
+                                        args.workspace_id)
+            checkpoint_once(args.out, receipt | {"before_sha256": sha256(before).hexdigest(),
+                                                  "after_sha256": sha256(after).hexdigest()})
+            print(json.dumps({"receipt": str(args.out), "visible_controls": len(receipt["visible_controls"])}))
+            return 0
         if args.command == "plan":
             from catalog_release import promotion_metadata
             if not args.out:
@@ -148,6 +215,17 @@ def main():
         manifest = read(RUNS / args.run / "binding.json")
         if manifest["run"] != args.run:
             raise ValueError("run binding differs from the requested run")
+        if args.command == "snapshot":
+            if not args.out:
+                raise ValueError("snapshot requires --out")
+            verify_account(manifest, az(manifest, "account", "show"))
+            assets = inventory(manifest)
+            workspace = rg_scope(manifest) + (
+                f"/providers/Microsoft.ApiCenter/services/{manifest['run']}-inventory/workspaces/default"
+            )
+            checkpoint_once(args.out, {"workspace_id": workspace, "observed_at": utc().isoformat(), "assets": assets})
+            print(json.dumps({"snapshot": str(args.out), "assets": len(assets)}))
+            return 0
         if args.command == "verify":
             from catalog_release import verify
             if not args.release or not args.out:

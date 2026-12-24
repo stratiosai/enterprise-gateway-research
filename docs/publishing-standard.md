@@ -100,6 +100,18 @@ The output pins the two promotions and their diff. It identifies the previous en
 
 For live retirement, bind the selected logical route to the installed APIM revision and any exact API Center deployment. Establish a baseline for unrelated assets in the shared catalog. Prove the gateway and backend block current and fresh requests with zero downstream effects before removing the route through the owning pipeline. Verify the catalog withdraws the selected deployment and surviving assets still work. Retain the approval, before and after evidence, and rollback inputs. See [M03.15 in the implementation plan](../plans.md).
 
+### Verify saved catalog snapshots after withdrawal
+
+The operator can capture the approved disposable Free API Center workspace with `python3 scripts/catalog.py snapshot --run "$RUN" --out "$PRIVATE_SNAPSHOT"`. Capture once before withdrawal and again after discovery converges. Keep both original captures with the approved workspace ID and the SHA-256 returned by `publish.py withdraw`.
+
+```sh
+python3 scripts/catalog.py verify-withdrawal --intent "$PRIVATE_RETIREMENT_INTENT" \
+  --reviewed-sha256 "$REVIEWED_INTENT_SHA256" --workspace-id "$APPROVED_WORKSPACE_ID" \
+  --before "$BEFORE_SNAPSHOT" --after "$AFTER_SNAPSHOT" --out "$PRIVATE_WITHDRAWAL_RECEIPT"
+```
+
+This check reads local files. It verifies that the target was originally advertised at the reviewed endpoint and now has no advertised runtime URL. It accepts an absent asset or an unchanged historical record with no active URL. It rejects changed unrelated inventory and reports the surviving advertised controls. A receipt with zero visible controls leaves the control check open. Retain source provenance and verify the APIM denial, zero downstream effects and control invocation independently.
+
 ## Render a reviewed native MCP release for Terraform
 
 The platform registry adds three lookups for native MCP. Under `hosts[hostname].apim_by_environment[environment]`, store the existing APIM service ARM ID. Under `backends[backend_alias].apim_backends[lowercase_service_id]`, store the existing APIM backend name. Under `native_mcp[environment][service][route]`, store the APIM `api_name` and the SHA-256 of the exact reviewed team policy bytes in `policy_sha256`. Review those bindings in the platform registry before pinning the promotion digest. Keep credentials in the platform's managed configuration.
