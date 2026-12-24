@@ -140,6 +140,8 @@ def main():
                     "observed_utc": utc().isoformat(),
                 })
                 print(destination, flush=True)
+    except transport.ProbeError as error:
+        parser.exit(2, f"Transport probe failed its protocol or timing check: {error}.\n")
     except (AttributeError, KeyError, OSError, TypeError, ValueError, RuntimeError, http.client.HTTPException) as error:
         parser.exit(2, f"Transport probe stopped ({type(error).__name__}). Check the private run receipts.\n")
 

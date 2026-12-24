@@ -19,8 +19,8 @@ class CollectorTest(TestCase):
                          "tenant_id": str(uuid4()), "expires_at": "2099-01-01T00:00:00+00:00"}
         self.ids = ids = collector.targets(self.manifest)
         self.app = self.manifest["run"] + "-transport"
-        origin = "synthetic.eastus.azurecontainerapps.io"
-        self.deployed = {"gateway_id": ids["gateway"], "api_id": ids["api"], "runtime_id": ids["app"],
+        origin = f"{self.app}.synthetic-env.eastus.azurecontainerapps.io"
+        self.deployed = {"gateway_id": ids["gateway"], "api_id": ids["api"] + ";rev=1", "runtime_id": ids["app"],
                          "url": ids["url"], "operation": "invoke", "origin": "https://" + origin}
         customer = str(uuid4())
         resources = {
@@ -39,14 +39,16 @@ class CollectorTest(TestCase):
                     for name, props in resources.items()}
         self.arm[ids["gateway"]]["sku"] = {"name": "Developer"}
         policy_id = ids["operation"] + "/policies/policy"
-        self.arm[policy_id] = {"id": policy_id, "properties": {"format": "rawxml", "value": SAFE_XML}}
+        policy = SAFE_XML.replace("<inbound>", f'<inbound><set-backend-service base-url="https://{origin}" />', 1)
+        self.arm[policy_id] = {"id": policy_id, "properties": {"format": "rawxml", "value": policy}}
         self.arm[ids["gateway"] + "/diagnostics"] = {"value": []}
         diagnostic_id = ids["api"] + "/diagnostics/applicationinsights"
         self.arm[ids["api"] + "/diagnostics"] = {
             "value": [{"id": diagnostic_id, "name": "applicationinsights", "properties": {}}]
         }
 
-    def arm_get(self, manifest, command, operation, verb, url_flag, url):
+    def arm_get(self, manifest, command, operation, verb, url_flag, url, header_flag, header):
+        self.assertEqual((header_flag, header), ("--headers", "Accept=application/json"))
         self.assertEqual(manifest, self.manifest)
         self.assertEqual((command, operation, verb, url_flag), ("rest", "--method", "get", "--url"))
         parsed = urlsplit(url)
@@ -118,6 +120,11 @@ class CollectorTest(TestCase):
         }
         rows = {source: sample.records[source] for source in ("gateway", "runtime")}
         readback = self.capture()
+        for row in rows["gateway"]:
+            row["response_status"] = str(row["response_status"])
+            row["backend_status"] = str(row["backend_status"])
+        for row in rows["runtime"]:
+            row.update(environment="synthetic-env", observed_resource_id="")
         delays = []
         queries = []
 
@@ -136,7 +143,9 @@ class CollectorTest(TestCase):
         self.assertEqual(delays, [15])
         self.assertIn(self.ids["gateway"], queries[0])
         self.assertIn(self.ids["environment"], queries[1])
-        self.assertIn(r'(\{.*\})$', queries[1])
+        self.assertIn(r'(\{.*\})\s*$', queries[1])
+        self.assertEqual(rows["runtime"][0]["resource_binding"], "workspace_and_environment")
+        self.assertEqual(rows["gateway"][0]["response_status"], 200)
         rows["gateway"].append(rows["gateway"][0])
         with self.assertRaisesRegex(ValueError, "ambiguous"):
             collector.poll_logs(self.manifest, readback, probe, attempts=1, fetch=query)

@@ -31,7 +31,7 @@ def targets(manifest):
 
 def fetch_arm(manifest, identifier, api_version, *, query="", fetch=az):
     url = f"https://management.azure.com{identifier}?api-version={api_version}{query}"
-    item = fetch(manifest, "rest", "--method", "get", "--url", url)
+    item = fetch(manifest, "rest", "--method", "get", "--url", url, "--headers", "Accept=application/json")
     if "id" in item:
         require(item["id"].rstrip("/").lower() == identifier.lower(), "Azure returned a different ARM resource")
     return item
@@ -51,10 +51,22 @@ def diagnostic_set(manifest, scope, fetch):
     return result
 
 
+def runtime_origin(policy, app_name):
+    require(isinstance(policy, str) and len(policy) <= 450000
+            and not re.search(r"<!\s*(DOCTYPE|ENTITY)", policy, re.I), "invalid policy XML for origin binding")
+    root = ElementTree.fromstring(policy)
+    backends = root.findall("./inbound/set-backend-service")
+    require(len(backends) == 1, "expected one effective Container Apps origin")
+    origin = backends[0].get("base-url", "")
+    matched = re.fullmatch(rf"https://{re.escape(app_name)}\.([a-z0-9-]+)\.[a-z0-9-]+\.azurecontainerapps\.io", origin)
+    require(matched is not None, "the effective backend does not identify the run's environment")
+    return origin, matched[1]
+
+
 def capture(manifest, deployed, *, fetch=az):
     ids = targets(manifest)
     require(deployed["gateway_id"].lower() == ids["gateway"].lower()
-            and deployed["api_id"].lower() == ids["api"].lower()
+            and deployed["api_id"].lower() in {ids["api"].lower(), ids["api"].lower() + ";rev=1"}
             and deployed["runtime_id"].lower() == ids["app"].lower()
             and deployed["url"] == ids["url"] and deployed["operation"] == "invoke",
             "Terraform outputs differ from the reviewed disposable transport lane")
@@ -93,10 +105,12 @@ def capture(manifest, deployed, *, fetch=az):
             and any(row.get("category") == "GatewayLogs" and row.get("enabled") is True for row in monitor["logs"]),
             "gateway and workload logs are not configured for the same approved workspace")
     raw_policy = fetch_arm(manifest, ids["operation"] + "/policies/policy", "2024-05-01",
-                           query="&format=rawxml", fetch=fetch)
+                           query="&format=xml", fetch=fetch)
     require(raw_policy["id"].lower() == (ids["operation"] + "/policies/policy").lower()
             and raw_policy["properties"]["format"] in {"rawxml", "xml"}, "unexpected operation policy readback")
     policy = raw_policy["properties"]["value"]
+    origin, _ = runtime_origin(policy, manifest["run"] + "-transport")
+    require(origin == deployed["origin"], "APIM forwards to a different Container Apps origin")
     global_rules = diagnostic_set(manifest, ids["gateway"], fetch)
     api_rules = diagnostic_set(manifest, ids["api"], fetch)
     effective = []
@@ -161,7 +175,7 @@ def probe_ids(probe, manifest, ids, now):
     return start, end + LOG_DELAY, rpc, gateway
 
 
-def statements(ids, app_name, start, end, rpc, gateway):
+def statements(ids, app_name, environment_label, start, end, rpc, gateway):
     bounds = f"TimeGenerated between (datetime({start.isoformat()}) .. datetime({end.isoformat()}))"
     rpc_array = ", ".join(f"'{key}'" for key in rpc)
     gateway_array = ", ".join(f"'{key}'" for key in gateway)
@@ -175,10 +189,11 @@ def statements(ids, app_name, start, end, rpc, gateway):
 | take 4""",
         "runtime": rf"""ContainerAppConsoleLogs_CL
 | where {bounds} and ContainerAppName_s =~ '{app_name}'
-| where _ResourceId in~ ('{ids["app"]}', '{ids["environment"]}')
-| extend d=parse_json(extract(@"(\{{.*\}})$", 1, Log_s))
+| where EnvironmentName_s =~ '{environment_label}'
+| where isempty(_ResourceId) or _ResourceId in~ ('{ids["app"]}', '{ids["environment"]}')
+| extend d=parse_json(extract(@"(\{{.*\}})\s*$", 1, Log_s))
 | where d.event == 'transport_probe_terminal' and tostring(d.request_id) in ({rpc_array})
-| project app=ContainerAppName_s, resource_id=_ResourceId, event_utc=TimeGenerated,
+| project app=ContainerAppName_s, environment=EnvironmentName_s, observed_resource_id=_ResourceId, event_utc=TimeGenerated,
   event=tostring(d.event), request_id=tostring(d.request_id), outcome=tostring(d.outcome),
   gateway_request_id=tostring(d.gateway_request_id)
 | take 4""",
@@ -190,7 +205,8 @@ def poll_logs(manifest, readback, probe, *, attempts, pause=time.sleep, fetch=az
     ids = readback["ids"]
     start, end, rpc, gateway = probe_ids(probe, manifest, ids, utc())
     app_name = manifest["run"] + "-transport"
-    queries = statements(ids, app_name, start, end, rpc, gateway)
+    _, environment_label = runtime_origin(readback["row"]["effective_policy_xml"], app_name)
+    queries = statements(ids, app_name, environment_label, start, end, rpc, gateway)
     expected = {"gateway": ("gateway_request_id", set(gateway)), "runtime": ("request_id", set(rpc))}
     rows = {"gateway": [], "runtime": []}
     for poll in range(attempts):
@@ -211,6 +227,19 @@ def poll_logs(manifest, readback, probe, *, attempts, pause=time.sleep, fetch=az
             require(len(actual) == len(set(actual)) and set(actual) <= ids_for_source,
                     "an exact case has ambiguous or out-of-scope log rows")
         if all(len(result) == 3 for result in rows.values()):
+            for row in rows["gateway"]:
+                for field in ("response_status", "backend_status"):
+                    # The CLI serializes numeric Log Analytics columns as strings.
+                    value = row[field]
+                    if isinstance(value, str) and re.fullmatch(r"0|[1-5][0-9]{2}", value):
+                        row[field] = int(value)
+            for row in rows["runtime"]:
+                observed = row["observed_resource_id"]
+                require(row["environment"].lower() == environment_label and
+                        (not observed or observed.lower() in {ids["app"].lower(), ids["environment"].lower()}),
+                        "runtime event belongs to a different managed environment")
+                row["resource_id"] = ids["environment"]
+                row["resource_binding"] = "workspace_and_environment" if not observed else "workspace_and_resource_id"
             return rows
         if poll < attempts - 1:
             pause(15)

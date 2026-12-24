@@ -17,7 +17,7 @@ def configure(manifest, directory, *, check_only=False, transport=False):
     api = f"{gateway}/apis/{route}"
     deployed = outputs(directory, stage)[route]
     if deployed["gateway_id"].lower() != gateway.lower() or (
-            transport and deployed["api_id"].lower() != api.lower()):
+            transport and deployed["api_id"].lower() not in {api.lower(), api.lower() + ";rev=1"}):
         raise ValueError("published route or gateway differs from this run")
 
     def rest(method, path, properties=None, *, version="2024-05-01"):

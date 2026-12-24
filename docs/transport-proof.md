@@ -78,6 +78,26 @@ python3 scripts/verify_transport_runtime.py --probe "$PRIVATE_EVIDENCE/transport
 
 6. Separately record the active gateway and edge policy, verify direct origin refusal, repeat on supported real client paths, and compare longer streaming durations to the service target. Preserve evidence and remove the disposable resources. M04.06 requires a cloud run, a supported client inventory and a joined cancellation receipt from the live runtime.
 
+## Live Developer APIM proof
+
+[Architecture diagram and measured results](../diagrams/milestones/M04.06-live-streaming-proof.png)
+
+Run `eg-c4a27846c38e` completed its direct-path evidence on December 24, 2026 at 20:38 UTC. An Entra MFA session issued the delegated `Transport.Probe` token. ARM readback verified the active API revision, exact operation policy, unbuffered forwarding, and zero message bodies and opted-in headers in the effective APIM diagnostics. The Consumption Container App accepted only the one Developer APIM IPv4 address at ingress. The probe verified the resource metadata, an APIM 401 discovery challenge, and a 403 at the unauthenticated Container Apps origin.
+
+| Timing profile | First progress across completed calls | Longest observed event gap | Complete response |
+|---|---:|---:|---:|
+| Short | 44–63 ms | 4,059 ms | 16,097 ms |
+| Extended | 41–56 ms | 12,096 ms | 48,099–48,118 ms |
+
+For each profile, two complete calls produced correlated JSON-RPC results. A third call closed after its first event. APIM logged HTTP 200 for all six requests, including the two after headers had already been emitted and the client disconnected. The Container Apps terminal events independently recorded `stream_closed_before_result` for both interrupted attempts. The six rows from each source joined through the gateway request ID and the client JSON-RPC ID for the exact active API revision.
+
+The legacy Container Apps table emitted a blank resource ID. The verifier bound those rows through the workspace configured on the run's managed environment, the environment DNS label in the read-back backend URI, the exact app name and per-attempt JSON-RPC IDs. The private packet preserves the Azure-emitted resource ID and the method used to bind the row. Azure CLI serialized APIM HTTP codes as strings, so the collector normalized canonical HTTP codes before checking them. [APIM GatewayLogs schema](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/apimanagementgatewaylogs) · [Container Apps Log Analytics schema](https://learn.microsoft.com/en-us/azure/container-apps/log-monitoring)
+
+The first Azure probe stopped with a protocol or timing error before producing a complete receipt. It received no acceptance credit. The subsequent short and extended profiles had independently reviewed timing targets and separate receipts. Each profile was replayed offline against its original request and log projections. The private profile index SHA-256 is `757db688dc8e3552e234b1497a7768d544c95a8d96d652960a9aacb1c9678073`.
+
+M04.06 remains open for the private WAF path, supported native clients, and their reconnect semantics. The disposable direct probe uses a fresh request ID and nonce on retry, and verifies completed read-only results and server-side cancellation.
+
+
 ## Join the client, APIM and runtime
 
 The [sequence diagram](../diagrams/milestones/M04.06-stream-correlation.png) shows the two request identifiers and the three stream outcomes validated by this proof.
