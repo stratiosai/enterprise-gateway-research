@@ -9,7 +9,7 @@ from uuid import uuid4
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from agent_audit import audit_projection, reconcile
-from agent_audit_review import prepare
+from agent_audit_review import join_incident, prepare
 from scenario import checkpoint_once, utc
 
 
@@ -51,7 +51,7 @@ class AgentAuditTests(unittest.TestCase):
                                "audit": self.audit}.items():
                 checkpoint_once(paths[name], data)
             args = SimpleNamespace(run="eg-778899aabbcc", expires_at=(utc() + timedelta(minutes=10)).isoformat(),
-                                   dependencies=None, **paths)
+                                   dependencies=None, incident_binding=None, incident_packet=None, **paths)
             plan, ((_, review),) = prepare(args)
             result = review(root)
             self.assertEqual(result["source_sha256"], plan["source_sha256"])
@@ -62,6 +62,37 @@ class AgentAuditTests(unittest.TestCase):
             changed, _ = prepare(args)
             self.assertNotEqual(changed["plan_sha256"], plan["plan_sha256"])
             self.assertEqual(review(root), result)
+
+    def test_offline_incident_join_requires_exact_gateway_and_independent_backend_window(self):
+        case_ref = str(uuid4())
+        run = self.binding["run"]
+        gateway_id = self.gateway["gateway_id"].replace("rg-lab", f"rg-{run}").replace("lab-apim", f"{run}-apim")
+        self.case["gateway_id"] = self.gateway["gateway_id"] = gateway_id
+        outcome = {"run": run, "utc": self.gateway["timestamp"]}
+        request = self.gateway["request_id"]
+        edge = self.gateway | outcome | {"case_ref": case_ref, "policy_revision": "a" * 16,
+                                        "source_ref": "gateway", "forwarded": False, "http_status": 403}
+        plan = {"run": run, "gateway_id": gateway_id, "start": self.binding["start"], "end": self.binding["end"],
+                "attempts": [self.case | {"case_ref": case_ref, "expected": "denied_before_forward",
+                                          "tool": "read_record", "policy_revision": "a" * 16}]}
+        backend = outcome | {"request_id": request, "source_ref": "records-ledger", "window_complete": True,
+                             "calls": 0, "outcome": "not_invoked"}
+        packet = {"gateway": [edge], "backend": [backend],
+                  "client": [outcome | {"request_id": request, "case_ref": case_ref, "source_ref": "client",
+                                        "http_status": 403, "protocol_result": "gateway_denied"}]}
+        data = {"binding": self.binding, "gateway": {"gateway": [self.gateway]}, "audit": self.audit,
+                "incident_binding": plan, "incident_packet": packet}
+        report = reconcile(self.binding, [self.gateway], self.audit)
+        self.assertTrue(join_incident(data, report)["reconciled"])
+        backend["window_complete"] = False
+        self.assertEqual(join_incident(data, report)["attempts"][0]["reason"], "backend_count_or_result_disagrees")
+        backend["window_complete"] = True
+        self.gateway["http_parent_id"] = None
+        contextual = reconcile(self.binding, [self.gateway], self.audit)
+        self.assertEqual(join_incident(data, contextual)["attempts"][0]["status"], "missing")
+        edge["span_id"] = "f" * 16
+        with self.assertRaisesRegex(ValueError, "disagrees with the audited APIM request"):
+            join_incident(data, report)
 
     def dependency_chain(self):
         resource = (f"/subscriptions/{uuid4()}/resourceGroups/rg-lab"

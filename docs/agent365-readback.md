@@ -197,4 +197,10 @@ python3 scripts/scenario.py agent-audit --run "$REVIEW_RUN" --expires-at "$EXPIR
 
 Omit `--dependencies` when the approved packet lacks that projection. Repeat with `--apply --plan-sha256 "$REVIEWED_WORKLOAD_SHA"` to reconcile the saved inputs, then run `agent-audit --run "$REVIEW_RUN" --verify-evidence --plan-sha256 "$REVIEWED_WORKLOAD_SHA"` to rehash the resulting receipt without replay. Retain the approved source files separately so another operator can reconstruct the result.
 
+### Join the exact audit matches to backend outcomes
+
+For a single-gateway incident, add `--incident-binding "$INCIDENT_BINDING" --incident-packet "$INCIDENT_PACKET"` to the offline plan and apply commands. Use the same source run and UTC window in both bindings. Use the [normalized incident packet](incident-reconciliation.md#normalize-evidence-from-each-system) for the client, gateway and backend rows. The review derives the agent rows from exact audit matches and checks the APIM request, trace, span, caller, tool and decision across both projections before reconciling.
+
+The end-to-end section requires evidence of a backend arrival for an allowed read and a complete zero-arrival backend window for a gateway denial. A contextual tool match remains missing in that section. Offline rehearsal `eg-82f7245c4c2b` matched one synthetic allow and one synthetic deny end to end. Its third request remained unresolved. Independent source review and live collection still gate Q06.
+
 Synthetic review `eg-358d4910de87` matched one allow and one denial. A third request shared the trace ID but lacked a parent span and remained contextual. The receipt retains the gap and reports the technical join as incomplete. The review used no Azure resources. Real Agent 365 and Purview source collection, restricted-reader validation and independent source attestation remain open.
