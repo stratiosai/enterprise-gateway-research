@@ -87,6 +87,20 @@ CATALOG_ROUTE_CREATES = {
 AGENT365_ROUTE_CREATES = CATALOG_ROUTE_CREATES | {
     "azapi_resource.agent365_control[0]", "azurerm_api_management_api_policy.agent365_control[0]",
 }
+TRANSPORT_STAGE = "transport"
+TRANSPORT_CREATES = {
+    "azuread_app_role_assignment.gateway", "azurerm_user_assigned_identity.pull",
+    "azurerm_role_assignment.pull", "module.transport.azurerm_container_app.service",
+    "azurerm_api_management_api.transport", "azurerm_api_management_api_operation.invoke",
+    "azurerm_api_management_api_operation.metadata", "azurerm_api_management_api_operation_policy.invoke",
+    "azurerm_api_management_api_operation_policy.metadata", "azurerm_api_management_api_diagnostic.transport",
+}
+STAGES[TRANSPORT_STAGE] = "infra/lab/transport"
+CLOUD_PREREQUISITE[TRANSPORT_STAGE] = "runtime"
+ROOT_FIELDS[TRANSPORT_STAGE] = set()
+TYPES[TRANSPORT_STAGE] = REQUIRED_TYPES[TRANSPORT_STAGE] = {
+    address.rsplit(".", 2)[-2] for address in TRANSPORT_CREATES
+}
 PROTECTED_ROUTE_MOVES = {
     "module.catalog_route[0].azapi_resource.route": "azapi_resource.catalog[0]",
     "module.agent365_control_route[0].azapi_resource.route": "azapi_resource.agent365_control[0]",
@@ -204,6 +218,9 @@ def scoped_federation_stage(directory, manifest, stage):
     elif stage in FEDERATION_STAGES:
         federation_boundary(manifest)
         incompatible = ("identity", FOUNDATION_STAGE)
+    elif stage == TRANSPORT_STAGE:
+        federation_boundary(manifest)
+        incompatible = ("federation-identity", FOUNDATION_STAGE, "catalog-free", "sentinel-fixture")
     elif stage in {"identity", "gateway", "runtime", "publish-runtime", "publish-gateway"}:
         incompatible = ("federation-identity", FOUNDATION_STAGE)
     elif stage in NETWORK_STAGES or stage == EDGE_STAGE:
@@ -359,6 +376,46 @@ def review_callbacks(plan, manifest, parameters):
     return sorted(updated)
 
 
+def review_transport_stage(address, attrs, parameters, manifest):
+    run = manifest["run"]
+    transport = parameters["transport"]
+    registry = f"eg{run[3:]}acr"
+    if "api_management_name" in attrs and attrs["api_management_name"] != f"{run}-apim":
+        raise ValueError("the transport route targets a different APIM service")
+    if address == "azuread_app_role_assignment.gateway" and (
+        attrs["principal_object_id"] != parameters["gateway_principal_id"]
+        or attrs["resource_object_id"] != transport["principal_id"]
+        or attrs["app_role_id"] != transport["gateway_role_id"]
+    ):
+        raise ValueError("transport may only bind the reviewed Gateway.Forward principal and role")
+    if address == "azurerm_role_assignment.pull" and (
+        attrs["role_definition_name"] != "AcrPull" or attrs["scope"].lower() !=
+        rg_scope(manifest).lower() + f"/providers/microsoft.containerregistry/registries/{registry}"
+    ):
+        raise ValueError("the transport runtime identity may only pull from the run registry")
+    if address == "module.transport.azurerm_container_app.service":
+        template, = attrs["template"]
+        container, = template["container"]
+        environment = rg_scope(manifest).lower() + f"/providers/microsoft.app/managedenvironments/{run}-apps"
+        if (attrs["name"] != f"{run}-transport" or attrs["workload_profile_name"] != "Consumption"
+                or attrs["container_app_environment_id"].lower() != environment
+                or template["min_replicas"] != 0 or template["max_replicas"] != 1
+                or container["image"] != f"{registry}.azurecr.io/protected-read@{transport['image_digest']}"
+                or container["args"] != ["services.transport_mcp.app:from_environment()"]):
+            raise ValueError("use one scale-to-zero synthetic transport app with the reviewed image")
+    if address == "azurerm_api_management_api.transport" and (
+        attrs["name"] != "transport" or attrs["path"] != "transport" or attrs["revision"] != "1"
+        or attrs["protocols"] != ["https"] or attrs["subscription_required"] is not False
+    ):
+        raise ValueError("transport API must match the reviewed HTTPS route")
+    methods = {
+        "azurerm_api_management_api_operation.invoke": ("invoke", "POST", "/mcp"),
+        "azurerm_api_management_api_operation.metadata": ("metadata", "GET", "/oauth-protected-resource/mcp"),
+    }
+    if address in methods and (attrs["operation_id"], attrs["method"], attrs["url_template"]) != methods[address]:
+        raise ValueError("transport can publish only the exact probe and its metadata")
+
+
 def review(plan, stage, manifest, parameters):
     planned = {name: entry["value"] for name, entry in plan["variables"].items()}
     if planned != parameters:
@@ -399,8 +456,13 @@ def review(plan, stage, manifest, parameters):
         }
         regionless_extension = (item["type"] == "azapi_resource" and attrs.get("location") is None
                                 and attrs.get("type", "").partition("@")[0] in regionless_types.get(stage, set()))
-        if "location" in attrs and attrs["location"] != manifest["region"] and not regionless_extension:
+        inherited_transport_region = (stage == TRANSPORT_STAGE and item["address"] == "module.transport.azurerm_container_app.service"
+                                      and attrs.get("location") is None and change.get("after_unknown", {}).get("location") is True)
+        if ("location" in attrs and attrs["location"] != manifest["region"]
+                and not regionless_extension and not inherited_transport_region):
             raise ValueError("resource targets a different Azure region")
+        if stage == TRANSPORT_STAGE:
+            review_transport_stage(item["address"], attrs, parameters, manifest)
         route_address = PROTECTED_ROUTE_MOVES.get(item["address"], item["address"])
         if stage == "publish-gateway" and route_address in {
             "azapi_resource.catalog[0]", "azapi_resource.agent365_control[0]",
@@ -497,6 +559,10 @@ def review(plan, stage, manifest, parameters):
                 raise ValueError("delegated grant does not target a named lab user")
             if stage == "federation-identity" and attrs["claim_values"] != ["Mcp.Invoke"]:
                 raise ValueError("federation consent may only grant Mcp.Invoke")
+            if item["address"].startswith("azuread_service_principal_delegated_permission_grant.public_to_transport[") and (
+                stage != "identity" or attrs["claim_values"] != ["Transport.Probe"]
+            ):
+                raise ValueError("transport consent may only grant Transport.Probe to the named lab users")
         if stage == "identity" and item["type"] == "azuread_application":
             if attrs["display_name"] not in application_names(manifest, federation=False):
                 raise ValueError("protected lab app registration name is outside the run")
@@ -524,6 +590,8 @@ def review(plan, stage, manifest, parameters):
             raise ValueError("network stage differs from the reviewed isolated resources")
     if stage == EDGE_STAGE and set(added) != EDGE_STAGE_CREATES:
         raise ValueError("employee edge stage differs from the three approved resources")
+    if stage == TRANSPORT_STAGE and set(added) != TRANSPORT_CREATES:
+        raise ValueError("transport stage differs from the approved one-app route and identity resources")
     if stage == FOUNDATION_STAGE and set(added) != FOUNDATION_CREATES:
         raise ValueError("gateway foundation must contain only the reviewed APIM and diagnostic resources")
     protected_creates = {PROTECTED_ROUTE_MOVES.get(address, address) for address in added}
@@ -538,6 +606,15 @@ def review(plan, stage, manifest, parameters):
     if stage in {"runtime", "federation-runtime"} and not {"azapi_resource.audit", "azapi_resource.decisions"} <= set(added):
         raise ValueError("the runtime needs the reviewed ARM audit account and decisions table")
     if stage == "identity":
+        transport_resources = {address for address in added if address.startswith(
+            ("module.transport[", "azuread_service_principal_delegated_permission_grant.public_to_transport[")
+        )}
+        transport_grants = {f'azuread_service_principal_delegated_permission_grant.public_to_transport["{actor}"]'
+                            for actor in ("A", "B")}
+        if (parameters.get("transport_probe") is True) != bool(transport_resources) or (
+            transport_resources and not transport_grants <= transport_resources
+        ):
+            raise ValueError("transport identity resources differ from the reviewed per-user probe grants")
         expected_controls = APP_ONLY_RESOURCES if parameters.get("app_only_control") else set()
         if APP_ONLY_RESOURCES.intersection(added) != expected_controls:
             raise ValueError("app-only fixture differs from the approved identity plan")
@@ -627,10 +704,24 @@ def stage_inputs(directory, manifest, stage, supplied):
     fields = ROOT_FIELDS[stage]
     optional = ({"security_operator_id"} if stage in {"runtime", "federation-runtime"}
                 else {"vm_size"} if stage == "network-client"
-                else {"app_only_certificate_pem", "hosted_client"} if stage == "identity" else set())
+                else {"app_only_certificate_pem", "hosted_client", "transport_probe"} if stage == "identity" else set())
     if not fields <= set(supplied) <= fields | optional:
         raise ValueError(f"{stage} accepts exactly {sorted(ROOT_FIELDS[stage])}")
     common = {"run": manifest["run"], "tenant_id": manifest["tenant_id"]}
+    if stage == TRANSPORT_STAGE:
+        transport = outputs(directory, "identity")["transport"]
+        image = read(directory / "transport-image.json")
+        registry = outputs(directory, "runtime")["bootstrap"]["registry"]
+        names = {"app_id", "principal_id", "gateway_role_id", "public_client"}
+        if (set(transport) != names or image["run"] != manifest["run"]
+                or image["subscription_id"] != manifest["subscription_id"] or image["registry"] != registry
+                or not re.fullmatch(r"sha256:[a-f0-9]{64}", image["digest"])):
+            raise ValueError("transport needs its original Entra and immutable image receipts")
+        gateway = outputs(directory, "gateway")["catalog"]
+        return common | {"subscription_id": manifest["subscription_id"], "expires_at": manifest["expires_at"],
+                         "gateway_principal_id": guid(gateway["gateway_principal_id"]),
+                         "transport": {"image_digest": image["digest"],
+                                       **{name: guid(transport[name]) for name in names}}}
     if stage == "federation-identity":
         actors = {key: guid(value) for key, value in supplied["actors"].items()}
         clients = supplied["clients"]
@@ -652,6 +743,10 @@ def stage_inputs(directory, manifest, stage, supplied):
         if set(subjects) != {"A", "B"} or len({guid(value) for value in subjects.values()}) != 2:
             raise ValueError("supply distinct approved subject IDs for A and B")
         parameters = common | {"subjects": {key: guid(value) for key, value in subjects.items()}}
+        if "transport_probe" in supplied and supplied["transport_probe"] is not True:
+            raise ValueError("request the transport fixture with transport_probe set to true")
+        if (directory / STAGES[stage] / "transport.tf").is_file():
+            parameters["transport_probe"] = supplied.get("transport_probe", False)
         if (directory / STAGES[stage] / "app-only-control.tf").is_file():
             certificate = supplied.get("app_only_certificate_pem")
             if "app_only_certificate_pem" in supplied and (
@@ -946,23 +1041,26 @@ def terraform_state(work):
 
 
 def application_names(manifest, *, federation):
-    suffixes = ("federation-api", *CLIENTS) if federation else ("catalog", "records", "public", "app-only", "hosted")
+    suffixes = ("federation-api", *CLIENTS) if federation else ("catalog", "records", "public", "app-only", "hosted", "transport")
     return {manifest["run"] + "-" + suffix for suffix in suffixes}
 
 
-def review_removal(plan, manifest, stage, identity_ids, *, federation=False):
+def review_removal(plan, manifest, stage, identity_ids, *, federation=False, transport=None):
     rows = managed_rows(plan, "delete")
     publish_runtime = "federation-publish-runtime" if federation else "publish-runtime"
     publish_gateway = "federation-publish-gateway" if federation else "publish-gateway"
     allowed = {"runtime": TYPES["runtime"] | TYPES[publish_runtime], "identity": TYPES["identity"],
                "gateway": TYPES["gateway"], "detach": TYPES[publish_gateway],
-               "catalog-free": TYPES["catalog-free"], "sentinel-fixture": TYPES["sentinel-fixture"]}[stage]
+               "catalog-free": TYPES["catalog-free"], "sentinel-fixture": TYPES["sentinel-fixture"],
+               TRANSPORT_STAGE: TYPES[TRANSPORT_STAGE]}[stage]
     applications = {
         resource["change"]["before"]["display_name"]
         for resource in rows if resource["type"] == "azuread_application"
     }
     if stage == "identity" and not applications <= application_names(manifest, federation=federation):
         raise ValueError("identity cleanup would remove a non-lab application")
+    if stage == TRANSPORT_STAGE and not {row["address"] for row in rows} <= TRANSPORT_CREATES:
+        raise ValueError("transport cleanup refuses a resource outside the reviewed stage")
     if federation and stage == "detach" and not {row["address"] for row in rows} <= FEDERATION_CREATES[publish_gateway]:
         raise ValueError("detach refuses a resource outside the federation route")
     for row in rows:
@@ -979,6 +1077,12 @@ def review_removal(plan, manifest, stage, identity_ids, *, federation=False):
         if kind == "random_uuid":
             continue
         if kind.startswith("azuread_"):
+            if (stage == TRANSPORT_STAGE and kind == "azuread_app_role_assignment" and transport is not None
+                    and before["principal_object_id"] in identity_ids["gateway"]
+                    and before["principal_object_id"] == transport["gateway_principal_id"]
+                    and before["resource_object_id"] == transport["transport"]["principal_id"]
+                    and before["app_role_id"] == transport["transport"]["gateway_role_id"]):
+                continue
             if kind == "azuread_application" and before["client_id"] in identity_ids["apps"]:
                 continue
             if kind == "azuread_service_principal" and before["client_id"] in identity_ids["apps"]:
@@ -1171,7 +1275,7 @@ def cleanup_stages(directory, manifest):
                 raise ValueError("gateway identity state refers to a different resource")
             identity_ids["gateway"].add(item["values"]["principal_id"])
 
-    stages = [("catalog-free", "catalog-free"), ("sentinel-fixture", "sentinel-fixture"),
+    stages = [(TRANSPORT_STAGE, TRANSPORT_STAGE), ("catalog-free", "catalog-free"), ("sentinel-fixture", "sentinel-fixture"),
               (gateway_stage, "detach"), (runtime_stage, "runtime"), (gateway_stage, "gateway"),
               (identity_stage, "identity")]
     completed = []
@@ -1191,8 +1295,9 @@ def cleanup_stages(directory, manifest):
         filename = f"cleanup-{stage}.tfplan"
         command("terraform", "plan", "-input=false", f"-var-file={variables}",
                 f"-out={filename}", *flags, cwd=work)
+        cleanup_options = {"transport": read(variables)} if stage == TRANSPORT_STAGE else {}
         rows = review_removal(terraform_json(work, "show", "-json", filename), manifest, stage, identity_ids,
-                              federation=federation)
+                              federation=federation, **cleanup_options)
         if rows:
             command("terraform", "apply", "-input=false", filename, cwd=work, timeout=1800)
         if stage != "detach" and terraform_state(work):

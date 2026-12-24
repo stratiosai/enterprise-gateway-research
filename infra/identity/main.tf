@@ -65,6 +65,17 @@ resource "azuread_application" "cli" {
       type = "Scope"
     }
   }
+
+  dynamic "required_resource_access" {
+    for_each = var.transport_probe ? module.transport : []
+    content {
+      resource_app_id = required_resource_access.value.client_id
+      resource_access {
+        id   = required_resource_access.value.scope_id
+        type = "Scope"
+      }
+    }
+  }
 }
 
 resource "azuread_service_principal" "cli" {

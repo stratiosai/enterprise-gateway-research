@@ -182,14 +182,17 @@ def stream_call(parts, credential, timeout, hold, first_max, gap_max, *, disconn
     raise ProbeError("SSE ended without a correlated tool result")
 
 
-def verify(parts, credential, timeout, hold, first_max, gap_max, require_challenge, *, require_gateway_id=False):
+def verify(parts, credential, timeout, hold, first_max, gap_max, require_challenge, *, require_gateway_id=False,
+           expected_metadata=None):
     started = datetime.now(timezone.utc)
     if require_challenge:
         with post(parts, "tools/list", {}, "", timeout) as (response, _, _, _):
             challenge = response.headers.get("WWW-Authenticate", "")
-            require(response.status == 401 and re.search(r'\bBearer\s', challenge, re.I)
-                    and re.search(r'\bresource_metadata="https://[^"\s]+"', challenge, re.I),
+            metadata = re.findall(r'\bresource_metadata="(https://[^"\s]+)"', challenge, re.I)
+            require(response.status == 401 and re.search(r'\bBearer\s', challenge, re.I) and len(metadata) == 1,
                     "expected unauthenticated Bearer resource metadata challenge")
+            require(expected_metadata is None or metadata[0] == expected_metadata,
+                    "Bearer challenge advertises a different resource metadata endpoint")
     with post(parts, "tools/list", {}, credential, timeout) as (response, _, request_id, _):
         result = json_response(response, request_id)
         tools = result.get("tools")

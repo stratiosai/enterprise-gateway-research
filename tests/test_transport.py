@@ -200,6 +200,12 @@ class TransportTests(unittest.TestCase):
         with self.assertRaisesRegex(transport.ProbeError, "resource metadata challenge"):
             transport.verify(parts, "test", 4, .2, 1, 1, True)
 
+    def test_requires_challenge_to_point_to_the_approved_metadata(self):
+        parts, _ = self.start(challenge=True)
+        with self.assertRaisesRegex(transport.ProbeError, "different resource metadata"):
+            transport.verify(parts, "test", 4, .2, 1, 1, True,
+                             expected_metadata="https://example.invalid/other-metadata")
+
     def test_never_accepts_http_for_a_remote_target(self):
         for url in ("http://example.com/mcp", "http://127.0.0.1/mcp",
                     "https://example.com/mcp?key=value", "https://name@example.com/mcp"):

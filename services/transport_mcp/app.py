@@ -114,7 +114,7 @@ def create_app(verify, verify_gateway, metadata_url, *, require_gateway_request_
 def from_environment():
     tenant, fixture, client = (os.environ[key] for key in
                                ("LAB_TENANT_ID", "TRANSPORT_APP_ID", "PUBLIC_CLIENT_ID"))
-    caller = DelegatedTokens(tenant, fixture, client, "Transport.Probe")
+    caller = DelegatedTokens(tenant, fixture, client, "Transport.Probe", role="Lab.Caller")
     gateway = GatewayTokens(tenant, fixture, os.environ["GATEWAY_CLIENT_ID"], os.environ["GATEWAY_PRINCIPAL_ID"])
     logging.basicConfig(level=logging.INFO)
     return create_app(caller.verify, gateway.verify, os.environ["TRANSPORT_RESOURCE_METADATA"],

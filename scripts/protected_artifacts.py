@@ -186,12 +186,39 @@ def prepare_federation(directory, binding):
     return output
 
 
+def prepare_transport(directory, binding):
+    scoped_federation_stage(directory, binding, "transport")
+    expiry = lab_cost.timestamp(binding["expires_at"])
+    before_expiry(expiry, 1800)
+    cost_check(directory, binding)
+    cloud_preflight(binding)
+    if not outputs(directory, "identity").get("transport"):
+        raise ValueError("the run has no approved transport identity")
+    registry, server = verify_registry(binding, outputs(directory, "runtime")["bootstrap"])
+    output = directory / "transport-image.json"
+    started = directory / "transport-image-started.json"
+    if started.exists() or output.exists() or (directory / "transport.started.json").exists():
+        raise ValueError("transport image already attempted. Inspect the run-owned registry before recovery")
+    image = f"{server}/{REPOSITORY}:lab"
+    build(image)
+    before_expiry(expiry, 900)
+    cost_check(directory, binding)
+    cloud_preflight(binding)
+    write_once(started, {"run": binding["run"], "started_utc": utc().isoformat()})
+    image_digest = publish_image(binding, registry, server, image)
+    write_once(output, {"run": binding["run"], "subscription_id": binding["subscription_id"],
+                        "registry": server, "digest": image_digest})
+    return output
+
+
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run", required=True)
     parser.add_argument("--json", action="store_true")
-    parser.add_argument("--federation", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--federation", action="store_true")
+    mode.add_argument("--transport", action="store_true")
     args = parser.parse_args()
     if not re.fullmatch(r"eg-[0-9a-f]{12}", args.run):
         parser.error("invalid run alias")
@@ -203,7 +230,8 @@ def main():
             binding = read(directory / "binding.json")
             if binding["run"] != args.run or (directory / "cleanup.json").exists():
                 raise ValueError("run is not active")
-            output = prepare_federation(directory, binding) if args.federation else prepare(directory, binding)
+            preparation = prepare_transport if args.transport else prepare_federation if args.federation else prepare
+            output = preparation(directory, binding)
         relative = str(output.relative_to(ROOT))
         print(json.dumps({"inputs": relative}) if args.json else relative)
     except (OSError, ValueError, TypeError, AttributeError, KeyError, subprocess.SubprocessError,

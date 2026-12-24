@@ -76,3 +76,22 @@ run "app_only_control_grants_only_probe_role" {
     error_message = "The app-only certificate and role must be separate from the two user grants."
   }
 }
+
+run "transport_grants_are_opt_in_and_per_user" {
+  command = plan
+
+  variables {
+    transport_probe = true
+  }
+
+  assert {
+    condition = (
+      length(module.transport) == 1 &&
+      length(azuread_service_principal_delegated_permission_grant.public_to_transport) == 2 &&
+      alltrue([for label, grant in azuread_service_principal_delegated_permission_grant.public_to_transport :
+        grant.user_object_id == var.subjects[label] && grant.claim_values == toset(["Transport.Probe"])
+      ])
+    )
+    error_message = "Only the two approved subjects should receive Transport.Probe."
+  }
+}

@@ -11,6 +11,15 @@ variable "registry" { type = string }
 variable "identity" { type = string }
 variable "digest" { type = string }
 variable "external_ingress" { type = bool }
+variable "ingress_ipv4_allow" {
+  type    = set(string)
+  default = []
+
+  validation {
+    condition     = alltrue([for cidr in var.ingress_ipv4_allow : can(cidrnetmask(cidr)) && endswith(cidr, "/32")])
+    error_message = "Use one exact IPv4 /32 per approved ingress address."
+  }
+}
 variable "factory" { type = string }
 variable "environment" { type = map(string) }
 variable "credential_env" {
@@ -63,6 +72,15 @@ resource "azurerm_container_app" "service" {
     allow_insecure_connections = false
     transport                  = "http"
 
+    dynamic "ip_security_restriction" {
+      for_each = var.ingress_ipv4_allow
+      content {
+        name             = "approved-${replace(trimsuffix(ip_security_restriction.value, "/32"), ".", "-")}"
+        action           = "Allow"
+        ip_address_range = ip_security_restriction.value
+      }
+    }
+
     traffic_weight {
       latest_revision = true
       percentage      = 100
@@ -105,3 +123,5 @@ resource "azurerm_container_app" "service" {
 }
 
 output "fqdn" { value = one(azurerm_container_app.service.ingress).fqdn }
+
+output "id" { value = azurerm_container_app.service.id }

@@ -13,14 +13,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from services.shared.entra import DelegatedTokens, Forbidden, SigningKeysUnavailable, Unauthorized, app_id
 
 
-def sign_in(manifest, label, *, client_factory=msal.PublicClientApplication, timeout=180):
+def sign_in(manifest, label, *, client_factory=msal.PublicClientApplication, timeout=180, transport=False):
     tenant = app_id(manifest["tenant_id"])
-    catalog = app_id(manifest["catalog_app_id"])
+    resource = app_id(manifest["transport_app_id" if transport else "catalog_app_id"])
+    permission = "Transport.Probe" if transport else "Catalog.Invoke"
     public = app_id(manifest["public_client_id"])
     expected_oid = app_id(manifest["subjects"][label])
     client = client_factory(public, authority=f"https://login.microsoftonline.com/{tenant}", timeout=10)
     result = client.acquire_token_interactive(
-        scopes=[f"api://{catalog}/Catalog.Invoke"], prompt="select_account", timeout=timeout,
+        scopes=[f"api://{resource}/{permission}"], prompt="select_account", timeout=timeout,
     )
     access_token = result.get("access_token")
     if not access_token:
@@ -29,8 +30,8 @@ def sign_in(manifest, label, *, client_factory=msal.PublicClientApplication, tim
         codes = result.get("error_codes")
         safe = [str(code) for code in codes[:4] if type(code) is int and 0 < code <= 9999999] if isinstance(codes, list) else []
         detail = f" ({', '.join(safe)})" if safe else ""
-        raise RuntimeError(f"Entra sign-in for subject {label} did not issue a Catalog token. Result {category}{detail}")
-    verifier = DelegatedTokens(tenant, catalog, public, "Catalog.Invoke", role="Lab.Caller")
+        raise RuntimeError(f"Entra sign-in for subject {label} did not issue a {permission} token. Result {category}{detail}")
+    verifier = DelegatedTokens(tenant, resource, public, permission, role="Lab.Caller")
     oid, _ = verifier.verify("Bearer " + access_token)
     if oid != expected_oid:
         raise Forbidden(f"The sign-in did not match configured subject {label}")
