@@ -106,7 +106,8 @@ class FederationCatalogTest(unittest.TestCase):
         deployment = f"{scope}/apis/{retired}/deployments/leased-apim"
         assets = []
         for key, row in plan["entries"].items():
-            assets.append({"key": key, "endpoints": [row["endpoint"]], "deployments": [
+            assets.append({"key": key, "kind": "mcp", "owner": row["owner"], "support": row["support"],
+                           "endpoints": [row["endpoint"]], "deployments": [
                 {"id": f"{scope}/apis/{key}/deployments/leased-apim"}]})
         baseline = deepcopy(assets)
         history = {"versions": [{"id": "approved-version"}], "definitions": [{"id": "approved-definition"}]}
@@ -130,10 +131,14 @@ class FederationCatalogTest(unittest.TestCase):
             review = catalog.plan_withdrawal(self.manifest, plan, "0" * 64, "platform")
             with self.assertRaisesRegex(ValueError, "lost response"):
                 catalog.apply_withdrawal(self.manifest, plan, "0" * 64, review, marker, writer=lose_ack)
-            receipt = catalog.observe_withdrawal(self.manifest, review)
+            receipt = catalog.observe_withdrawal(self.manifest, review, marker.call_args.args[0])
             self.assertTrue(receipt["asset_history_preserved"])
             self.assertEqual(writes, [deployment])
-            marker.assert_called_once_with()
+            marker.assert_called_once()
+            self.assertEqual(receipt["before"]["observed_at"], marker.call_args.args[0])
+            projected = {row["key"]: row["endpoints"] for row in receipt["after"]["assets"]}
+            self.assertEqual(projected[retired], [])
+            self.assertTrue(projected["federation-domain"])
 
             assets[:] = deepcopy(baseline)
             assets[1]["endpoints"] = ["https://unexpected.example.com/tools"]

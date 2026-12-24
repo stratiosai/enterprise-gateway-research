@@ -190,7 +190,13 @@ def indexed_assets(assets):
     return indexed
 
 
-def observe_withdrawal(manifest, approved, *, fetch=az, pause=time.sleep):
+def snapshot_projection(workspace, observed_at, assets):
+    fields = ("key", "kind", "owner", "support", "endpoints")
+    return {"workspace_id": workspace, "observed_at": observed_at,
+            "assets": [{field: row[field] for field in fields} for _, row in sorted(assets.items())]}
+
+
+def observe_withdrawal(manifest, approved, before_observed_at, *, fetch=az, pause=time.sleep):
     asset = approved["asset"]
     baseline = approved["assets_before"]
     expected = baseline | {asset: baseline[asset] | {"endpoints": [], "deployments": []}}
@@ -203,10 +209,18 @@ def observe_withdrawal(manifest, approved, *, fetch=az, pause=time.sleep):
                                          approved["asset_version"], fetch)
             if history != approved["history_before"]:
                 raise ValueError("catalog version or definition history changed during withdrawal")
-            return {"run": manifest["run"], "workspace": approved["workspace"], "deployment": approved["deployment"],
+            observed_at = utc()
+            if not (timestamp(approved["observed_at"]) <= timestamp(before_observed_at)
+                    < observed_at < timestamp(approved["expires_at"])):
+                raise ValueError("withdrawal snapshot times differ from the reviewed execution window")
+            workspace = approved["workspace"]
+            after = observed_at.isoformat()
+            return {"run": manifest["run"], "workspace": workspace, "deployment": approved["deployment"],
                     "withdrawn_asset": asset, "preserved_assets": sorted(set(expected) - {asset}),
                     "asset_history_preserved": True, "deployment_absent": True,
-                    "observed_at": utc().isoformat()}
+                    "history_sha256": document_hash(history), "observed_at": after,
+                    "before": snapshot_projection(workspace, before_observed_at, baseline),
+                    "after": snapshot_projection(workspace, after, current)}
         if current != baseline:
             raise ValueError("unexpected catalog change while observing withdrawal")
         if attempt < 5:
@@ -221,9 +235,10 @@ def apply_withdrawal(manifest, registration, registration_sha, approved, checkpo
         raise ValueError("catalog inventory changed after the withdrawal plan was reviewed")
     if utc() >= timestamp(approved["expires_at"]):
         raise ValueError("catalog withdrawal lease expired after preflight")
-    checkpoint()
+    before = current["observed_at"]
+    checkpoint(before)
     writer(manifest, "delete", approved["deployment"])
-    return observe_withdrawal(manifest, approved, fetch=fetch, pause=pause)
+    return observe_withdrawal(manifest, approved, before, fetch=fetch, pause=pause)
 
 
 def active_binding(directory, run, stage):
@@ -280,17 +295,40 @@ def verify_retirement(binding, plan, publication, before, after, side, plan_sha)
 
 def retirement_cli(argv):
     parser = argparse.ArgumentParser(description="Verify independent federation catalog retirement offline.")
-    for key in ("bindings", "registration-plan", "registration-receipt", "before", "after", "out"):
+    for key in ("bindings", "registration-plan", "registration-receipt", "out"):
         parser.add_argument(f"--{key}", type=Path, required=True)
+    for key in ("before", "after", "withdrawal-receipt"):
+        parser.add_argument(f"--{key}", type=Path)
+    parser.add_argument("--withdrawal-receipt-sha256")
     parser.add_argument("--side", choices=GATEWAYS, required=True)
     parser.add_argument("--plan-sha256", required=True)
     args = parser.parse_args(argv)
-    payloads = {key: bounded_file(getattr(args, key), 2 * 1024 * 1024, private=True)
-                for key in ("bindings", "registration_plan", "registration_receipt", "before", "after")}
+    required = ("bindings", "registration_plan", "registration_receipt")
+    if args.withdrawal_receipt:
+        if args.before or args.after or not args.withdrawal_receipt_sha256:
+            raise ValueError("supply a pinned withdrawal receipt or two separate snapshots")
+        required += ("withdrawal_receipt",)
+    elif not (args.before and args.after) or args.withdrawal_receipt_sha256:
+        raise ValueError("supply a pinned withdrawal receipt or two separate snapshots")
+    else:
+        required += ("before", "after")
+    payloads = {key: bounded_file(getattr(args, key), 2 * 1024 * 1024, private=True) for key in required}
     pins = {key: sha256(value).hexdigest() for key, value in payloads.items()}
     if pins["registration_plan"] != args.plan_sha256:
         raise ValueError("registration plan differs from the reviewed digest")
     data = {key: unique_json(value) for key, value in payloads.items()}
+    if args.withdrawal_receipt:
+        receipt = data["withdrawal_receipt"]
+        plan = data["registration_plan"]
+        asset = f"federation-{args.side}"
+        deployment = f"{plan['workspace']}/apis/{asset}/deployments/{plan['entries'][asset]['deployment']}"
+        if (pins["withdrawal_receipt"] != args.withdrawal_receipt_sha256
+                or receipt["registration_plan_sha256"] != args.plan_sha256
+                or receipt["run"] != plan["run"] or receipt["workspace"] != plan["workspace"]
+                or receipt["withdrawn_asset"] != asset or receipt["deployment"].lower() != deployment.lower()
+                or receipt["asset_history_preserved"] is not True or receipt["deployment_absent"] is not True):
+            raise ValueError("withdrawal receipt differs from the reviewed deployment or digest")
+        data["before"], data["after"] = receipt["before"], receipt["after"]
     report = verify_retirement(data["bindings"], data["registration_plan"], data["registration_receipt"],
                                data["before"], data["after"], args.side, args.plan_sha256)
     checkpoint_once(args.out, report | {"source_sha256": pins, "live_collection_performed": False})
@@ -370,10 +408,10 @@ def main():
                 marker = RUNS / args.run / f"federation-catalog-withdraw-{side}.started.json"
                 started = {"withdrawal_plan_sha256": withdrawal_sha, "deployment": withdrawal["deployment"]}
 
-                def checkpoint():
+                def checkpoint(observed_at):
                     if marker.exists():
                         raise ValueError("withdrawal was already attempted; use resume-withdraw")
-                    checkpoint_once(marker, started | {"utc": utc().isoformat()})
+                    checkpoint_once(marker, started | {"utc": utc().isoformat(), "before_observed_at": observed_at})
 
                 if args.action == "withdraw":
                     result = apply_withdrawal(manifest, plan, digest, withdrawal, checkpoint)
@@ -381,7 +419,10 @@ def main():
                     recorded = read(marker)
                     if any(recorded[key] != value for key, value in started.items()):
                         raise ValueError("resume does not match the original withdrawal attempt")
-                    result = observe_withdrawal(manifest, withdrawal)
+                    before = recorded.get("before_observed_at", withdrawal["observed_at"])
+                    result = observe_withdrawal(manifest, withdrawal, before)
+                    if "before_observed_at" not in recorded:
+                        result["before_from_reviewed_plan"] = True
                 checkpoint_once(args.out, result | {"withdrawal_plan_sha256": withdrawal_sha,
                                                     "registration_plan_sha256": digest})
                 print(args.out)
