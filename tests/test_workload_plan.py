@@ -19,6 +19,7 @@ from scenario import utc
 import workload_plan
 import workload_progress
 import write_lifecycle
+import weighted_cutover_replay
 
 
 RUN = "eg-0123456789ab"
@@ -409,6 +410,14 @@ class WorkloadPlanTest(unittest.TestCase):
         self.assertEqual(observations["both_dependencies_unready"]["status"], 503)
         self.assertEqual(observations["peer_no_eligible_origin"]["status"], 503)
         self.assertEqual(observations["secondary_refuses_peer_directly"]["status"], 403)
+
+    def test_weighted_cutover_preserves_the_write_and_the_emergency_hold(self):
+        receipt = weighted_cutover_replay.rehearse(self.root / "cutover.sqlite3")
+        phases = receipt["phases"]
+        self.assertEqual([phase["canary_session_region"] for phase in phases.values()],
+                         ["primary", "secondary", "primary"])
+        self.assertTrue(phases["rollback"]["hold_verified_on_all_paths"])
+        self.assertEqual((receipt["commits"], receipt["duplicate_commits"], receipt["blocks_lost"]), (1, 0, 0))
 
     def test_local_evidence_rehash_refuses_tampering_and_links(self):
         journal = self.root / "local-governance"

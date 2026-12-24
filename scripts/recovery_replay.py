@@ -11,6 +11,7 @@ from uuid import uuid4
 
 import local_scenario
 import regional_readiness_replay
+import weighted_cutover_replay
 
 NAMES = ("dependency-faults.json", "regional-model.json")
 REGIONS = ("primary", "secondary")
@@ -219,7 +220,8 @@ def main(argv):
         approved = local_scenario.plan(args.run, args.expires_at, "recovery", ("dependency-faults", "regional-model"),
                                        eligible_regions=list(REGIONS), product_reservations=SHARES,
                                        product_token_budgets=TOKEN_BUDGETS,
-                                       readiness_product_regions=regional_readiness_replay.ELIGIBLE)
+                                       readiness_product_regions=regional_readiness_replay.ELIGIBLE,
+                                       secondary_cutover_weights=weighted_cutover_replay.WEIGHTS)
 
         def faults(work):
             records = records_faults(work)
@@ -227,7 +229,8 @@ def main(argv):
 
         def regional(work):
             return regional_model() | {"concurrent_reservations": concurrent_reservations(work / "quota.sqlite3"),
-                                       "dependency_readiness": regional_readiness_replay.rehearse()}
+                                       "dependency_readiness": regional_readiness_replay.rehearse(),
+                                       "weighted_cutover": weighted_cutover_replay.rehearse(work / "cutover.sqlite3")}
 
         return approved, tuple(zip(NAMES, (faults, regional), strict=True))
 
