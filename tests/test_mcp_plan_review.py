@@ -60,3 +60,15 @@ class McpPlanReviewTest(unittest.TestCase):
         self.handoff["promotion_sha256"] = "0" * 64
         with self.assertRaisesRegex(ValueError, "differs from the reviewed artifact"):
             self.check()
+
+    def test_can_require_the_approved_team_submission_receipt(self):
+        plan = {"resource_changes": [self.row]}
+        with self.assertRaisesRegex(ValueError, "approved team submission receipt"):
+            review(self.handoff, self.pinned, plan, submission_review_sha="c" * 64)
+        self.handoff["team_submission_review"] = {"receipt_sha256": "c" * 64, "run": "eg-123456789abc",
+                                                  "rehearsal_plan_sha256": "d" * 64}
+        updated = document_hash(self.handoff)
+        verdict = review(self.handoff, updated, plan, submission_review_sha="c" * 64)
+        self.assertEqual(verdict["team_submission_review"], self.handoff["team_submission_review"])
+        with self.assertRaisesRegex(ValueError, "approved team submission receipt"):
+            review(self.handoff, updated, plan, submission_review_sha="e" * 64)

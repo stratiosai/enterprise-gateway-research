@@ -21,9 +21,12 @@ def has_unknown(value):
     return value is True
 
 
-def review(handoff, handoff_sha, plan):
+def review(handoff, handoff_sha, plan, *, submission_review_sha=None):
     if document_hash(handoff) != handoff_sha or handoff.get("deployment_performed") is not False:
         raise ValueError("the MCP handoff differs from the reviewed artifact")
+    if (submission_review_sha is not None
+            and handoff.get("team_submission_review", {}).get("receipt_sha256") != submission_review_sha):
+        raise ValueError("the MCP handoff does not carry the approved team submission receipt")
     if (plan.get("errored") or plan.get("complete") is False or plan.get("deferred_changes")
             or plan.get("action_invocations")):
         raise ValueError("the Terraform plan is incomplete or contains deferred work or actions")
@@ -68,8 +71,11 @@ def review(handoff, handoff_sha, plan):
 
     if len(matched) != 1:
         raise ValueError("the Terraform plan must contain exactly one reviewed MCP route")
-    return {"handoff_sha256": handoff_sha, "apim_api_id": handoff["apim_api_id"],
-            "terraform_route": matched[0], "policy_deployment_verified": False}
+    verdict = {"handoff_sha256": handoff_sha, "apim_api_id": handoff["apim_api_id"],
+               "terraform_route": matched[0], "policy_deployment_verified": False}
+    if "team_submission_review" in handoff:
+        verdict["team_submission_review"] = handoff["team_submission_review"]
+    return verdict
 
 
 def main():
@@ -77,13 +83,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--handoff", type=Path, required=True)
     parser.add_argument("--reviewed-handoff-sha256", required=True)
+    parser.add_argument("--reviewed-submission-review-sha256")
     parser.add_argument("--plan-json", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     try:
         handoff = unique_json(bounded_file(args.handoff, 512 * 1024))
         plan_bytes = bounded_file(args.plan_json, 16 * 1024 * 1024)
-        verdict = review(handoff, args.reviewed_handoff_sha256, unique_json(plan_bytes))
+        verdict = review(handoff, args.reviewed_handoff_sha256, unique_json(plan_bytes),
+                         submission_review_sha=args.reviewed_submission_review_sha256)
         checkpoint_once(args.out, verdict | {"terraform_plan_json_sha256": sha256(plan_bytes).hexdigest()})
         print(json.dumps({"receipt": str(args.out), "action": verdict["terraform_route"]["action"]}))
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:

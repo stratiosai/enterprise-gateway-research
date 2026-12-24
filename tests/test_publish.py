@@ -1,6 +1,7 @@
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
+import json
 from pathlib import Path
 import sys
 import tempfile
@@ -95,6 +96,26 @@ class ManifestTest(unittest.TestCase):
         plan = publish.proposal(self.manifest, self.registry)
         with self.assertRaisesRegex(ValueError, "parent-policy inheritance"):
             publish.render_mcp(self.manifest, self.registry, plan, publish.digest(plan), "tools", broken)
+
+    def test_team_submission_receipt_must_match_the_promotion_and_catalog_asset(self):
+        _, xml, _ = self.native_mcp_fixture()
+        plan = publish.proposal(self.manifest, self.registry)
+        handoff = publish.render_mcp(self.manifest, self.registry, plan, publish.digest(plan), "tools", xml)
+        receipt = {"promotion_sha256": publish.digest(plan), "service": plan["service"], "owner": plan["owner"],
+                   "catalog_asset": "catalog-tools", "synthetic_read_and_withdrawal_verified": True,
+                   "cloud_evidence": False, "run": "eg-0123456789ab", "rehearsal_plan_sha256": "b" * 64}
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "submission.json"
+            path.write_text(json.dumps(receipt))
+            path.chmod(0o600)
+            approved = sha256(path.read_bytes()).hexdigest()
+            self.assertEqual(publish.bind_submission_review(handoff, path, approved)["team_submission_review"]["receipt_sha256"],
+                             approved)
+            path.write_text(json.dumps(receipt | {"catalog_asset": "different-tools"}))
+            with self.assertRaisesRegex(ValueError, "differs from the approved digest"):
+                publish.bind_submission_review(handoff, path, approved)
+            with self.assertRaisesRegex(ValueError, "different promotion, asset or scope"):
+                publish.bind_submission_review(handoff, path, sha256(path.read_bytes()).hexdigest())
 
     def test_release_diff_scopes_both_reviews_and_preserves_catalog_owner(self):
         before = publish.proposal(self.manifest, self.registry)

@@ -140,6 +140,22 @@ python3 scripts/mcp_plan_review.py --handoff "$PRIVATE_MCP_HANDOFF" \
 
 The verifier checks the approved APIM service, API name, transport, route path, backend and HTTPS protocol. It rejects deletion, replacement, changes to other resources, and unresolved values in the request body. The receipt records the reviewed handoff and JSON plan hashes. The offline CLI accepted a Terraform-generated mock plan and refused a copy containing a different backend.
 
+### Bind the team submission to the Terraform handoff
+
+Use the reviewed SHA-256 of the exact `submission-review.json` file as `SUBMISSION_SHA`. The promotion and rehearsal must already cover the registry that defines the deployment target. Pass both the receipt and its approved digest to the rendering step. Retain the resulting handoff digest separately.
+
+```sh
+python3 scripts/publish.py render-mcp "$MANIFEST" --registry "$APPROVED_REGISTRY" \
+  --route "$ROUTE" --policy "$REVIEWED_POLICY" --reviewed-plan-sha256 "$PROMOTION_SHA" \
+  --submission-review "$PRIVATE_SUBMISSION_REVIEW" --submission-review-sha256 "$SUBMISSION_SHA" \
+  --out "$PRIVATE_MCP_HANDOFF"
+python3 scripts/mcp_plan_review.py --handoff "$PRIVATE_MCP_HANDOFF" \
+  --reviewed-handoff-sha256 "$REVIEWED_HANDOFF_SHA256" --reviewed-submission-review-sha256 "$SUBMISSION_SHA" \
+  --plan-json "$PRIVATE_TERRAFORM_PLAN_JSON" --out "$PRIVATE_TERRAFORM_REVIEW"
+```
+
+The offline run `eg-7cc5242f9545` carried the Service Desk receipt through a Terraform-generated plan with a mocked AzAPI provider. The Terraform review verified one planned create for the chosen route and retained the receipt digest. A separate operator review and live effective-policy readback are still required before routing real traffic.
+
 Keep the binary Terraform plan under the pipeline's normal approval. The receipt covers the API definition stage. The calling root must keep access closed until the reviewed policy is attached and the effective policy has passed live validation.
 
 ### Prepare the APIM policy update from the reviewed handoff

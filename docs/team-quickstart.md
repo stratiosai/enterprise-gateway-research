@@ -43,6 +43,8 @@ python3 scripts/publish.py verify-submission "$MANIFEST" --registry "$REGISTRY" 
 
 New team rehearsals include the time from starting the local publication checks to receiving the first authorized response. The receipt also records how long that request ran and links its client RPC ID and Catalog call ID to the allowed Records request. Run `eg-68b073ece776` measured about 48 ms for the local rehearsal path on the test machine. The original Service Desk archive still verifies and has no timing record. Live onboarding time includes the team's preparation, reviews and deployment handoffs.
 
+The gateway operator can carry the approved submission receipt into the [native MCP Terraform handoff](publishing-standard.md#bind-the-team-submission-to-the-terraform-handoff). The operator's registry must already contain the approved APIM target, existing backend and policy digest when the promotion is reviewed and rehearsed.
+
 ## Submit and operate the pilot
 
 For the sample change request, describe the service as “Publish the Service Desk read tool under the approved employee endpoint, using delegated access and per-record authorization.” Include the owner and support queue, approved endpoint and required grants, scope and expiry, promotion digest and verified submission receipt. Name the operator responsible for rollback. For an actual pilot, start the onboarding timer when the complete submission is ready and stop at the first authorized request with a matched backend decision. Record manual handoffs separately.

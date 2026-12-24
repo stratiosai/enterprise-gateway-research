@@ -283,6 +283,23 @@ def render_mcp(manifest, registry, plan, reviewed_digest, route_name, policy_byt
     }
 
 
+def bind_submission_review(handoff, path, reviewed_sha):
+    raw = bounded_file(path, SIZE_LIMIT, private=True)
+    if hashlib.sha256(raw).hexdigest() != reviewed_sha:
+        raise ValueError("team submission receipt differs from the approved digest")
+    receipt = unique_json(raw)
+    scope = handoff["scope"]
+    if (receipt["promotion_sha256"] != handoff["promotion_sha256"]
+            or any(receipt[key] != scope[key] for key in ("service", "owner"))
+            or set(handoff["catalog"]) != {receipt["catalog_asset"]}
+            or receipt["synthetic_read_and_withdrawal_verified"] is not True or receipt["cloud_evidence"] is not False
+            or not re.fullmatch(r"eg-[a-f0-9]{12}", receipt["run"])
+            or not re.fullmatch(r"[a-f0-9]{64}", receipt["rehearsal_plan_sha256"])):
+        raise ValueError("team submission receipt is for a different promotion, asset or scope")
+    return handoff | {"team_submission_review": {"receipt_sha256": reviewed_sha, "run": receipt["run"],
+                                                  "rehearsal_plan_sha256": receipt["rehearsal_plan_sha256"]}}
+
+
 def verify_discovery(plan, route_name, reviewed_digest, observation, released_at, now):
     if digest(plan) != reviewed_digest:
         raise ValueError("promotion does not match the reviewed plan digest")
@@ -321,7 +338,12 @@ def main():
     parser.add_argument("--previous-plan-sha256")
     parser.add_argument("--rehearsal", type=Path)
     parser.add_argument("--rehearsal-plan-sha256")
+    parser.add_argument("--submission-review", type=Path)
+    parser.add_argument("--submission-review-sha256")
     args = parser.parse_args()
+    if ((args.submission_review or args.submission_review_sha256) and
+            (args.command != "render-mcp" or not (args.submission_review and args.submission_review_sha256))):
+        parser.error("supply the team submission review and its approved digest together with render-mcp")
     try:
         manifest = validate_declaration(load(args.manifest))
         if args.phase == "promotion" or args.command != "validate":
@@ -361,6 +383,8 @@ def main():
                 raise ValueError("render-mcp requires a route, policy, reviewed digest and output")
             report = render_mcp(manifest, registry, result, args.reviewed_plan_sha256, args.route,
                                 bounded_file(args.policy, SIZE_LIMIT))
+            if args.submission_review:
+                report = bind_submission_review(report, args.submission_review, args.submission_review_sha256)
             checkpoint_once(args.out, report)
             print(json.dumps({"handoff": str(args.out), "sha256": digest(report), "deployment_performed": False}))
         elif args.command == "verify-tools":
