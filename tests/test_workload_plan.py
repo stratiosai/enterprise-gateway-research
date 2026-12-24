@@ -16,7 +16,7 @@ import network_run
 import protected_run
 import recovery_replay
 import regional_readiness_replay
-from scenario import utc
+from scenario import digest, utc
 import workload_plan
 import workload_progress
 import write_lifecycle
@@ -421,12 +421,24 @@ class WorkloadPlanTest(unittest.TestCase):
         proof = governance_replay.verify_team_submission(promotion, publisher.digest(promotion), folder, rehearsal)
         self.assertEqual(proof["catalog_asset"], "service-desk-tools")
         self.assertTrue(proof["synthetic_read_and_withdrawal_verified"])
+        measured = proof["first_protected_call"]
+        self.assertEqual((measured["scope"], measured["records_outcome"]), ("local_rehearsal", "allow"))
+        self.assertGreaterEqual(measured["elapsed_ns"], measured["request_duration_ns"])
 
         other = publisher.proposal(publisher.load(manifest), approved_registry | {"review_note": "another approval"})
         with self.assertRaisesRegex(ValueError, "different team submission"):
             governance_replay.verify_team_submission(other, publisher.digest(other), folder, rehearsal)
-        (folder / "catalog.json").write_text("{}")
+        catalog_path = folder / "catalog.json"
+        catalog = json.loads(catalog_path.read_text())
+        catalog["local_access"]["first_protected_call"]["elapsed_ns"] = 0
+        save(catalog_path, catalog)
         with self.assertRaisesRegex(ValueError, "differs from the completed receipt"):
+            governance_replay.verify_team_submission(promotion, publisher.digest(promotion), folder, rehearsal)
+        completion_path = folder / "complete.json"
+        completion = json.loads(completion_path.read_text())
+        completion["sha256"]["catalog.json"] = digest(catalog_path)
+        save(completion_path, completion)
+        with self.assertRaisesRegex(ValueError, "invalid first protected call timing"):
             governance_replay.verify_team_submission(promotion, publisher.digest(promotion), folder, rehearsal)
 
     def test_product_readiness_requires_an_eligible_origin(self):

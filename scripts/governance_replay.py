@@ -5,8 +5,9 @@ from datetime import timedelta
 from hashlib import sha256
 import re
 from secrets import token_urlsafe
+from time import monotonic_ns
 from urllib.parse import urlsplit
-from uuid import NAMESPACE_URL, uuid5
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from catalog import verify_withdrawal
 from catalog_release import APIM_API, promotion_metadata, verify_catalog, verify_source
@@ -15,7 +16,7 @@ import local_scenario
 import mcp_plan_review
 import publish
 from receipt_signatures import unique_json
-from scenario import ROOT, utc
+from scenario import ROOT, guid, utc
 from tool_contract import schema_digest
 
 NAMES = ("publication.json", "policy.json", "discovery.json", "catalog.json")
@@ -215,7 +216,7 @@ def catalog_lifecycle(run, promotion, handoff, initial, updated, retirement):
             "observations": "synthetic_source_and_catalog", "reader_and_invocation_verified": False}
 
 
-def catalog_access(run, work, promotion):
+def catalog_access(run, work, promotion, *, submission_started=None):
     from lifecycle_replay import READ, local_token_issuer, request
     from services.catalog_mcp.app import create_app as catalog_app
     from services.records.app import Decisions, create_app as records_app
@@ -259,10 +260,10 @@ def catalog_access(run, work, promotion):
     def local_read(assertion):
         if assertion != runtime_allowed:
             raise ValueError("unexpected identity reached the local Records adapter")
-        downstream_attempts.append(reader)
         status, row = request(origin, "/records/R", backend_token)
         if status != 200:
             raise ValueError("the permitted fixture caller did not reach its Records decision")
+        downstream_attempts.append(guid(row["request_id"]))
         return row["record"], row["request_id"]
 
     runtime = catalog_app(invoke.verify, local_read, verify_gateway=forward.verify)
@@ -272,15 +273,31 @@ def catalog_access(run, work, promotion):
     missing_scope = request(runtime, "/mcp", runtime_read_only, payload=READ, gateway=gateway_token)
     if wrong_audience != (401, None) or missing_scope != (403, None) or downstream_attempts:
         raise ValueError("catalog-only access reached the protected tool or its origin")
-    status, result = request(runtime, "/mcp", runtime_allowed, payload=READ, gateway=gateway_token)
-    if (status != 200 or result["result"].get("isError")
+    rpc_id = str(uuid4())
+    call_started = monotonic_ns()
+    status, result = request(runtime, "/mcp", runtime_allowed, payload=READ | {"id": rpc_id}, gateway=gateway_token)
+    call_finished = monotonic_ns()
+    if (status != 200 or result["id"] != rpc_id or result["result"].get("isError")
             or len(downstream_attempts) != 1 or ledger.counts() != {"attempted": 1, "completed": 1}):
         raise ValueError("the separate invocation grant did not allow exactly one protected read")
-    return {"discovery_model": "synthetic_catalog_reader_role", "discovered": visible,
-            "catalog_reader_http": 200, "excluded_reader_http": 403, "catalog_token_at_runtime_http": wrong_audience[0],
-            "runtime_token_without_invoke_scope_http": missing_scope[0], "authorized_invocation_http": status,
-            "denied_backend_invocations": 0, "authorized_backend_invocations": len(downstream_attempts),
-            "records_decisions": ledger.counts(), "cloud_evidence": False}
+    receipt = {"discovery_model": "synthetic_catalog_reader_role", "discovered": visible,
+               "catalog_reader_http": 200, "excluded_reader_http": 403, "catalog_token_at_runtime_http": wrong_audience[0],
+               "runtime_token_without_invoke_scope_http": missing_scope[0], "authorized_invocation_http": status,
+               "denied_backend_invocations": 0, "authorized_backend_invocations": len(downstream_attempts),
+               "records_decisions": ledger.counts(), "cloud_evidence": False}
+    if submission_started is not None:
+        records_request, = downstream_attempts
+        with ledger.transaction() as database:
+            decision = database.execute("SELECT outcome FROM decisions WHERE request_id = ?", (records_request,)).fetchone()
+        if decision != ("allow",) or not 0 <= submission_started <= call_started <= call_finished:
+            raise ValueError("first protected call did not match the independent Records decision or timing")
+        receipt["first_protected_call"] = {
+            "scope": "local_rehearsal", "client_rpc_id": rpc_id,
+            "catalog_call_id": guid(result["result"]["_meta"]["labCallId"]), "records_request_id": records_request,
+            "records_outcome": decision[0], "elapsed_ns": call_finished - submission_started,
+            "request_duration_ns": call_finished - call_started,
+        }
+    return receipt
 
 
 def verify_team_submission(promotion, reviewed_promotion, folder, reviewed_rehearsal):
@@ -317,10 +334,19 @@ def verify_team_submission(promotion, reviewed_promotion, folder, reviewed_rehea
             or access["authorized_invocation_http"] != 200 or access["denied_backend_invocations"] != 0
             or access["catalog_token_at_runtime_http"] != 401 or access["runtime_token_without_invoke_scope_http"] != 403):
         raise ValueError("team rehearsal does not prove the reviewed catalog lifecycle and access controls")
-    return {"run": run, "service": promotion["service"], "owner": promotion["owner"], "catalog_asset": asset,
-            "promotion_sha256": reviewed_promotion, "rehearsal_plan_sha256": reviewed_rehearsal,
-            "rehearsal_evidence_sha256": receipt["sha256"], "synthetic_read_and_withdrawal_verified": True,
-            "cloud_evidence": False}
+    result = {"run": run, "service": promotion["service"], "owner": promotion["owner"], "catalog_asset": asset,
+              "promotion_sha256": reviewed_promotion, "rehearsal_plan_sha256": reviewed_rehearsal,
+              "rehearsal_evidence_sha256": receipt["sha256"], "synthetic_read_and_withdrawal_verified": True,
+              "cloud_evidence": False}
+    if plan.get("first_protected_call_required") is True:
+        call = access["first_protected_call"]
+        identifiers = {guid(call[key]) for key in ("client_rpc_id", "catalog_call_id", "records_request_id")}
+        elapsed, duration = call["elapsed_ns"], call["request_duration_ns"]
+        if (call["scope"] != "local_rehearsal" or call["records_outcome"] != "allow" or len(identifiers) != 3
+                or type(elapsed) is not int or type(duration) is not int or not 0 < duration <= elapsed):
+            raise ValueError("invalid first protected call timing or correlation evidence")
+        result["first_protected_call"] = call
+    return result
 
 
 def main(argv):
@@ -375,14 +401,20 @@ def main(argv):
                                        policy_sha256=guard_policy.sha256(baseline),
                                        updated_policy_sha256=guard_policy.sha256(updated),
                                        catalog_access_fixture=True,
+                                       first_protected_call_required=bool(submission),
                                        retirement_sha256=publish.digest(retirement),
                                        mcp_handoff_sha256=publish.digest(handoff), **submission)
 
+        submission_started = None
+
         def catalog(work):
             lifecycle = catalog_lifecycle(run, promotion, handoff, initial, updated, retirement)
-            return lifecycle | {"local_access": catalog_access(run, work, promotion)}
+            return lifecycle | {"local_access": catalog_access(run, work, promotion, submission_started=submission_started)}
 
         def approve_publication(_):
+            nonlocal submission_started
+            if submission:
+                submission_started = monotonic_ns()
             result = publication(manifest, registry, promotion)
             return result | {"native_release": native_release(handoff, initial, baseline)} | submission
 
