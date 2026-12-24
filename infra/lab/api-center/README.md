@@ -154,3 +154,18 @@ python3 scripts/scenario.py workload-cleanup --run "$RUN" --scenario catalog-dep
 ```
 
 Verify the approval, evidence and teardown with [combined closeout](../../../plans.md#review-a-workload-plan-and-read-its-closeout). Use `--require-recollected` for the interrupted-collection check.
+
+
+### Rehearse an interruption before indexing
+
+The [Azure sequence diagram](../../../diagrams/milestones/M01.10-api-center-interrupted-collection.png) shows how the saved evidence is recovered after the stop and what the resumed worker deletes.
+
+The interruption drill uses the same reviewed Free profile and budget foundation as the regular scenario. Run it in a terminal with a fresh alias, the budget plan digest and the previously reviewed catalog workload digest. The worker still prompts for review of the separately scoped Terraform plan.
+
+```bash
+python3 scripts/catalog_interrupt_drill.py --run "$RUN" \
+  --budget-plan-sha256 "$REVIEWED_BUDGET_SHA" --plan-sha256 "$REVIEWED_WORKLOAD_SHA" \
+  --residual-cost-owner "$COST_OWNER"
+```
+
+The worker stops after saving the original source receipts and before writing the index or starting teardown. The supervising process resumes the same attempt, verifies the rebuilt evidence against the original hashes, and checks that scoped cleanup was the only resumed subprocess. It requires an exact alert readback, one publication invocation and matching teardown. The private receipt is `.local/scenarios/<run>/catalog-deployment/interruption-drill-verified.json`.

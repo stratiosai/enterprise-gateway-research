@@ -352,6 +352,16 @@ The compound closeout verified the original workload and Terraform approval, the
 
 The estimate was **$0**. Azure's last successful read at **18:55 UTC** showed **$8.69 posted before tax** for the earlier campaign. Cost Management rate-limited the post-run read. The catalog portal reader, authorized APIM invocation, catalog-only denial, and interrupted collection remain open. [Azure API Center Free pricing](https://azure.microsoft.com/en-us/pricing/details/api-management/#api-center)
 
+## Live Free API Center interrupted collection
+
+Run `eg-f4a0ed0db083` used the reviewed Free profile in Post Proof Development, East US. Azure confirmed the scoped **$25, $50, and $100** budget notifications before deploying one catalog. The normal fixture published and withdrew both synthetic versions and wrote six source receipts. At **19:08:12 UTC** the drill stopped the original worker before it wrote the evidence index or started teardown.
+
+The supervisor resumed the same approved attempt. It compared the rebuilt index to the six pre-interruption hashes, verified both withdrawals, and confirmed that the only resumed subprocess was scoped cleanup. The publication fixture ran once. Scoped teardown completed at **19:09:28 UTC** with the group absent and both Terraform states empty. At **19:10 UTC** a separate Azure read confirmed no purpose-tagged lab resources or groups across the two subscriptions.
+
+The run estimate was **$0**. At **19:10 UTC**, Azure reported **$8.69 posted before tax** for the campaign, **$0 in active lab estimates**, and no distinct billing row for this run. The test verified collection-only recovery for Free API Center. Protected-read and private-network still need their own live interruption runs.
+
+[Reproduce the supervised interruption](../infra/lab/api-center/README.md#rehearse-an-interruption-before-indexing) · [Azure sequence diagram](../diagrams/milestones/M01.10-api-center-interrupted-collection.png)
+
 ## Offline recovery scenario
 
 Review a fresh local run alias and a UTC expiry within eight hours. Repeat the plan command with `--apply --plan-sha256 "$REVIEWED_WORKLOAD_SHA"` to execute it. The evidence mode rehashes the saved results without fault injection or replay.
@@ -398,7 +408,7 @@ python3 scripts/scenario.py network-private --run "$RUN" --resume-evidence
 python3 scripts/scenario.py catalog-deployment --run "$RUN" --resume-evidence
 ```
 
-Run only the command for the original workload and use its still-active lease. Network resume validates the original binding and three observed network results. It can regenerate the final verifier receipt if collection stopped before that receipt was written. Current API Center runs require the original fixture marker and all five detailed readbacks, including both version withdrawals. Receipt review also verifies the completion summary if it was saved. Older API Center runs require the original six checkpoints. Neither collector runs another network probe or changes API Center publication. The compound runner invokes scoped Azure teardown after the collection attempt, even if a source is missing. Use `workload-evidence` to review a closed run without Azure. Both collectors were verified locally with saved fixtures. The live interrupted-run test remains open.
+Run only the command for the original workload and use its still-active lease. Network resume validates the original binding and three observed network results. It can regenerate the final verifier receipt if collection stopped before that receipt was written. Current API Center runs require the original fixture marker and all five detailed readbacks, including both version withdrawals. Receipt review also verifies the completion summary if it was saved. Older API Center runs require the original six checkpoints. Neither collector runs another network probe or changes API Center publication. The compound runner invokes scoped Azure teardown after the collection attempt, even if a source is missing. Use `workload-evidence` to review a closed run without Azure. Both collectors were verified locally with saved fixtures. The [live API Center recovery](#live-free-api-center-interrupted-collection) passed. Protected-read and private-network still need the live interrupted-run test.
 
 ## Rehearse compound workload interruption
 
