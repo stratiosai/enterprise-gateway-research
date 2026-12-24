@@ -297,3 +297,19 @@ Use the same `--run`, `--pair-dir`, `--owners`, `--reviewed-plan` and `--plan-sh
 After the owning team has verified the route suspension, run `federation_catalog.py withdraw` with the original registration arguments plus `--withdrawal-plan`, `--withdrawal-plan-sha256` and a new `--out` path. It rechecks the reviewed baseline, records a start receipt and issues the single deployment delete in the disposable catalog. Run this in an exclusively controlled lab workspace while the reviewed lease is active. The API Center delete operation removes the deployment resource. Use the saved before and after snapshots for independent verification. [API Center deployment delete](https://learn.microsoft.com/en-us/rest/api/resource-manager/apicenter/deployments/delete?view=rest-resource-manager-apicenter-2024-03-01)
 
 If deletion was attempted and the response was lost or convergence was pending, use `resume-withdraw` with the same reviewed inputs and a new output path. It reads the original checkpoint and polls for the exact expected inventory, with the other gateway and version history intact. The result records the pre-delete and post-convergence projections under the original checkpoint. Use that pinned receipt for the offline retirement verifier. The local rehearsal used a simulated provider. Live delete and discovery remain open.
+
+### Verify effective operator access from saved receipts
+
+Use the same access binding and both private Terraform state snapshots. For each route add an approved `policy_transition` with `previous_sha256` and `proposed_sha256`. Add a `query_request_id` identifying the synthetic test event shared by the workspace and ledger queries for that route.
+
+The operations packet contains the approved `binding_sha256`, `tenant_id`, UTC `start` and `end`, and 12 `operations`. Each observation identifies its `operator_side`, `target_side`, `kind` (`policy`, `workspace` or `ledger`), exact `principal_id`, `target_id`, `observed_utc`, `correlation_id`, `source_ref`, `status` and `provider_code`. Policy observations include `before_sha256` and `after_sha256`. Query observations include `request_id` and `matched_rows`. A successful local operation must match its approved transition or event. A cross-scope refusal must be an explicit authorization denial, with an unchanged policy or zero returned rows.
+
+```sh
+python3 scripts/federation_access.py --binding "$PRIVATE_ACCESS_BINDING" \
+  --approved-binding-sha256 "$REVIEWED_ACCESS_BINDING_SHA256" \
+  --platform-state "$PLATFORM_STATE" --domain-state "$DOMAIN_STATE" \
+  --operations "$PRIVATE_OPERATIONS" --operations-sha256 "$REVIEWED_OPERATIONS_SHA256" \
+  --out "$PRIVATE_EFFECTIVE_ACCESS_RECEIPT"
+```
+
+Add `--access-review "$PRIVATE_EFFECTIVE_ACCESS_RECEIPT"` to the federation offline-review plan and apply commands. This binds both Terraform state lineages and the operator checks to the exact gateways in the federation matrix. The rehearsal verified 12 synthetic operator observations. Live operator actions, source provenance and Q01 acceptance remain open.

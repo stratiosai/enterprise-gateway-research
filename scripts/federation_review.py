@@ -53,12 +53,28 @@ def verify_catalog_retirement(binding, binding_sha, retirement):
     return {"catalog_retirement_verified": True, "retired_catalog_side": side, "preserved_catalog_side": other}
 
 
+def verify_ownership(binding, access):
+    expected = {side: binding["gateways"][side]["resource_id"].lower() for side in GATEWAYS}
+    state = access["state_snapshots"]
+    require(guid(access["tenant_id"]) == guid(binding["tenant_id"]) and access["gateway_ids"] == expected
+            and access["paths"] == access["distinct_release_operators"] == 2
+            and access["local_policy_writes"] == access["cross_scope_policy_denials"] == 2
+            and access["local_queries"] == access["cross_scope_query_denials"] == 4
+            and set(state) == set(GATEWAYS) and
+            len({row["lineage_sha256"] for row in state.values()}) == len(GATEWAYS)
+            and access["independent_source_review_required"] is True,
+            "ownership receipts do not cover the exact federation gateways and separate operator matrix")
+    return {"ownership_operations_verified": True, "distinct_release_operators": 2,
+            "cross_scope_policy_denials": 2, "cross_scope_query_denials": 4}
+
+
 def prepare(args):
     if args.bindings is None or args.bundle is None:
         raise ValueError("provide private federation bindings and a normalized evidence bundle")
     paths = {"bindings": args.bindings, "bundle": args.bundle, "native_receipt": args.native_receipt,
              "incident_receipt": getattr(args, "incident_receipt", None),
-             "catalog_retirement": getattr(args, "catalog_retirement", None)}
+             "catalog_retirement": getattr(args, "catalog_retirement", None),
+             "access_review": getattr(args, "access_review", None)}
     raw = {name: bounded_file(path, 8_000_000, private=True) for name, path in paths.items() if path is not None}
     sources = {name: unique_json(value) for name, value in raw.items()}
     fingerprints = {name: sha256(value).hexdigest() for name, value in raw.items()}
@@ -82,6 +98,8 @@ def prepare(args):
         if "catalog_retirement" in sources:
             receipt.update(verify_catalog_retirement(sources["bindings"], fingerprints["bindings"],
                                                      sources["catalog_retirement"]))
+        if "access_review" in sources:
+            receipt.update(verify_ownership(sources["bindings"], sources["access_review"]))
         return receipt
 
     return approved, ((NAMES[0], review),)
@@ -89,4 +107,4 @@ def prepare(args):
 
 def main(argv):
     return local_scenario.main(argv, scenario="federation", names=NAMES, prepare=prepare,
-                               inputs=("bindings", "bundle", "native_receipt", "incident_receipt", "catalog_retirement"), lane="offline-review")
+                               inputs=("bindings", "bundle", "native_receipt", "incident_receipt", "catalog_retirement", "access_review"), lane="offline-review")

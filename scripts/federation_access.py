@@ -1,6 +1,7 @@
 """Read declared Azure RBAC permissions for the two approved federation routes."""
 
 import argparse
+from datetime import timedelta
 from fnmatch import fnmatchcase
 from hashlib import sha256
 import os
@@ -9,6 +10,8 @@ import re
 from urllib.parse import urlencode
 
 from agent_audit import load_private
+from lab_cost import timestamp
+from receipt_signatures import HEX_DIGEST, bounded_file, unique_json
 from scenario import checkpoint_once, guid, rg_scope, utc, verify_account
 from tenant_preflight import ARM, ReadFailure, call, read_list
 
@@ -165,6 +168,65 @@ def verify(binding, *, approved_tenant, approved, query=call):
     return result
 
 
+QUERY_DENIALS = {"workspace": "InsufficientAccessError", "ledger": "AuthorizationPermissionMismatch"}
+
+
+def verify_operations(binding, binding_sha, approved, packet, now):
+    targets = scope_targets(binding, approved)
+    start, end = (timestamp(packet[key]) for key in ("start", "end"))
+    if (packet["binding_sha256"] != binding_sha or guid(packet["tenant_id"]) != guid(binding["tenant_id"])
+            or not timedelta(0) < end - start <= timedelta(hours=2) or end > now
+            or not all(row["scopes"] for row in targets.values())):
+        raise ValueError("operations must match the two published route bindings and evidence window")
+
+    expected = {(actor, side, kind) for actor in SIDES for side in SIDES for kind in ("policy", *QUERY_DENIALS)}
+    evidence = {}
+    correlations = set()
+    references = set()
+    for row in packet["operations"]:
+        actor, side, kind = key = (row["operator_side"], row["target_side"], row["kind"])
+        if key not in expected or key in evidence:
+            raise ValueError("duplicate or unexpected ownership test")
+        own = actor == side
+        principal_kind = "release_principal" if kind == "policy" else "investigator_principal"
+        correlation = guid(row["correlation_id"])
+        source_ref = row["source_ref"]
+        if (row["target_id"].lower() != targets[side]["scopes"][kind]
+                or guid(row["principal_id"]) != targets[actor][principal_kind]
+                or not start <= timestamp(row["observed_utc"]) <= end
+                or correlation in correlations or not isinstance(source_ref, str)
+                or not source_ref.strip() or source_ref in references):
+            raise ValueError("ownership test does not match the exact operator, target or independent source")
+        if kind == "policy":
+            transition = binding["routes"][side]["policy_transition"]
+            previous, proposed = (transition[field] for field in ("previous_sha256", "proposed_sha256"))
+            before, after = (row[field] for field in ("before_sha256", "after_sha256"))
+            if (previous == proposed or any(not HEX_DIGEST.fullmatch(value) for value in (previous, proposed, before, after))
+                    or (own and (row["status"], row["provider_code"], before, after) !=
+                        (200, "Succeeded", previous, proposed))
+                    or (not own and ((row["status"], row["provider_code"]) != (403, "AuthorizationFailed")
+                                     or before != after or before not in (previous, proposed)))):
+                raise ValueError("policy publication or cross-scope denial disagrees with the reviewed transition")
+        elif (guid(row["request_id"]) != guid(binding["routes"][side]["query_request_id"])
+              or (row["status"], row["provider_code"]) != ((200, "Succeeded") if own else (403, QUERY_DENIALS[kind]))
+              or type(row["matched_rows"]) is not int or row["matched_rows"] != int(own)):
+            raise ValueError("investigation test lacks an exact local witness or explicit cross-scope denial")
+        evidence[key] = row["status"]
+        correlations.add(correlation)
+        references.add(source_ref)
+
+    if set(evidence) != expected:
+        raise ValueError("ownership review requires the complete release and investigation matrix")
+    return {"tenant_id": guid(binding["tenant_id"]), "paths": len(targets),
+            "gateway_ids": {side: row["scopes"]["policy"].split("/apis/")[0] for side, row in targets.items()},
+            "distinct_release_operators": len({row["release_principal"] for row in targets.values()}),
+            "local_policy_writes": sum(code == 200 for (_, _, kind), code in evidence.items() if kind == "policy"),
+            "cross_scope_policy_denials": sum(code == 403 for (_, _, kind), code in evidence.items() if kind == "policy"),
+            "local_queries": sum(code == 200 for (_, _, kind), code in evidence.items() if kind != "policy"),
+            "cross_scope_query_denials": sum(code == 403 for (_, _, kind), code in evidence.items() if kind != "policy"),
+            "independent_source_review_required": True, "live_query_performed": False}
+
+
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
@@ -173,6 +235,8 @@ def main():
     for name in SIDES:
         parser.add_argument(f"--{name}-state", type=Path)
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--operations", type=Path, help="Reviewed operation projections for offline verification")
+    parser.add_argument("--operations-sha256")
     args = parser.parse_args()
     try:
         binding, digest = load_private(args.binding)
@@ -184,7 +248,20 @@ def main():
             raise ValueError("supply both private Terraform state snapshots for comparison")
         state_evidence = (review_states(binding, approved, {name: load_private(path) for name, path in paths.items()})
                           if all(paths.values()) else None)
-        result = verify(binding, approved_tenant=os.environ["LAB_TENANT"], approved=approved)
+        tenant = guid(os.environ["LAB_TENANT"])
+        if args.operations:
+            if not state_evidence or guid(binding["tenant_id"]) != tenant:
+                raise ValueError("offline operation review requires both states and the approved tenant")
+            observed = bounded_file(args.operations, 2 * 1024 * 1024, private=True)
+            fingerprint = sha256(observed).hexdigest()
+            if fingerprint != args.operations_sha256:
+                raise ValueError("operation projections differ from the reviewed digest")
+            result = verify_operations(binding, digest, approved, unique_json(observed), utc()) | {
+                "operations_sha256": fingerprint}
+        else:
+            if args.operations_sha256:
+                raise ValueError("provide the operation projections to verify their digest")
+            result = verify(binding, approved_tenant=tenant, approved=approved)
         checkpoint_once(args.out, result | {"binding_sha256": digest, "state_snapshots": state_evidence,
                                            "checked_utc": utc().isoformat()})
         print(args.out)
