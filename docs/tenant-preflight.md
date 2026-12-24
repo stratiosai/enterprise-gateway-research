@@ -57,3 +57,17 @@ The separate read-only Sentinel inventory found two visible workspaces in the pl
 ## Local Defender for Endpoint readiness
 
 Add `--defender-local` when running this preflight on an approved test device. The script reads only the local Defender CLI's health, license and real-time protection flags. It does not change policy or collect device identifiers. The December 21 lab host returned true for all three checks. Defender portal coverage and correlation to an actual MCP request still require scoped endpoint and gateway evidence.
+
+## Reconcile the eight owner handoffs offline
+
+Use a private review binding containing `run`, `lane`, `tenant_id`, `subscriptions`, a UTC `start` and `end`, and the exact saved inventory digest in `inventory_sha256`. Under `handoffs`, bind H1 through H8 to the approved `owner_id` and `grants`. Describe a grant with `principal_id`, `permission` and its exact `scope`. Use the same scope representation in the approved and observed projections.
+
+Each owner can return a private `Hn/receipt.json` with the binding's run and lane, the `handoff`, `owner_id`, `observed_utc` and `state`. Use an explicit blocked state such as `permission_denied`, `unlicensed` or `no_events` when evidence is unavailable. For `observed`, include `grant_inventory_complete`, the `effective_grants` and an `evidence_sha256` map. The required evidence names are listed in [tenant_readiness.py](../scripts/tenant_readiness.py). Store each projected receipt under `Hn/<evidence-kind>.json` with `run`, `lane`, `handoff`, `kind`, `observed_utc`, a private `source_ref` and the boolean `observed`. Keep the source records in their approved stores.
+
+```sh
+python3 scripts/tenant_readiness.py --binding "$PRIVATE_READINESS_BINDING" \
+  --inventory "$SAVED_TENANT_INVENTORY" --owner-evidence "$PRIVATE_OWNER_EVIDENCE" \
+  --out "$PRIVATE_READINESS_REVIEW"
+```
+
+The report preserves inventory read outcomes, missing owner artifacts and unknown grant coverage. It checks the digests, lane, tenant, subscription population, owner and approved grants. A handoff marked `ready_for_source_review` still requires independent source review and the Q19 acceptance receipt. Reviewing the archived lab inventory with an empty owner packet credited zero handoffs and preserved the directory permission denial and Defender provider registration gap.
