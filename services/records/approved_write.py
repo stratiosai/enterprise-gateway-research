@@ -79,6 +79,12 @@ def verify_approver(intent, approver, lifetime):
         raise ApprovalDenied("an independent approver and a bounded lifetime are required")
 
 
+def validate_policy_lease(expected_revision, lifetime, allow_writes):
+    if (type(expected_revision) is not int or expected_revision < 0 or type(lifetime) is not int
+            or not 1 <= lifetime <= 300 or type(allow_writes) is not bool):
+        raise ValueError("invalid write policy revision or lease")
+
+
 @dataclass(frozen=True)
 class Intent:
     subject: str
@@ -155,9 +161,7 @@ class ApprovalStore:
 
     def set_write_policy(self, *, expected_revision, lifetime, allow_writes):
         """Install an operator-provided lease in the local synthetic policy store."""
-        if (type(expected_revision) is not int or expected_revision < 0 or type(lifetime) is not int
-                or not 1 <= lifetime <= 300 or type(allow_writes) is not bool):
-            raise ValueError("invalid write policy revision or lease")
+        validate_policy_lease(expected_revision, lifetime, allow_writes)
         with self.transaction(write=True) as database:
             row = database.execute("SELECT revision FROM write_policy").fetchone()
             if (row[0] if row else 0) != expected_revision:

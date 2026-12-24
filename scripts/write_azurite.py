@@ -17,7 +17,7 @@ from azure.core.credentials import AzureNamedKeyCredential
 from azure.core.exceptions import AzureError
 from azure.data.tables import TableClient, TableTransactionError
 
-from services.records.approved_write import ACTION, DESTINATION, AlreadyCommitted, Intent
+from services.records.approved_write import ACTION, DESTINATION, AlreadyCommitted, ApprovalDenied, Intent, WritePolicyUnavailable
 from services.records.table_write import TableApprovalStore, WriteContention
 
 
@@ -117,6 +117,61 @@ def verify_competing_approvals(primary, peer):
     return run, operation, receipts[winner]
 
 
+def verify_policy_change_blocks_commit(primary, peer):
+    now = 1000.0
+    run = "eg-" + uuid4().hex[:12]
+    writer = TableApprovalStore(primary, run, clock=lambda: now, require_write_policy=True)
+    operator = TableApprovalStore(peer, run, clock=lambda: now, require_write_policy=True)
+    writer.initialize()
+    subject, caller, operation, approver = (str(uuid4()) for _ in range(4))
+    intent = Intent(subject, caller, operation, ACTION, DESTINATION, "reviewed")
+    nonce = writer.approve(intent, approver, 60)
+    try:
+        writer.execute(intent, nonce)
+    except WritePolicyUnavailable:
+        pass
+    else:
+        raise RuntimeError("a missing policy did not stop the approved write")
+
+    revision = operator.set_write_policy(expected_revision=0, lifetime=5, allow_writes=True)
+    submit = primary.submit_transaction
+    conflicts = []
+
+    def change_policy_before_apply(actions):
+        operator.set_write_policy(expected_revision=revision, lifetime=5, allow_writes=False)
+        try:
+            return submit(actions)
+        except TableTransactionError as error:
+            conflicts.append(error.status_code)
+            raise
+
+    with patch.object(primary, "submit_transaction", side_effect=change_policy_before_apply):
+        try:
+            writer.execute(intent, nonce)
+        except ApprovalDenied:
+            pass
+        else:
+            raise RuntimeError("a policy change did not stop the in-flight approved write")
+    if (conflicts != [412] or writer.committed_receipt(operation) is not None
+            or writer.evidence() != {"commits": 0, "record_status": "unreviewed"}):
+        raise RuntimeError("the conditional write did not roll back cleanly after the concurrent suspension")
+
+    operator.set_write_policy(expected_revision=revision + 1, lifetime=2, allow_writes=True)
+    receipt = writer.execute(intent, nonce)
+    now += 2
+    try:
+        operator.execute(intent, nonce)
+    except WritePolicyUnavailable:
+        pass
+    else:
+        raise RuntimeError("an expired policy released the previous receipt")
+    operator.set_write_policy(expected_revision=revision + 2, lifetime=5, allow_writes=True)
+    if operator.execute(intent, nonce) != receipt or operator.evidence() != {"commits": 1, "record_status": "reviewed"}:
+        raise RuntimeError("restoring the policy did not recover exactly the original receipt")
+    return {"stale_write_transaction_http": conflicts[0], "suspended_attempt_commits": 0,
+            "expired_policy_refused_receipt": True, "restored_commits": 1}
+
+
 def replay_azurite(binary, work, replay):
     settings = {"retry_total": 0, "connection_timeout": 3, "read_timeout": 3}
     with emulator(binary, work) as (endpoint, credential):
@@ -135,6 +190,7 @@ def replay_azurite(binary, work, replay):
             proof = replay(None, stores=stores, scope="local_azurite", recoverable=(AzureError, WriteContention))
             verify_conflict_rolls_back(primary)
             competing_run, operation, receipt = verify_competing_approvals(primary, peer)
+            policy = verify_policy_change_blocks_commit(primary, peer)
     with emulator(binary, work) as (endpoint, credential):
         with TableClient(endpoint, "WriteFixture", credential=credential, **settings) as reopened:
             expected = {"commits": 1, "record_status": "reviewed"}
@@ -142,4 +198,4 @@ def replay_azurite(binary, work, replay):
                     or TableApprovalStore(reopened, competing_run).committed_receipt(operation) != receipt):
                 raise RuntimeError("the emulator restart did not preserve the mutation and receipt")
     return proof | {"table_version_conflict_rolled_back": True, "competing_approvals_committed_once": True,
-                    "emulator_restart_preserved_commit": True, "emulator_exited": True}
+                    "emulator_restart_preserved_commit": True, "emulator_exited": True, "shared_write_policy": policy}
