@@ -318,6 +318,9 @@ def main():
     if sys.argv[1:2] == ["revocation"]:
         from revocation_replay import main as revocation
         return revocation(sys.argv[2:])
+    if sys.argv[1:2] == ["background-workload"]:
+        from background_replay import main as background_workload
+        return background_workload(sys.argv[2:])
     if sys.argv[1:2] == ["agent-audit"]:
         from agent_audit_review import main as agent_audit
         return agent_audit(sys.argv[2:])

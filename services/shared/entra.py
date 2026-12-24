@@ -94,16 +94,26 @@ class DelegatedTokens(AccessTokens):
         return oid, token, claims["azp"]
 
 
-class GatewayTokens(AccessTokens):
-    def __init__(self, tenant, audience, gateway_client, gateway_principal):
+class WorkloadTokens(AccessTokens):
+    def __init__(self, tenant, audience, client, principal, role):
         super().__init__(tenant, audience)
-        self.client = app_id(gateway_client)
-        self.principal = app_id(gateway_principal)
+        self.client = app_id(client)
+        self.principal = app_id(principal)
+        self.role = role
 
     def verify(self, authorization):
         oid, claims, _ = self.validated_claims(authorization)
         roles = claims.get("roles")
         if (oid != self.principal or claims["azp"] != self.client or "scp" in claims
                 or claims.get("idtyp") not in (None, "app")
-                or not isinstance(roles, list) or "Gateway.Forward" not in roles):
-            raise Forbidden("the dedicated gateway workload role is required")
+                or not isinstance(roles, list) or self.role not in roles):
+            raise Forbidden("the dedicated workload role is required")
+        return claims
+
+
+class GatewayTokens(WorkloadTokens):
+    def __init__(self, tenant, audience, gateway_client, gateway_principal):
+        super().__init__(tenant, audience, gateway_client, gateway_principal, "Gateway.Forward")
+
+    def verify(self, authorization):
+        super().verify(authorization)

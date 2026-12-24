@@ -40,6 +40,29 @@ The fixture checks a signed token with the wrong audience and the expected role 
 
 The test uses disposable TLS keys and deletes the temporary ledger on exit. Azure APIM policy, live Entra exchange and consent, and managed-identity inference remain separate acceptance checks.
 
+### Rehearse an unattended workload
+
+![A workload-only health call passes separate audience, policy and budget checks while the same token is refused by the Records API](../diagrams/milestones/M02.03-unattended-workload.png)
+
+The red path represents a separate direct-call refusal test. The health handler has no Records client or token exchange.
+
+
+Run the local scenario with a new run alias and a UTC expiry within eight hours.
+
+```sh
+python3 scripts/scenario.py background-workload --run "$RUN" --expires-at "$EXPIRES_AT"
+python3 scripts/scenario.py background-workload --run "$RUN" --expires-at "$EXPIRES_AT" \
+  --apply --plan-sha256 "$REVIEWED_WORKLOAD_SHA"
+python3 scripts/scenario.py background-workload --run "$RUN" --verify-evidence \
+  --plan-sha256 "$REVIEWED_WORKLOAD_SHA"
+```
+
+The plan pins a fixture sponsor, expiry, the `Background.Health.Read` application role, the `read_platform_health` tool and a two-call execution budget. The fixture uses separate workload and Records audiences. It validates the signed client and service principal and permits only the single workload role. The health response contains one synthetic status. The Records denial is checked through the real Records handler.
+
+Run `eg-449003156e54` completed a health call, refused invocation of the Records tool, and returned HTTP 401 when the workload bearer reached Records directly. Revoking the client in the independent policy fixture blocked the still-valid token. At grant expiry the workload was refused. With a current grant, two concurrent calls competed for the last budget slot. One returned HTTP 200 and the other HTTP 429. The local scratch and ledgers were removed, and the private evidence receipt rehashed successfully.
+
+Live Entra issuance and app-role assignment, deployment, corporate sponsor approval, distributed budgets, Entra Agent ID fit, and the separate vendor entitlement comparison remain open.
+
 ## Package the shared lab image
 
 From the repo root, build with `docker build -f services/Dockerfile -t protected-read-lab services`. Run the image with either `services.records.app:from_environment()` or `services.catalog_mcp.app:from_environment()` as its factory argument. The image pins its Python base digest, starts Gunicorn as a non-root user, and exposes port 8080. Build and push an approved Linux AMD64 image for the Azure runtime, then deploy its registry digest. The Linux AMD64 image built locally, and the container returned HTTP 200 for Records health and HTTP 401 for an unauthenticated read. ACR publication and Azure deployment remain pending.
