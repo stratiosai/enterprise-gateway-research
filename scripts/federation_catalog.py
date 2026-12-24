@@ -7,14 +7,16 @@ import json
 import os
 from pathlib import Path
 import re
+import sys
 
 from agent_audit import load_private
-from catalog import inventory, pages
+from catalog import inventory, pages, verify_withdrawal
 from catalog_fixture import asset_path, request
 from catalog_release import APIM_API, arm_get, document_hash, verify_catalog
 from federation import GATEWAYS, make_plan, timestamp
 from federation_contract import CONTRACT, route
 from protected_stage import cloud_preflight, federation_boundary
+from receipt_signatures import bounded_file, unique_json
 from scenario import RUNS, az, checkpoint_once, guid, provider_override, read, run_lock, utc, verify_account
 from tool_contract import reviewed_schemas
 
@@ -157,8 +159,74 @@ def active_binding(directory, run, stage):
     return manifest
 
 
+def verify_retirement(binding, plan, publication, before, after, side, plan_sha):
+    make_plan(binding)
+    keys = {f"federation-{name}" for name in GATEWAYS}
+    entries = plan["entries"]
+    indexed = {row["key"]: row for row in publication["verified"]}
+    if (guid(binding["tenant_id"]) != guid(plan["tenant_id"]) or set(entries) != keys
+            or set(indexed) != keys or len(publication["verified"]) != len(keys)
+            or publication["plan_sha256"] != plan_sha or publication["workspace"] != plan["workspace"]
+            or publication["run"] != plan["run"] or publication["pair_sha256"] != plan["pair_sha256"]
+            or publication["registration_readback"] is not True):
+        raise ValueError("registration receipt differs from the approved federation publication")
+    if not (timestamp(publication["utc"]) <= timestamp(before["observed_at"])
+            < timestamp(after["observed_at"]) < timestamp(plan["expires_at"])):
+        raise ValueError("retirement snapshots must follow registration within the approved lease")
+    for name, gateway in binding["gateways"].items():
+        key = f"federation-{name}"
+        row = entries[key]
+        readback = indexed[key]
+        source = gateway["resource_id"] + "/apis/hf-lab"
+        deployment = f"{plan['workspace']}/apis/{key}/deployments/{row['deployment']}"
+        if (row["source_api"].lower() != source.lower() or readback["source_api"].lower() != source.lower()
+                or guid(row["subscription_id"]) != guid(gateway["subscription_id"])
+                or readback["deployment"].lower() != deployment.lower()
+                or any(readback[field] != row[field] for field in ("policy_sha256", "tool_contract_sha256"))
+                or readback["source_revision"] != row["apim_revision"]):
+            raise ValueError("catalog deployment or source differs from the reviewed gateway")
+    retired = f"federation-{side}"
+    preserved, = keys - {retired}
+    contract = {key: {field: values[field] for field in ("endpoint", "owner", "support")}
+                for key, values in entries.items()}
+    intent = {"scope": {"service": "federation"}, "retiring_route": {"name": side, "kind": "mcp"},
+              "catalog_assets_to_withdraw": {retired: contract[retired]},
+              "catalog_assets_to_preserve": {preserved: contract[preserved]}, "deployment_performed": False}
+    observed = verify_withdrawal(intent, document_hash(intent), before, after, plan["workspace"])
+    if preserved not in observed["visible_controls"]:
+        raise ValueError("the other gateway must stay visible in the shared catalog")
+    return observed | {"tenant_id": plan["tenant_id"], "retired_side": side, "registration_plan_sha256": plan_sha,
+                       "retired_source_api": entries[retired]["source_api"],
+                       "preserved_source_api": entries[preserved]["source_api"],
+                       "independent_source_review_required": True}
+
+
+def retirement_cli(argv):
+    parser = argparse.ArgumentParser(description="Verify independent federation catalog retirement offline.")
+    for key in ("bindings", "registration-plan", "registration-receipt", "before", "after", "out"):
+        parser.add_argument(f"--{key}", type=Path, required=True)
+    parser.add_argument("--side", choices=GATEWAYS, required=True)
+    parser.add_argument("--plan-sha256", required=True)
+    args = parser.parse_args(argv)
+    payloads = {key: bounded_file(getattr(args, key), 2 * 1024 * 1024, private=True)
+                for key in ("bindings", "registration_plan", "registration_receipt", "before", "after")}
+    pins = {key: sha256(value).hexdigest() for key, value in payloads.items()}
+    if pins["registration_plan"] != args.plan_sha256:
+        raise ValueError("registration plan differs from the reviewed digest")
+    data = {key: unique_json(value) for key, value in payloads.items()}
+    report = verify_retirement(data["bindings"], data["registration_plan"], data["registration_receipt"],
+                               data["before"], data["after"], args.side, args.plan_sha256)
+    checkpoint_once(args.out, report | {"source_sha256": pins, "live_collection_performed": False})
+    print(args.out)
+
+
 def main():
     os.umask(0o077)
+    if sys.argv[1:2] == ["verify-retirement"]:
+        try:
+            return retirement_cli(sys.argv[2:])
+        except (KeyError, OSError, ValueError, TypeError, AttributeError) as error:
+            raise SystemExit(f"Federation retirement review stopped: {error}") from error
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("plan", "apply", "verify"))
     parser.add_argument("--run", required=True, help="Disposable run owning the Free API Center")

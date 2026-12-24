@@ -66,6 +66,39 @@ class FederationCatalogTest(unittest.TestCase):
             self.assertEqual(payload["properties"]["server"]["runtimeUri"], [self.plan["entries"][owner]["endpoint"]])
             self.assertNotIn("azurecontainerapps.io", str(payload))
 
+    def test_offline_retirement_links_two_sources_and_preserves_the_other_gateway(self):
+        from federation_review import verify_catalog_retirement
+
+        plan = self.plan | {"pair_sha256": "a" * 64}
+        now = catalog.utc()
+        plan["expires_at"] = (now + timedelta(minutes=5)).isoformat()
+        workspace = plan["workspace"]
+        rows = [{"key": key, "source_api": row["source_api"], "source_revision": row["apim_revision"],
+                 "deployment": f"{workspace}/apis/{key}/deployments/{row['deployment']}",
+                 "policy_sha256": row["policy_sha256"], "tool_contract_sha256": row["tool_contract_sha256"]}
+                for key, row in plan["entries"].items()]
+        publication = {"run": plan["run"], "workspace": workspace, "verified": rows, "registration_readback": True,
+                       "pair_sha256": plan["pair_sha256"], "plan_sha256": "b" * 64,
+                       "utc": (now - timedelta(minutes=2)).isoformat()}
+        assets = [{"key": key, "kind": "mcp", "owner": row["owner"], "support": row["support"],
+                   "endpoints": [row["endpoint"]]} for key, row in plan["entries"].items()]
+        before = {"workspace_id": workspace, "observed_at": (now - timedelta(minutes=1)).isoformat(), "assets": assets}
+        after = before | {"observed_at": now.isoformat(), "assets": [row for row in assets
+                                                                    if row["key"] == "federation-domain"]}
+        result = catalog.verify_retirement(self.binding, plan, publication, before, after, "platform", "b" * 64)
+        result["source_sha256"] = {"bindings": "c" * 64, "registration_plan": "b" * 64}
+        self.assertEqual(result["visible_controls"], ["federation-domain"])
+        self.assertTrue(verify_catalog_retirement(self.binding, "c" * 64, result)["catalog_retirement_verified"])
+        with self.assertRaisesRegex(ValueError, "pinned federation scope"):
+            verify_catalog_retirement(self.binding, "d" * 64, result)
+        with self.assertRaisesRegex(ValueError, "changed an unrelated asset"):
+            catalog.verify_retirement(self.binding, plan, publication, before, after | {"assets": []},
+                                      "platform", "b" * 64)
+        changed = deepcopy(publication)
+        changed["verified"][0]["deployment"] += "-different"
+        with self.assertRaisesRegex(ValueError, "deployment or source differs"):
+            catalog.verify_retirement(self.binding, plan, changed, before, after, "platform", "b" * 64)
+
     def test_other_origin_and_existing_asset_refused_before_writes(self):
         spoofed = deepcopy(self.pair)
         spoofed["routes"]["domain"]["origin"] = self.pair["routes"]["platform"]["origin"]

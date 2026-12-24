@@ -2,7 +2,7 @@
 
 from hashlib import sha256
 
-from federation import guid, make_plan, match_fields, reconcile, require, timestamp, verify_native
+from federation import GATEWAYS, guid, make_plan, match_fields, reconcile, require, timestamp, verify_native
 import local_scenario
 from receipt_signatures import HEX_DIGEST, bounded_file, unique_json
 from verify_sentinel import SENTINEL_PRODUCTS
@@ -34,11 +34,31 @@ def verify_incident(bundle, incident):
             "linked_denial_slot": primary[0]["slot"], "defender_service_source": defender["service_source"]}
 
 
+def verify_catalog_retirement(binding, binding_sha, retirement):
+    side = retirement["retired_side"]
+    require(side in GATEWAYS and retirement["source_sha256"]["bindings"] == binding_sha
+            and guid(retirement["tenant_id"]) == guid(binding["tenant_id"])
+            and retirement["independent_source_review_required"] is True
+            and retirement["apim_runtime_verified"] is False
+            and retirement["registration_plan_sha256"] == retirement["source_sha256"]["registration_plan"],
+            "catalog retirement differs from the pinned federation scope")
+    other, = set(GATEWAYS) - {side}
+    retired = binding["gateways"][side]["resource_id"] + "/apis/hf-lab"
+    preserved = binding["gateways"][other]["resource_id"] + "/apis/hf-lab"
+    require(retirement["withdrawn_asset"] == f"federation-{side}"
+            and f"federation-{other}" in retirement["visible_controls"]
+            and retirement["retired_source_api"].lower() == retired.lower()
+            and retirement["preserved_source_api"].lower() == preserved.lower(),
+            "catalog retirement fails to distinguish the two gateway sources")
+    return {"catalog_retirement_verified": True, "retired_catalog_side": side, "preserved_catalog_side": other}
+
+
 def prepare(args):
     if args.bindings is None or args.bundle is None:
         raise ValueError("provide private federation bindings and a normalized evidence bundle")
     paths = {"bindings": args.bindings, "bundle": args.bundle, "native_receipt": args.native_receipt,
-             "incident_receipt": getattr(args, "incident_receipt", None)}
+             "incident_receipt": getattr(args, "incident_receipt", None),
+             "catalog_retirement": getattr(args, "catalog_retirement", None)}
     raw = {name: bounded_file(path, 8_000_000, private=True) for name, path in paths.items() if path is not None}
     sources = {name: unique_json(value) for name, value in raw.items()}
     fingerprints = {name: sha256(value).hexdigest() for name, value in raw.items()}
@@ -59,6 +79,9 @@ def prepare(args):
             receipt["native_primary_receipts"] = 0
         if "incident_receipt" in sources:
             receipt.update(verify_incident(bundle, sources["incident_receipt"]))
+        if "catalog_retirement" in sources:
+            receipt.update(verify_catalog_retirement(sources["bindings"], fingerprints["bindings"],
+                                                     sources["catalog_retirement"]))
         return receipt
 
     return approved, ((NAMES[0], review),)
@@ -66,4 +89,4 @@ def prepare(args):
 
 def main(argv):
     return local_scenario.main(argv, scenario="federation", names=NAMES, prepare=prepare,
-                               inputs=("bindings", "bundle", "native_receipt", "incident_receipt"), lane="offline-review")
+                               inputs=("bindings", "bundle", "native_receipt", "incident_receipt", "catalog_retirement"), lane="offline-review")

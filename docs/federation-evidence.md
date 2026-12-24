@@ -274,3 +274,18 @@ Repeat with `--apply --plan-sha256 "$REVIEWED_WORKLOAD_SHA"` to reconcile the pa
 For Q20, add `--incident-receipt "$PRIVATE_VERIFIED_INCIDENT"` to plan and apply. Use the [federated role-denial Sentinel receipt](../infra/security/README.md#select-a-federated-role-denial-for-the-q20-incident-proof), with exact Defender linkage. The review checks the primary denied request, actor, client, policy revision, gateway and timestamp against the already reconciled federation bundle. Local run `eg-180918b728d1` joined one synthetic incident to an exact denial after reconciling 12 grants and six denials. Native clients, a live incident and independent catalog retirement remain separate checks.
 
 Synthetic review `eg-7bc96b8503a2` reconciled 12 allows and six denials across all 18 primary cases. A retry without a request ID remained unmatched. No native client receipt, independent catalog retirement or incident link was credited, and no Azure resources were created.
+
+### Verify one gateway's catalog withdrawal offline
+
+Retain the reviewed federation registration plan, its exact SHA-256, and the scoped registration receipt. Capture the same Free API Center workspace before and after the owning pipeline withdraws a deployment. Use `catalog.py snapshot` for each capture and keep them within the approved lease.
+
+```sh
+python3 scripts/federation_catalog.py verify-retirement --bindings "$PRIVATE_BINDINGS" \
+  --registration-plan "$REVIEWED_REGISTRATION_PLAN" --plan-sha256 "$REGISTRATION_PLAN_SHA256" \
+  --registration-receipt "$PRIVATE_REGISTRATION_RECEIPT" --side platform \
+  --before "$BEFORE_SNAPSHOT" --after "$AFTER_SNAPSHOT" --out "$RETIREMENT_RECEIPT"
+```
+
+The verifier checks the registration receipt against both exact APIM source APIs and catalog deployments. It checks that the selected side loses its advertised runtime URL while the other side stays discoverable and unrelated inventory stays intact. Use `--side domain` to review the opposite withdrawal. Add `--catalog-retirement "$RETIREMENT_RECEIPT"` to the federation offline-review plan and apply commands. The scenario checks that both catalog sources match the reviewed federation binding.
+
+Offline run `eg-e058a4555643` verified a synthetic platform withdrawal, a surviving domain entry and an exact Sentinel incident against the same 18-call matrix. Live retirement, consumer discovery and invocation still require evidence from the owning pipeline.
