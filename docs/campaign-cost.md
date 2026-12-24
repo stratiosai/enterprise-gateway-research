@@ -66,3 +66,16 @@ python3 scripts/review_lab_cost.py verify --run "$RUN" \
 ```
 
 The immutable packet is stored in `.local/scenarios/<run>/cost-review.json`. Verification checks the exact tenant, subscription, profile, region, estimate, ceiling and expiry. It rejects changes to the run binding, reservation or estimate and refuses an expired lease. The operator runs this verification before the staged workload plan review. The stage runner separately checks the binding and the saved Terraform plan digest. A cost signature authorizes review of the priced lease. The workload review still checks the planned Azure operations.
+
+## Review a proposed run against a spending ceiling offline
+
+Use a pinned saved campaign report, the proposed run estimate, and the operator's spending ceiling.
+
+```sh
+python3 scripts/campaign_cost.py --saved-report "$PRIVATE_SAVED_COST_REPORT" \
+  --reviewed-report-sha256 "$REVIEWED_REPORT_SHA256" \
+  --next-estimate-usd "$NEXT_RUN_ESTIMATE_USD" --ceiling-usd "$APPROVED_CEILING_USD" \
+  --out "$PRIVATE_SPEND_REVIEW"
+```
+
+The result shows the saved posted amount, unresolved or active estimate reserve, next-run estimate and projected headroom. Unposted reservations stay visible, including closed runs with no posted charge. For active runs with a posted amount, the buffer covers the portion of the reservation above that posted amount. A missing posted total or projection above the ceiling returns exit status 2. The report makes no billing calls and creates no resources. Refresh posted cost before a permitted paid run and use the saved report timestamp to distinguish delayed charges from estimates.

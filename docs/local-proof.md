@@ -300,6 +300,8 @@ python3 scripts/protected_review.py --run eg-32f177244e06 \
 
 The saved teardown receipts confirmed an absent Azure group, empty Terraform state, and removal of the two test users, three registrations and their service principals. The pre-review Cost Management read at 12:43 UTC showed $8.69 posted before tax across the campaign, $0.07 for this replay, and $0 in active lab estimates. No resources were deployed for the review.
 
+The December 24 technical recheck reran both the original and portable verifiers. Their eight outcomes agreed and all 26 portable files matched the saved digests. User B's wrong-audience token returned HTTP 401 before forwarding. The broader leakage result and formal independent attestation remain open.
+
 ### Portable M01.09 review packet
 
 Create a new private review directory using the two expected digests from the approved run handoff.

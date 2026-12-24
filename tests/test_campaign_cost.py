@@ -7,7 +7,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from campaign_cost import campaign_report, posted_amounts
+from campaign_cost import campaign_report, posted_amounts, spend_review
 from scenario import write_once
 
 
@@ -64,6 +64,22 @@ class CampaignCostTest(TestCase):
             self.assertEqual(report["next_estimate"], {"usd": "8.53"})
             self.assertIsNone(report["runs"][other.name]["posted_usd"])
             self.assertIsNone(report["runs"][other.name]["verified_teardown_utc"])
+
+    def test_saved_spend_review_counts_pending_and_active_without_double_counting_posted_usage(self):
+        report = {"currency": "USD", "notification_levels_usd": [25, 50, 100], "observed_at": self.now.isoformat(),
+                  "posted_pre_tax_usd": "8.00", "runs": {
+                      "closed_pending": {"posted_usd": None, "reserved_usd": "4.00",
+                                         "verified_teardown_utc": self.now.isoformat()},
+                      "active": {"posted_usd": "3.00", "reserved_usd": "8.00", "verified_teardown_utc": None},
+                      "closed_posted": {"posted_usd": "5.00", "reserved_usd": "9.00",
+                                        "verified_teardown_utc": self.now.isoformat()},
+                  }}
+        result = spend_review(report, Decimal("2"), Decimal("20"))
+        self.assertEqual((result["pending_or_active_reserve_usd"], result["projected_usd"]), ("9.00", "19.00"))
+        self.assertEqual(result["status"], "within_reviewed_ceiling")
+        self.assertEqual(spend_review(report, Decimal("2"), Decimal("18"))["status"], "above_reviewed_ceiling")
+        no_posted = report | {"posted_pre_tax_usd": None}
+        self.assertEqual(spend_review(no_posted, Decimal("0"), Decimal("18"))["status"], "posted_cost_unavailable")
 
     def test_empty_billing_rows_are_pending(self):
         with TemporaryDirectory() as temp:
