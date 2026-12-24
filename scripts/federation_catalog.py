@@ -198,6 +198,82 @@ def deployment_history(manifest, asset, version, fetch):
                                   key=lambda row: row["id"])}
 
 
+def recover_registration(manifest, plan, plan_sha, started, *, fetch=az):
+    """Read back an attempted publication without submitting any catalog writes."""
+    began = timestamp(started["utc"])
+    if (started["plan_sha256"] != plan_sha or plan["run"] != manifest["run"]
+            or not began <= utc() < timestamp(plan["expires_at"])):
+        raise ValueError("registration recovery differs from the original approved attempt or lease")
+    baseline = plan.get("inventory_baseline_sha256")
+    if baseline is None:
+        raise ValueError("registration recovery requires the original reviewed inventory baseline")
+    verify_sources(plan, fetch)
+    workspace = plan["workspace"]
+    assets = indexed_assets(inventory(manifest, fetch, details=True))
+    unrelated = [row for key, row in assets.items() if key not in plan["entries"]]
+    if inventory_fingerprint(unrelated) != baseline:
+        raise ValueError("unrelated inventory differs from the reviewed registration baseline")
+
+    def listed(parent, name, rows, *, exclusive=False):
+        matches = [row for row in rows if row["name"].casefold() == name.casefold()]
+        if exclusive and len(matches) != len(rows):
+            raise ValueError("recovered catalog asset contains an unexpected child resource")
+        if len(matches) > 1 or (matches and matches[0]["id"].lower() != f"{parent}/{name}".lower()):
+            raise ValueError("recovered catalog resource has an ambiguous or unexpected identity")
+        return matches[0]["properties"] if matches else None
+
+    metadata_root = plan["root"] + "/metadataSchemas"
+    metadata_rows = list(pages(manifest, metadata_root, fetch))
+    environment_root = workspace + "/environments"
+    environments = list(pages(manifest, environment_root, fetch))
+    schemas = {}
+    for field in METADATA:
+        props = listed(metadata_root, field, metadata_rows)
+        if props is not None and (json.loads(props["schema"])["type"] != "string"
+                                  or not any(item["entity"] == "api" for item in props["assignedTo"])):
+            raise ValueError("recovered API Center metadata schema differs from the approved API field")
+        schemas[field] = props is not None
+
+    entries = {}
+    verified = []
+    for key, row in plan["entries"].items():
+        asset = assets.get(key)
+        asset_id = f"{workspace}/apis/{key}"
+        environment = listed(environment_root, row["environment"], environments) is not None
+        versions = asset_id + "/versions"
+        version = (listed(versions, row["version"], list(pages(manifest, versions, fetch)), exclusive=True)
+                   if asset is not None else None)
+        definitions = f"{versions}/{row['version']}/definitions"
+        definition = (listed(definitions, row["definition"], list(pages(manifest, definitions, fetch)), exclusive=True) is not None
+                      if version is not None else False)
+        if asset is not None and (asset["kind"] != "mcp" or asset["owner"] != row["owner"]
+                                  or asset["support"] != row["support"]
+                                  or asset["metadata"].get("toolContractSha256") != row["tool_contract_sha256"]):
+            raise ValueError(f"{key}: recovered asset ownership or tool contract differs")
+        if version is not None and version["lifecycleStage"].lower() != row["version_lifecycle"]:
+            raise ValueError(f"{key}: recovered version lifecycle differs")
+        present = {"environment": environment, "asset": asset is not None,
+                   "version": version is not None, "definition": definition}
+        if asset is not None and asset["deployments"]:
+            if len(asset["deployments"]) != 1 or not all(present.values()) or not all(schemas.values()):
+                raise ValueError(f"{key}: a deployment exists without its reviewed prerequisites")
+            deployment = verify_catalog(manifest, workspace, key, row, asset, fetch)
+            verified.append({"key": key, "source_api": row["source_api"], "source_revision": row["apim_revision"],
+                             "deployment": deployment, "policy_sha256": row["policy_sha256"],
+                             "tool_contract_sha256": row["tool_contract_sha256"]})
+        entries[key] = present | {"deployment": bool(asset and asset["deployments"])}
+
+    checked = utc()
+    if checked >= timestamp(plan["expires_at"]):
+        raise ValueError("registration recovery finished after the applicable lease expired")
+    complete = all(schemas.values()) and len(verified) == len(plan["entries"])
+    return {"run": manifest["run"], "workspace": workspace, "utc": checked.isoformat(),
+            "expires_at": plan["expires_at"], "inventory_baseline_sha256": baseline,
+            "plan_sha256": plan_sha, "attempt_started_utc": started["utc"], "registration_readback": complete,
+            "registration_progress": "complete" if complete else "incomplete", "writes_performed": 0,
+            "metadata_schemas": schemas, "entries": entries, "verified": verified}
+
+
 def indexed_assets(assets):
     indexed = {row["key"]: row for row in assets}
     if len(indexed) != len(assets):
@@ -359,7 +435,8 @@ def main():
         except (KeyError, OSError, ValueError, TypeError, AttributeError) as error:
             raise SystemExit(f"Federation retirement review stopped: {error}") from error
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("plan", "apply", "verify", "plan-withdraw", "withdraw", "resume-withdraw"))
+    parser.add_argument("action", choices=("plan", "apply", "verify", "resume-registration",
+                                           "plan-withdraw", "withdraw", "resume-withdraw"))
     parser.add_argument("--run", required=True, help="Disposable run owning the Free API Center")
     for name in ("pair-dir", "owners", "out"):
         parser.add_argument("--" + name, type=Path, required=True)
@@ -410,6 +487,13 @@ def main():
                 plan["inventory_baseline_sha256"] = baseline_sha
             if approved != plan or digest != args.plan_sha256:
                 raise ValueError("exact reviewed registration plan and digest are required")
+            if args.action == "resume-registration":
+                marker = RUNS / args.run / "federation-catalog.started.json"
+                started = unique_json(bounded_file(marker, 32_000, private=True))
+                result = recover_registration(manifest, plan, digest, started)
+                checkpoint_once(args.out, result | {"pair_sha256": pair_hash})
+                print(args.out)
+                return 0 if result["registration_readback"] else 2
             if args.action == "plan-withdraw":
                 if not args.side:
                     raise ValueError("select an explicit federation side for withdrawal")
@@ -465,4 +549,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

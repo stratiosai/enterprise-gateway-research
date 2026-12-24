@@ -2,6 +2,7 @@ from copy import deepcopy
 from datetime import timedelta
 import unittest
 from unittest.mock import Mock, patch
+from urllib.parse import urlsplit
 
 import test_federation_contract
 import federation_catalog as catalog
@@ -88,6 +89,49 @@ class FederationCatalogTest(unittest.TestCase):
             self.assertEqual(receipt["inventory_baseline_sha256"], plan["inventory_baseline_sha256"])
         checkpoint.assert_called_once()
         self.assertEqual(sum("/deployments/" in call.args[2] for call in writer.call_args_list), 2)
+
+    def test_recovers_complete_or_partial_registration_after_lost_ack_without_replaying_writes(self):
+        plan = self.plan | {"inventory_baseline_sha256": catalog.inventory_fingerprint([])}
+        for interrupted_side in ("platform", "domain"):
+            with self.subTest(interrupted_side=interrupted_side):
+                root = plan["root"]
+                store = {root: {"id": root, "sku": {"name": "Free"}}}
+                started = {}
+                writes = []
+                marker_sha = "a" * 64
+
+                def fetch(scope, command, method_flag, method, url_flag, url):
+                    self.assertEqual((scope, command, method_flag, method, url_flag),
+                                     (self.manifest, "rest", "--method", "get", "--url"))
+                    resource = urlsplit(url).path
+                    if resource in store:
+                        return deepcopy(store[resource])
+                    return {"value": [deepcopy(row) for key, row in store.items() if key.rsplit("/", 1)[0] == resource]}
+
+                def writer(scope, method, resource, body):
+                    self.assertEqual((scope, method), (self.manifest, "put"))
+                    self.assertNotIn(resource, store)
+                    writes.append(resource)
+                    store[resource] = {"id": resource, "name": resource.rsplit("/", 1)[-1]} | body
+                    if resource.endswith(f"/apis/federation-{interrupted_side}/deployments/leased-apim"):
+                        raise ConnectionError("catalog accepted the write before its acknowledgement was lost")
+
+                def checkpoint():
+                    started.update(plan_sha256=marker_sha, utc=catalog.utc().isoformat())
+
+                with patch.object(catalog, "verify_sources"):
+                    with self.assertRaisesRegex(ConnectionError, "acknowledgement was lost"):
+                        catalog.publish(self.manifest, plan, checkpoint, fetch=fetch, writer=writer)
+                    original = writes.copy()
+                    receipt = catalog.recover_registration(self.manifest, plan, marker_sha, started, fetch=fetch)
+                    self.assertEqual(writes, original)
+                    self.assertEqual(receipt["writes_performed"], 0)
+                    self.assertEqual(receipt["registration_readback"], interrupted_side == "domain")
+                    self.assertEqual([row["key"] for row in receipt["verified"]],
+                                     ["federation-platform", "federation-domain"] if interrupted_side == "domain"
+                                     else ["federation-platform"])
+                    with self.assertRaisesRegex(ValueError, "original approved attempt"):
+                        catalog.recover_registration(self.manifest, plan, "b" * 64, started, fetch=fetch)
 
     def test_offline_retirement_links_two_sources_and_preserves_the_other_gateway(self):
         from federation_review import verify_catalog_retirement

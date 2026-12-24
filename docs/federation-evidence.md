@@ -290,6 +290,18 @@ The verifier checks the registration receipt against both exact APIM source APIs
 
 Offline run `eg-e058a4555643` verified a synthetic platform withdrawal, a surviving domain entry and an exact Sentinel incident against the same 18-call matrix. Live retirement, consumer discovery and invocation still require evidence from the owning pipeline.
 
+### Recover an interrupted catalog registration
+
+For a registration plan with `inventory_baseline_sha256`, use `resume-registration` if publication started and the final acknowledgement or receipt is missing. Supply the original run, pair directory, owners file, approved registration plan and digest. Use a new private output path.
+
+```sh
+python3 scripts/federation_catalog.py resume-registration --run "$RUN" --pair-dir "$PAIR_DIR" \
+  --owners "$OWNERS" --reviewed-plan "$REVIEWED_REGISTRATION_PLAN" --plan-sha256 "$REGISTRATION_PLAN_SHA256" \
+  --out "$PRIVATE_REGISTRATION_RECOVERY"
+```
+
+Recovery requires the original start marker and an active lease. It reads the metadata schemas, each expected environment, asset, version, definition and deployment, and the unaffected inventory. A complete readback supplies the registration receipt. An incomplete readback records which resources are present and exits with status 2. The command performs zero writes in both cases. The local rehearsal interrupted one registration after the first deployment and another after the final deployment. Recovery identified the incomplete and complete states without reissuing either write. Older plans retain the existing `verify` command for complete registrations.
+
 ### Prepare, apply and resume a disposable catalog withdrawal
 
 Use the same `--run`, `--pair-dir`, `--owners`, `--reviewed-plan` and `--plan-sha256` arguments as the registration command. Run `federation_catalog.py plan-withdraw` with those arguments plus `--side platform` or `--side domain` and a private `--out` path. The command reads both current catalog deployments and saves the selected deployment ID, workspace inventory, version and definition history. Review its printed SHA-256.
