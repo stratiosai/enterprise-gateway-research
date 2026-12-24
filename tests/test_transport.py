@@ -15,6 +15,7 @@ from services.transport_mcp.app import create_app, timed_response
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import transport
 from verify_transport_runtime import verify as verify_runtime
+from verify_transport_runtime import verify_timing
 
 
 class Fixture(BaseHTTPRequestHandler):
@@ -119,6 +120,16 @@ class TransportTests(unittest.TestCase):
                 } for record in logs.records]
                 joined = verify_runtime(receipt, rows, resource, "probe")
                 self.assertTrue(joined["server_cancellation_verified"], joined)
+                thresholds = {"hold": 200, "first_max": 1000, "gap_max": 1000, "timeout": 4000}
+                timed_probe = receipt | {"threshold_ms": thresholds}
+                targets = thresholds | {"completion_max": 1500}
+                self.assertTrue(verify_timing(timed_probe, targets)["targets_met"])
+                self.assertFalse(verify_timing(timed_probe, targets | {"completion_max": 200})["targets_met"])
+                with self.assertRaisesRegex(ValueError, "settings differ"):
+                    verify_timing(timed_probe, targets | {"hold": 300})
+                changed = timed_probe | {"first": timed_probe["first"] | {"max_gap_ms": 0}}
+                with self.assertRaisesRegex(ValueError, "summary does not match"):
+                    verify_timing(changed, targets)
                 cancellation = receipt["client_disconnect"]["request_id"]
                 cancelled = next(row for row in rows if row["request_id"] == cancellation)
                 missing = verify_runtime(receipt, [row for row in rows if row != cancelled], resource, "probe")

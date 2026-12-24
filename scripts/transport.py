@@ -149,7 +149,8 @@ def stream_call(parts, credential, timeout, hold, first_max, gap_max, *, disconn
                 require(progress[0][0] <= first_max, "first progress missed latency target")
                 if disconnect:
                     stop_reading(wire)
-                    return {"request_id": request_id, "disconnect_after_progress": True}
+                    return {"request_id": request_id, "disconnect_after_progress": True,
+                            "first_progress_ms": round(arrived * 1000)}
                 continue
             result = rpc_result(body, request_id)
             require(not result.get("isError") and result.get("structuredContent") == {"nonce": nonce},
@@ -162,9 +163,13 @@ def stream_call(parts, credential, timeout, hold, first_max, gap_max, *, disconn
             arrivals = sorted([stamp for stamp, _ in progress] + heartbeats + [arrived])
             max_gap = max(b - a for a, b in zip(arrivals, arrivals[1:]))
             require(max_gap <= gap_max, "stream exceeded maximum idle gap")
+            arrival_ms = [round(stamp * 1000) for stamp in arrivals]
             return {"request_id": request_id, "progress_events": len(progress), "heartbeats": len(heartbeats),
-                    "first_progress_ms": round(progress[0][0] * 1000), "max_gap_ms": round(max_gap * 1000),
-                    "completion_ms": round(arrived * 1000)}
+                    "first_progress_ms": round(progress[0][0] * 1000),
+                    "max_gap_ms": max(b - a for a, b in zip(arrival_ms, arrival_ms[1:])),
+                    "completion_ms": round(arrived * 1000),
+                    "progress_ms": [round(stamp * 1000) for stamp, _ in progress],
+                    "heartbeat_ms": [round(stamp * 1000) for stamp in heartbeats]}
     raise ProbeError("SSE ended without a correlated tool result")
 
 

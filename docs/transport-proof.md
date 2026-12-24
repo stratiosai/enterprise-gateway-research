@@ -42,9 +42,12 @@ ContainerAppConsoleLogs_CL
 
 Save the projected rows as a private JSON array. The verifier requires one terminal event per attempt, with a cancellation for the disconnect and a result for each completed control. It rejects duplicate or contradictory outcomes and a different runtime scope. Review the projection against the original query before accepting the receipt.
 
+Save the separately reviewed timing targets as `timing-targets.json` with private file permissions. For the example probe above, use `{"hold":8000,"first_max":2000,"gap_max":6000,"timeout":30000,"completion_max":18000}`. All values are in milliseconds. The verifier compares the settings to the reviewed targets, reconstructs the idle gaps from recorded event arrivals, and checks first progress, incremental delivery, heartbeat and completion. A timing miss leaves a failed receipt and returns exit code 2. Older receipts can still be joined to runtime events by omitting `--timing-targets`. They provide no timing verdict.
+
 ```sh
 python3 scripts/verify_transport_runtime.py --probe "$PRIVATE_EVIDENCE/transport.json" \
   --runtime "$PRIVATE_EVIDENCE/runtime-projection.json" --resource-id "$APPROVED_RESOURCE_ID" \
+  --timing-targets "$PRIVATE_EVIDENCE/timing-targets.json" \
   --app "$APPROVED_APP" --out "$PRIVATE_EVIDENCE/runtime-join.json"
 ```
 
