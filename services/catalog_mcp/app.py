@@ -12,7 +12,7 @@ from azure.core.exceptions import AzureError
 from opentelemetry.trace import SpanKind, StatusCode
 
 from services.shared.entra import (
-    MAX_AUTHORIZATION_LENGTH, DelegatedTokens, Forbidden, GatewayTokens, SigningKeysUnavailable, Unauthorized, app_id,
+    DelegatedTokens, Forbidden, GatewayTokens, SigningKeysUnavailable, Unauthorized, app_id, distinct_exchange_token,
 )
 from services.shared.tracing import TRACE_CONTEXT, incoming_context, span
 
@@ -29,7 +29,6 @@ TOOL = {
     },
 }
 MAX_BYTES = 16_384
-BEARER_VALUE = re.compile(r"[A-Za-z0-9._~+/-]+=*")
 LOG = logging.getLogger("catalog_mcp")
 
 
@@ -204,8 +203,7 @@ class RecordsClient:
             except (OSError, HTTPException, ValueError, TypeError, KeyError, AttributeError) as error:
                 exchange_span.set_status(StatusCode.ERROR)
                 raise DownstreamUnavailable() from error
-            if (not isinstance(access_token, str) or not 0 < len(access_token) <= MAX_AUTHORIZATION_LENGTH - len("Bearer ")
-                    or not BEARER_VALUE.fullmatch(access_token) or access_token == assertion):
+            if not distinct_exchange_token(access_token, assertion):
                 exchange_span.set_status(StatusCode.ERROR)
                 raise DownstreamUnavailable()
 

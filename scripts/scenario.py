@@ -318,6 +318,9 @@ def main():
     if sys.argv[1:2] == ["revocation"]:
         from revocation_replay import main as revocation
         return revocation(sys.argv[2:])
+    if sys.argv[1:2] == ["vendor-entitlements"]:
+        from vendor_replay import main as vendor_entitlements
+        return vendor_entitlements(sys.argv[2:])
     if sys.argv[1:2] == ["background-workload"]:
         from background_replay import main as background_workload
         return background_workload(sys.argv[2:])
