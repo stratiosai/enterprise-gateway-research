@@ -105,4 +105,8 @@ if __name__ == "__main__":
         print(json.dumps(probe(json.loads(raw))))
     except Exception as error:
         # Never print exception arguments, command input or HTTP payloads.
-        sys.exit(f"Isolated employee probe failed ({type(error).__name__})")
+        safe = {"employee DNS", "private APIM bypass", "listener scope", "protected resource metadata",
+                "protected resource metadata binding", "large probe response", "forwarding or synthetic read",
+                "synthetic private container", "WAF deny did not stop the request", "probe packet exceeds limit"}
+        details = str(error) if isinstance(error, ValueError) and str(error) in safe else type(error).__name__
+        sys.exit(f"Isolated employee probe failed ({details})")

@@ -90,7 +90,9 @@ def invoke_worker(port, host_key, private_key, packet, timeout):
                    "python3 -c " + shlex.quote(worker)]
         result = subprocess.run(command, input=json.dumps(packet), capture_output=True, text=True, timeout=timeout)
     if result.returncode or len(result.stdout) > 524288:
-        raise ValueError("the pinned SSH worker did not complete the employee stream")
+        safe = re.fullmatch(r"Isolated employee probe failed \(([A-Za-z0-9 ]{1,50})\)", result.stderr.strip())
+        detail = f" ({safe[1]})" if safe else ""
+        raise RuntimeError(f"the pinned SSH worker did not complete the employee probe{detail}")
     return unique_json(result.stdout.encode())
 
 
@@ -197,7 +199,10 @@ def main():
             checkpoint_once(args.out, receipt)
         print(args.out)
     except (KeyError, OSError, TypeError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
-        parser.exit(2, f"Employee client stopped ({type(error).__name__}). Inspect the scoped Azure run.\n")
+        message = str(error)
+        if not re.fullmatch(r"the pinned SSH worker did not complete the employee probe(?: \([A-Za-z0-9 ]{1,50}\))?", message):
+            message = type(error).__name__
+        parser.exit(2, f"Employee client stopped ({message}). Inspect the scoped Azure run.\n")
 
 
 if __name__ == "__main__":

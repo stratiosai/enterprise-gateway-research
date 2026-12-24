@@ -1,8 +1,10 @@
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
+from urllib.parse import urlsplit
+from uuid import uuid4
 
 from edge_client_live import trusted_host_key
-from private_edge_probe_worker import probe
+from private_edge_probe_worker import perimeter, probe
 
 
 class PrivateEdgeClientTest(unittest.TestCase):
@@ -26,3 +28,35 @@ class PrivateEdgeClientTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "private APIM bypass"):
                 probe(packet)
             connect.assert_called_once_with(("10.40.2.4", 443), timeout=5)
+
+    def test_distinguishes_forwarding_controls_from_the_blocked_request(self):
+        target = urlsplit("https://employee.test")
+        requests = []
+        first, rewritten = str(uuid4()), str(uuid4())
+        body = b'<EnumerationResults ContainerName="synthetic"><Blobs /></EnumerationResults>'
+
+        def connect(_target, _timeout):
+            connection = MagicMock()
+            connection.request.side_effect = lambda _method, _path, headers: requests.append(headers)
+            def response():
+                item = MagicMock()
+                if len(requests) == 3:
+                    item.status, item.headers = 403, {}
+                    item.read.return_value = b"blocked"
+                else:
+                    item.status = 200
+                    item.headers = {"x-network-proof-forwarding": "matched",
+                                    "x-network-proof-request": first if len(requests) == 1 else rewritten}
+                    item.read.return_value = body
+                return item
+            connection.getresponse.return_value.__enter__.side_effect = response
+            return connection
+
+        result = perimeter({"run": "eg-123456789abc", "path": "/network-proof/probe",
+                            "client_ipv4": "10.40.1.5", "listener_ipv4": "10.40.2.4"}, target, connect)
+        self.assertEqual(result["gateway_request"], first)
+        self.assertEqual(result["forwarding_control"]["gateway_request"], rewritten)
+        self.assertEqual(result["block_status"], 403)
+        self.assertNotIn("X-Forwarded-For", requests[0])
+        self.assertIn("X-Forwarded-For", requests[1])
+        self.assertEqual(requests[2], {"x-enterprise-edge-proof": "deny-synthetic"})

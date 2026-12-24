@@ -222,6 +222,8 @@ Run `python3 scripts/protected_stage.py cleanup --run "$RUN"` after collection o
 
 [Private employee proof and Bastion access diagram](../../../diagrams/milestones/M04.02-bastion-perimeter-proof.png)
 
+The VNet boundary in the diagram shows private reachability. Standard v2 APIM remains an Azure-managed service with a private endpoint and a separate outbound integration subnet. The public management IP belongs to Bastion.
+
 The [proof sequence diagram](../../../diagrams/milestones/M04.02-forwarding-proof.png) shows which requests reach APIM and how the receipt verifier joins the WAF evidence.
 
 From the Terraform work directory, combine the two output objects into one private snapshot. Give each approved test host the same snapshot and run manifest. Preserve the exact bytes.
