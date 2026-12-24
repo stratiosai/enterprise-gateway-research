@@ -133,9 +133,41 @@ python3 scripts/verify_private_stream_runtime.py --run "$RUN" --out "$PRIVATE_RU
 python3 scripts/protected_artifacts.py --run "$RUN" --private-transport
 ```
 
-The readback binds the exact lab subnet, private VIP, DNS record and link, approved logging workspace, and closed Standard v2 APIM. Image publication verifies the registry's RBAC mode and records the pushed manifest digest. These stages prepare the foundation and image for a subsequent application and authenticated route deployment. The current Developer transport stage remains bound to its own topology.
+The readback binds the exact lab subnet, private VIP, DNS record and link, approved logging workspace, and closed Standard v2 APIM. Image publication verifies the registry's RBAC mode and records the pushed manifest digest. The next stage consumes the image and original private runtime bindings.
 
 Normal `protected_stage.py cleanup` removes the runtime through the network state. A successful closeout also requires Azure to remove the dedicated infrastructure group it creates for the internal environment. Leave that provider-managed group under Azure's control while the environment is deleting.
+
+### Stage the authenticated private stream
+
+Use a fresh `edge-waf` lease. Confirm access to the approved internal runner, employee DNS name, Key Vault certificate, and Log Analytics workspace before applying paid stages. Apply the budget foundation, bind the estimate covering the whole batch, and verify the $25, $50 and $100 notifications. Use two distinct disposable Entra subjects as in the [Developer transport proof](../transport/README.md). Pass only the `subjects` map to the private identity stage. Verify a signed token before applying Standard v2 or WAF.
+
+```bash
+python3 scripts/protected_stage.py plan --run "$RUN" --stage network-stream-identity \
+  --inputs "$PRIVATE_SUBJECT_INPUTS"
+python3 scripts/protected_stage.py apply --run "$RUN" --stage network-stream-identity \
+  --plan-sha256 "$REVIEWED_IDENTITY_PLAN"
+python3 scripts/transport_live.py --run "$RUN" --private-edge --identity-only \
+  --as-subject A --out "$PRIVATE_IDENTITY_RECEIPT"
+```
+
+After applying the network foundation, closing public APIM access, applying the employee edge and runtime, and pushing the reviewed image, plan and apply the route. The stage reads the original receipts and the current ARM resources at plan and apply. It rejects changes to the private runtime, workspace, APIM integration subnet or image binding.
+
+```bash
+python3 scripts/protected_stage.py plan --run "$RUN" --stage network-stream-publish
+python3 scripts/protected_stage.py apply --run "$RUN" --stage network-stream-publish \
+  --plan-sha256 "$REVIEWED_STREAM_PLAN"
+```
+
+| Hop | Contract |
+|---|---|
+| Employee client to Application Gateway | Use the employee HTTPS listener for `POST /transport/mcp` and `GET /transport/oauth-protected-resource/mcp`. The OAuth discovery response names the employee URL as the protected resource. |
+| WAF to Standard v2 APIM | The closed APIM data plane receives HTTPS through its private endpoint. APIM checks the delegated `Transport.Probe` scope, `Lab.Caller` app role and approved client. |
+| APIM to internal Container Apps | The VNet-integrated gateway forwards the caller token and its own managed-identity token. The synthetic app validates both. The Consumption app uses an immutable image, an identity with registry-only pull and at most one replica. |
+| WAF, APIM and Container Apps to Azure Monitor | The configured APIM API diagnostic excludes bodies, headers and client IP. Export only the evidence fields needed to join the WAF transaction, APIM request and synthetic runtime outcome. |
+
+Follow the [marked SSE probe and evidence join](../../../docs/transport-proof.md#join-the-private-waf-path) from the approved host. This path still needs live diagnostic and access-log readback. The existing Developer collector uses its own Azure Monitor and direct-origin checks. Use the separate [inside and outside controls](#verify-the-employee-edge) to test private reachability and WAF enforcement.
+
+Run `python3 scripts/protected_stage.py cleanup --run "$RUN"` after collection or on any error. It removes the route, its gateway role and app before the network state, and removes the run-owned Entra registrations. Verify the disposable users from their separately scoped cleanup and preserve the original receipts. Leave the borrowed workspace and certificate untouched.
 
 ### Verify the employee edge
 

@@ -86,7 +86,7 @@ override_data {
 }
 override_data {
   override_during = plan
-  target          = data.azapi_resource.logger
+  target          = data.azapi_resource.logger[0]
   values = {
     id     = "/subscriptions/22222222-2222-4222-8222-222222222222/resourceGroups/rg-eg-123456789abc/providers/Microsoft.ApiManagement/service/eg-123456789abc-apim/loggers/protected-read"
     output = { properties = { loggerType = "applicationInsights" } }
@@ -155,4 +155,73 @@ run "rejects_a_different_transport_principal" {
     }
   }
   expect_failures = [data.azuread_service_principal.transport]
+}
+
+run "plans_private_standard_v2_stream" {
+  command = plan
+
+  variables {
+    private_edge = {
+      listener_host      = "employee.lab.example"
+      workspace_id       = "/subscriptions/22222222-2222-4222-8222-222222222222/resourceGroups/rg-eg-123456789abc/providers/Microsoft.OperationalInsights/workspaces/reviewed-stream"
+      environment_id     = "/subscriptions/22222222-2222-4222-8222-222222222222/resourceGroups/rg-eg-123456789abc/providers/Microsoft.App/managedEnvironments/eg-123456789abc-stream-apps"
+      environment_domain = "mock.eastus.azurecontainerapps.io"
+      integration_id     = "/subscriptions/22222222-2222-4222-8222-222222222222/resourceGroups/rg-eg-123456789abc/providers/Microsoft.Network/virtualNetworks/eg-123456789abc-network/subnets/apim-integration"
+    }
+  }
+
+  override_data {
+    target = data.azurerm_user_assigned_identity.gateway
+    values = {
+      id           = "/subscriptions/22222222-2222-4222-8222-222222222222/resourceGroups/rg-eg-123456789abc/providers/Microsoft.ManagedIdentity/userAssignedIdentities/eg-123456789abc-network-gateway"
+      principal_id = "77777777-7777-4777-8777-777777777777"
+      client_id    = "88888888-8888-4888-8888-888888888888"
+    }
+  }
+
+  override_data {
+    target = data.azapi_resource.gateway
+    values = {
+      id = "/subscriptions/22222222-2222-4222-8222-222222222222/resourceGroups/rg-eg-123456789abc/providers/Microsoft.ApiManagement/service/eg-123456789abc-network-apim"
+      output = {
+        sku  = { name = "StandardV2" }
+        tags = { purpose = "enterprise-gateway-disposable-lab", run = "eg-123456789abc", expires_at = "2099-01-01T00:00:00Z" }
+        properties = {
+          gatewayUrl          = "https://eg-123456789abc-network-apim.azure-api.net"
+          virtualNetworkType  = "External"
+          publicNetworkAccess = "Disabled"
+          virtualNetworkConfiguration = {
+            subnetResourceId = "/subscriptions/22222222-2222-4222-8222-222222222222/resourceGroups/rg-eg-123456789abc/providers/Microsoft.Network/virtualNetworks/eg-123456789abc-network/subnets/apim-integration"
+          }
+        }
+        identity = { userAssignedIdentities = {
+          "/subscriptions/22222222-2222-4222-8222-222222222222/resourceGroups/rg-eg-123456789abc/providers/Microsoft.ManagedIdentity/userAssignedIdentities/eg-123456789abc-network-gateway" = {}
+        } }
+      }
+    }
+  }
+
+  override_data {
+    target = data.azurerm_container_app_environment.run
+    values = {
+      id                             = "/subscriptions/22222222-2222-4222-8222-222222222222/resourceGroups/rg-eg-123456789abc/providers/Microsoft.App/managedEnvironments/eg-123456789abc-stream-apps"
+      default_domain                 = "mock.eastus.azurecontainerapps.io"
+      internal_load_balancer_enabled = true
+      public_network_access          = "Disabled"
+      location                       = "eastus"
+      tags                           = { purpose = "enterprise-gateway-disposable-lab", run = "eg-123456789abc", expires_at = "2099-01-01T00:00:00Z" }
+    }
+  }
+
+  assert {
+    condition = (
+      output.transport.url == "https://employee.lab.example/transport/mcp" &&
+      strcontains(azurerm_api_management_api_operation_policy.metadata.xml_content, "https://employee.lab.example/transport/mcp") &&
+      azurerm_api_management_api.transport.api_management_name == "eg-123456789abc-network-apim" &&
+      azurerm_api_management_api_diagnostic.transport.identifier == "azuremonitor" &&
+      one(azurerm_monitor_diagnostic_setting.edge_transport).log_analytics_workspace_id == var.private_edge.workspace_id &&
+      one(one(azurerm_monitor_diagnostic_setting.edge_transport).enabled_log).category == "GatewayLogs"
+    )
+    error_message = "Bind consumer metadata to the employee listener and record metadata-only GatewayLogs in the reviewed workspace."
+  }
 }

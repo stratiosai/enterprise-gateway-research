@@ -158,6 +158,8 @@ NETWORK_PROFILE = "apim-standard-v2-network"
 EDGE_PROFILE = lab_cost.WAF_PROFILE
 EDGE_STAGE = "network-employee-edge"
 EDGE_RUNTIME_STAGE = "network-stream-runtime"
+EDGE_IDENTITY_STAGE = "network-stream-identity"
+EDGE_TRANSPORT_STAGE = "network-stream-publish"
 EDGE_FOUNDATION_CREATES = {
     "azurerm_subnet.edge[0]", "azurerm_network_security_group.edge_endpoints[0]",
     "azurerm_subnet_network_security_group_association.edge_endpoints[0]",
@@ -213,7 +215,21 @@ STAGES[EDGE_RUNTIME_STAGE] = STAGES[EDGE_STAGE]
 CLOUD_PREREQUISITE[EDGE_RUNTIME_STAGE] = EDGE_STAGE
 ROOT_FIELDS[EDGE_RUNTIME_STAGE] = {"image_publisher_id"}
 TYPES[EDGE_RUNTIME_STAGE] = REQUIRED_TYPES[EDGE_RUNTIME_STAGE] = {address.split(".")[0] for address in EDGE_RUNTIME_CREATES}
-NETWORK_LAB_STAGES = {*NETWORK_STAGES, EDGE_STAGE, EDGE_RUNTIME_STAGE}
+EDGE_TRANSPORT_EXTRA = {
+    "azapi_resource.edge_logger[0]", "azurerm_monitor_diagnostic_setting.edge_transport[0]",
+}
+STAGES[EDGE_IDENTITY_STAGE] = STAGES["identity"]
+CLOUD_PREREQUISITE[EDGE_IDENTITY_STAGE] = None
+ROOT_FIELDS[EDGE_IDENTITY_STAGE] = {"subjects"}
+TYPES[EDGE_IDENTITY_STAGE], REQUIRED_TYPES[EDGE_IDENTITY_STAGE] = TYPES["identity"], REQUIRED_TYPES["identity"]
+STAGES[EDGE_TRANSPORT_STAGE] = STAGES[TRANSPORT_STAGE]
+CLOUD_PREREQUISITE[EDGE_TRANSPORT_STAGE] = EDGE_RUNTIME_STAGE
+ROOT_FIELDS[EDGE_TRANSPORT_STAGE] = set()
+TYPES[EDGE_TRANSPORT_STAGE] = REQUIRED_TYPES[EDGE_TRANSPORT_STAGE] = TYPES[TRANSPORT_STAGE] | {
+    address.split(".")[0] for address in EDGE_TRANSPORT_EXTRA
+}
+NETWORK_LAB_STAGES = {*NETWORK_STAGES, EDGE_STAGE, EDGE_RUNTIME_STAGE, EDGE_IDENTITY_STAGE, EDGE_TRANSPORT_STAGE}
+
 
 
 def federation_boundary(manifest):
@@ -243,7 +259,7 @@ def scoped_federation_stage(directory, manifest, stage):
     else:
         return
     if stage not in NETWORK_LAB_STAGES:
-        incompatible += ("network-foundation",)
+        incompatible += ("network-foundation", EDGE_IDENTITY_STAGE)
     if any((directory / f"{name}.inputs.json").exists() for name in incompatible):
         raise ValueError("protected-read, foundation, federation and private-network proofs must use separate run state")
 
@@ -392,7 +408,10 @@ def review_transport_stage(address, attrs, parameters, manifest):
     run = manifest["run"]
     transport = parameters["transport"]
     registry = f"eg{run[3:]}acr"
-    if "api_management_name" in attrs and attrs["api_management_name"] != f"{run}-apim":
+    private = parameters.get("private_edge")
+    gateway_name = f"{run}-network-apim" if private else f"{run}-apim"
+    gateway = f"{rg_scope(manifest)}/providers/Microsoft.ApiManagement/service/{gateway_name}".lower()
+    if "api_management_name" in attrs and attrs["api_management_name"] != gateway_name:
         raise ValueError("the transport route targets a different APIM service")
     if address == "azuread_app_role_assignment.gateway" and (
         attrs["principal_object_id"] != parameters["gateway_principal_id"]
@@ -408,13 +427,41 @@ def review_transport_stage(address, attrs, parameters, manifest):
     if address == "module.transport.azurerm_container_app.service":
         template, = attrs["template"]
         container, = template["container"]
-        environment = rg_scope(manifest).lower() + f"/providers/microsoft.app/managedenvironments/{run}-apps"
+        environment_name = f"{run}-stream-apps" if private else f"{run}-apps"
+        environment = rg_scope(manifest).lower() + f"/providers/microsoft.app/managedenvironments/{environment_name}"
         if (attrs["name"] != f"{run}-transport" or attrs["workload_profile_name"] != "Consumption"
                 or attrs["container_app_environment_id"].lower() != environment
                 or template["min_replicas"] != 0 or template["max_replicas"] != 1
                 or container["image"] != f"{registry}.azurecr.io/protected-read@{transport['image_digest']}"
                 or container["args"] != ["services.transport_mcp.app:from_environment()"]):
             raise ValueError("use one scale-to-zero synthetic transport app with the reviewed image")
+        if private:
+            ingress, = attrs["ingress"]
+            env_values = {row["name"]: row.get("value") for row in container["env"]}
+            if (ingress["external_enabled"] is not True or ingress["allow_insecure_connections"] is not False
+                    or ingress["ip_security_restriction"]
+                    or env_values.get("TRANSPORT_RESOURCE_METADATA") !=
+                    f"https://{private['listener_host']}/transport/oauth-protected-resource/mcp"):
+                raise ValueError("bind the app to the internal environment and the employee metadata URL")
+    if private and address == "azapi_resource.edge_logger[0]" and (
+        attrs["parent_id"].lower() != gateway or attrs["name"] != "azuremonitor"
+        or attrs["body"] != {"properties": {"loggerType": "azureMonitor", "isBuffered": True}}
+    ):
+        raise ValueError("the streaming logger must target Azure Monitor on the private gateway")
+    if private and address == "azurerm_monitor_diagnostic_setting.edge_transport[0]" and (
+        attrs["target_resource_id"].lower() != gateway
+        or attrs["log_analytics_workspace_id"].lower() != private["workspace_id"].lower()
+        or attrs["log_analytics_destination_type"] != "Dedicated"
+        or {item["category"] for item in attrs["enabled_log"]} != {"GatewayLogs"}
+    ):
+        raise ValueError("streaming gateway logs must use the approved resource-specific workspace")
+    if private and address == "azurerm_api_management_api_diagnostic.transport":
+        if (attrs["identifier"] != "azuremonitor" or attrs["sampling_percentage"] != 100
+                or attrs["log_client_ip"] is not False
+                or any(row["body_bytes"] or row.get("headers_to_log") for phase in (
+                    "frontend_request", "frontend_response", "backend_request", "backend_response",
+                ) for row in attrs[phase])):
+            raise ValueError("the private transport diagnostic must sample metadata only")
     if address == "azurerm_api_management_api.transport" and (
         attrs["name"] != "transport" or attrs["path"] != "transport" or attrs["revision"] != "1"
         or attrs["protocols"] != ["https"] or attrs["subscription_required"] is not False
@@ -470,6 +517,10 @@ def review_edge_stream_runtime(address, attrs, manifest, parameters):
 
 
 def review(plan, stage, manifest, parameters):
+    if stage == EDGE_IDENTITY_STAGE:
+        if not parameters.get("transport_probe") or parameters.get("app_only_control") or parameters.get("hosted_client"):
+            raise ValueError("private transport requires the approved per-user transport fixture only")
+        return review(plan, "identity", manifest, parameters)
     planned = {name: entry["value"] for name, entry in plan["variables"].items()}
     if planned != parameters:
         raise ValueError("Terraform plan variables differ from the inspected input")
@@ -509,12 +560,13 @@ def review(plan, stage, manifest, parameters):
         }
         regionless_extension = (item["type"] == "azapi_resource" and attrs.get("location") is None
                                 and attrs.get("type", "").partition("@")[0] in regionless_types.get(stage, set()))
-        inherited_transport_region = (stage == TRANSPORT_STAGE and item["address"] == "module.transport.azurerm_container_app.service"
+        inherited_transport_region = (stage in {TRANSPORT_STAGE, EDGE_TRANSPORT_STAGE} and item["address"] == "module.transport.azurerm_container_app.service"
                                       and attrs.get("location") is None and change.get("after_unknown", {}).get("location") is True)
+        private_logger = stage == EDGE_TRANSPORT_STAGE and item["address"] == "azapi_resource.edge_logger[0]"
         if ("location" in attrs and attrs["location"] != manifest["region"]
-                and not regionless_extension and not inherited_transport_region):
+                and not regionless_extension and not inherited_transport_region and not (private_logger and attrs["location"] is None)):
             raise ValueError("resource targets a different Azure region")
-        if stage == TRANSPORT_STAGE:
+        if stage in {TRANSPORT_STAGE, EDGE_TRANSPORT_STAGE}:
             review_transport_stage(item["address"], attrs, parameters, manifest)
         route_address = PROTECTED_ROUTE_MOVES.get(item["address"], item["address"])
         if stage == "publish-gateway" and route_address in {
@@ -647,8 +699,11 @@ def review(plan, stage, manifest, parameters):
         raise ValueError("employee edge stage differs from the three approved resources")
     if stage == EDGE_RUNTIME_STAGE and set(added) != EDGE_RUNTIME_CREATES:
         raise ValueError("streaming runtime stage differs from the approved private foundation")
-    if stage == TRANSPORT_STAGE and set(added) != TRANSPORT_CREATES:
-        raise ValueError("transport stage differs from the approved one-app route and identity resources")
+    if stage in {TRANSPORT_STAGE, EDGE_TRANSPORT_STAGE}:
+        private = stage == EDGE_TRANSPORT_STAGE
+        expected = TRANSPORT_CREATES | EDGE_TRANSPORT_EXTRA if private else TRANSPORT_CREATES
+        if set(added) != expected or bool(parameters.get("private_edge")) != private:
+            raise ValueError("transport stage differs from the approved one-app route and identity resources")
     if stage == FOUNDATION_STAGE and set(added) != FOUNDATION_CREATES:
         raise ValueError("gateway foundation must contain only the reviewed APIM and diagnostic resources")
     protected_creates = {PROTECTED_ROUTE_MOVES.get(address, address) for address in added}
@@ -695,7 +750,7 @@ def outputs(directory, stage):
 
 def network_profile_for_stage(directory, stage):
     profile = read(directory / "cost-binding.json").get("profile")
-    if stage in {EDGE_STAGE, EDGE_RUNTIME_STAGE, "network-client"}:
+    if stage in {EDGE_STAGE, EDGE_RUNTIME_STAGE, EDGE_IDENTITY_STAGE, EDGE_TRANSPORT_STAGE, "network-client"}:
         expected = NETWORK_PROFILE if stage == "network-client" else EDGE_PROFILE
         if profile != expected:
             raise ValueError(f"{stage} requires its own {expected} cost reservation")
@@ -765,20 +820,43 @@ def stage_inputs(directory, manifest, stage, supplied):
     if not fields <= set(supplied) <= fields | optional:
         raise ValueError(f"{stage} accepts exactly {sorted(ROOT_FIELDS[stage])}")
     common = {"run": manifest["run"], "tenant_id": manifest["tenant_id"]}
-    if stage == TRANSPORT_STAGE:
-        transport = outputs(directory, "identity")["transport"]
+    if stage in {TRANSPORT_STAGE, EDGE_TRANSPORT_STAGE}:
+        private = stage == EDGE_TRANSPORT_STAGE
+        identity_stage = EDGE_IDENTITY_STAGE if private else "identity"
+        transport = outputs(directory, identity_stage)["transport"]
         image = read(directory / "transport-image.json")
-        registry = outputs(directory, "runtime")["bootstrap"]["registry"]
+        private_edge = None
+        if private:
+            from verify_private_stream_runtime import verify as verify_private_runtime
+
+            runtime = outputs(directory, EDGE_RUNTIME_STAGE)["employee_stream_runtime"]
+            runtime_inputs = read(directory / f"{EDGE_RUNTIME_STAGE}.inputs.json")
+            live = verify_private_runtime(manifest, runtime_inputs, runtime)
+            edge = runtime_inputs["employee_edge"]
+            require_workspace = edge["workspace_id"]
+            if live["workspace_id"].lower() != require_workspace.lower() or runtime["listener_host"] != edge["hostname"]:
+                raise ValueError("the private runtime and employee edge must share the reviewed listener and workspace")
+            registry = runtime["registry"]
+            gateway = runtime
+            private_edge = {"listener_host": edge["hostname"], "workspace_id": require_workspace,
+                            "environment_id": live["environment_id"], "environment_domain": live["default_domain"],
+                            "integration_id": f"{rg_scope(manifest)}/providers/Microsoft.Network/virtualNetworks/"
+                                              f"{manifest['run']}-network/subnets/apim-integration"}
+        else:
+            registry = outputs(directory, "runtime")["bootstrap"]["registry"]
+            gateway = outputs(directory, "gateway")["catalog"]
         names = {"app_id", "principal_id", "gateway_role_id", "public_client"}
         if (set(transport) != names or image["run"] != manifest["run"]
                 or image["subscription_id"] != manifest["subscription_id"] or image["registry"] != registry
                 or not re.fullmatch(r"sha256:[a-f0-9]{64}", image["digest"])):
             raise ValueError("transport needs its original Entra and immutable image receipts")
-        gateway = outputs(directory, "gateway")["catalog"]
-        return common | {"subscription_id": manifest["subscription_id"], "expires_at": manifest["expires_at"],
-                         "gateway_principal_id": guid(gateway["gateway_principal_id"]),
-                         "transport": {"image_digest": image["digest"],
-                                       **{name: guid(transport[name]) for name in names}}}
+        params = common | {"subscription_id": manifest["subscription_id"], "expires_at": manifest["expires_at"],
+                           "gateway_principal_id": guid(gateway["gateway_principal_id"]),
+                           "transport": {"image_digest": image["digest"],
+                                         **{name: guid(transport[name]) for name in names}}}
+        if private or (directory / STAGES[stage] / "private-edge.tf").is_file():
+            params["private_edge"] = private_edge
+        return params
     if stage == "federation-identity":
         actors = {key: guid(value) for key, value in supplied["actors"].items()}
         clients = supplied["clients"]
@@ -795,7 +873,7 @@ def stage_inputs(directory, manifest, stage, supplied):
             name: config | {"redirect_uri": supplied["callbacks"][name]} if name in missing else config
             for name, config in clients.items()
         }}
-    if stage == "identity":
+    if stage in {"identity", EDGE_IDENTITY_STAGE}:
         subjects = supplied["subjects"]
         if set(subjects) != {"A", "B"} or len({guid(value) for value in subjects.values()}) != 2:
             raise ValueError("supply distinct approved subject IDs for A and B")
@@ -803,7 +881,7 @@ def stage_inputs(directory, manifest, stage, supplied):
         if "transport_probe" in supplied and supplied["transport_probe"] is not True:
             raise ValueError("request the transport fixture with transport_probe set to true")
         if (directory / STAGES[stage] / "transport.tf").is_file():
-            parameters["transport_probe"] = supplied.get("transport_probe", False)
+            parameters["transport_probe"] = stage == EDGE_IDENTITY_STAGE or supplied.get("transport_probe", False)
         if (directory / STAGES[stage] / "app-only-control.tf").is_file():
             certificate = supplied.get("app_only_certificate_pem")
             if "app_only_certificate_pem" in supplied and (
@@ -1032,6 +1110,10 @@ def plan_stage(directory, manifest, stage, supplied):
         module = source_modules.get(source)
         if module and not (directory / module).exists():
             shutil.copytree(ROOT / module, directory / module, ignore=ignored)
+        if stage == EDGE_TRANSPORT_STAGE:
+            service = "infra/lab/runtime/service"
+            if not (directory / service).exists():
+                shutil.copytree(ROOT / service, directory / service, ignore=ignored)
         shutil.copytree(ROOT / source, directory / source, ignore=ignored)
     params_file = directory / f"{stage}.inputs.json"
     params = stage_inputs(directory, manifest, stage, supplied)
@@ -1065,6 +1147,8 @@ def apply_stage(directory, manifest, stage, reviewed_digest):
     if digest(saved) != reviewed_digest:
         raise ValueError("plan digest differs from the reviewed digest")
     addresses = review(terraform_json(work, "show", "-json", saved.name), stage, manifest, params)
+    if stage == EDGE_TRANSPORT_STAGE and stage_inputs(directory, manifest, stage, {}) != params:
+        raise ValueError("private streaming bindings changed after plan review")
     if stage == "network-client":
         verify_network_client_cost(directory, params["runner"])
         verify_network_client(manifest, params["runner"])
@@ -1117,15 +1201,17 @@ def review_removal(plan, manifest, stage, identity_ids, *, federation=False, tra
     allowed = {"runtime": TYPES["runtime"] | TYPES[publish_runtime], "identity": TYPES["identity"],
                "gateway": TYPES["gateway"], "detach": TYPES[publish_gateway],
                "catalog-free": TYPES["catalog-free"], "sentinel-fixture": TYPES["sentinel-fixture"],
-               TRANSPORT_STAGE: TYPES[TRANSPORT_STAGE]}[stage]
+               TRANSPORT_STAGE: TYPES[TRANSPORT_STAGE], EDGE_TRANSPORT_STAGE: TYPES[EDGE_TRANSPORT_STAGE]}[stage]
     applications = {
         resource["change"]["before"]["display_name"]
         for resource in rows if resource["type"] == "azuread_application"
     }
     if stage == "identity" and not applications <= application_names(manifest, federation=federation):
         raise ValueError("identity cleanup would remove a non-lab application")
-    if stage == TRANSPORT_STAGE and not {row["address"] for row in rows} <= TRANSPORT_CREATES:
-        raise ValueError("transport cleanup refuses a resource outside the reviewed stage")
+    if stage in {TRANSPORT_STAGE, EDGE_TRANSPORT_STAGE}:
+        transport_addresses = TRANSPORT_CREATES | (EDGE_TRANSPORT_EXTRA if stage == EDGE_TRANSPORT_STAGE else set())
+        if not {row["address"] for row in rows} <= transport_addresses:
+            raise ValueError("transport cleanup refuses a resource outside the reviewed stage")
     if federation and stage == "detach" and not {row["address"] for row in rows} <= FEDERATION_CREATES[publish_gateway]:
         raise ValueError("detach refuses a resource outside the federation route")
     for row in rows:
@@ -1142,7 +1228,7 @@ def review_removal(plan, manifest, stage, identity_ids, *, federation=False, tra
         if kind == "random_uuid":
             continue
         if kind.startswith("azuread_"):
-            if (stage == TRANSPORT_STAGE and kind == "azuread_app_role_assignment" and transport is not None
+            if (stage in {TRANSPORT_STAGE, EDGE_TRANSPORT_STAGE} and kind == "azuread_app_role_assignment" and transport is not None
                     and before["principal_object_id"] in identity_ids["gateway"]
                     and before["principal_object_id"] == transport["gateway_principal_id"]
                     and before["resource_object_id"] == transport["transport"]["principal_id"]
@@ -1236,6 +1322,25 @@ def verify_stream_runtime_reservation(directory):
 def cleanup_network(directory, manifest):
     work = directory / STAGES["network-foundation"]
     active = terraform_state(work)
+    identity = terraform_state(directory / STAGES[EDGE_IDENTITY_STAGE])
+    identity_ids = cleanup_identity_scope(manifest, identity, active, gateway_suffix="-network-gateway")
+    completed = []
+    for root, stage in ((EDGE_TRANSPORT_STAGE, EDGE_TRANSPORT_STAGE), (EDGE_IDENTITY_STAGE, "identity")):
+        applied_root = directory / STAGES[root]
+        if not terraform_state(applied_root):
+            continue
+        variables = directory / f"{root}.inputs.json"
+        filename = f"cleanup-{root}.tfplan"
+        command("terraform", "plan", "-input=false", f"-var-file={variables}", "-destroy",
+                f"-out={filename}", cwd=applied_root)
+        options = {"transport": read(variables)} if stage == EDGE_TRANSPORT_STAGE else {}
+        rows = review_removal(terraform_json(applied_root, "show", "-json", filename),
+                              manifest, stage, identity_ids, **options)
+        if rows:
+            command("terraform", "apply", "-input=false", filename, cwd=applied_root, timeout=1800)
+        if terraform_state(applied_root):
+            raise ValueError(f"managed {root} resources remain after teardown")
+        completed.append(stage)
     destroy_plan = work / "cleanup-network.tfplan"
     if active:
         stages = [stage for stage in (*NETWORK_STAGES, EDGE_STAGE, EDGE_RUNTIME_STAGE)
@@ -1266,7 +1371,7 @@ def cleanup_network(directory, manifest):
     from scenario import cleanup as budget_cleanup
     result = budget_cleanup(directory / "infra/lab/bootstrap", directory, manifest,
                             settling_ids=settling, settling_attempts=36)
-    result["workload_stages_deleted"] = ["network"] if active else []
+    result["workload_stages_deleted"] = completed + (["network"] if active else [])
     return result
 
 
@@ -1324,23 +1429,10 @@ def recover_unrecorded_developer(directory, manifest, stage, state, *, pause=tim
     raise ValueError("unrecorded Developer gateway did not finish deleting within the recovery window")
 
 
-def cleanup_stages(directory, manifest):
-    verify_account(manifest, az(manifest, "account", "show"))
-    if (directory / "network-foundation.inputs.json").is_file():
-        return cleanup_network(directory, manifest)
-    federation = (directory / "federation-identity.inputs.json").is_file()
-    prefix = "federation-" if federation else ""
-    identity_stage, gateway_stage, runtime_stage = [prefix + stage for stage in ("identity", "gateway", "runtime")]
-    if (directory / f"{FOUNDATION_STAGE}.inputs.json").is_file():
-        gateway_stage = FOUNDATION_STAGE
-    identity = terraform_state(directory / STAGES[identity_stage])
-    gateway = terraform_state(directory / STAGES[gateway_stage])
-    if recover_unrecorded_developer(directory, manifest, gateway_stage, gateway):
-        gateway = terraform_state(directory / STAGES[gateway_stage])
+def cleanup_identity_scope(manifest, identity, gateway, *, federation=False, actors=(), gateway_suffix="-gateway"):
     identity_ids = {"apps": set(), "objects": set(), "principals": set(), "gateway": set(), "actors": set(),
                     "app_only_objects": set()}
-    if federation:
-        identity_ids["actors"] = set(read(directory / "federation-identity.inputs.json")["actors"].values())
+    identity_ids["actors"] = set(actors)
     for item in identity.values():
         if item["type"] == "azuread_application":
             values = item["values"]
@@ -1355,9 +1447,28 @@ def cleanup_stages(directory, manifest):
             identity_ids["principals"].add(item["values"]["object_id"])
     for item in gateway.values():
         if item["type"] == "azurerm_user_assigned_identity":
-            if item["values"]["id"].lower() != (rg_scope(manifest) + "/providers/Microsoft.ManagedIdentity/userAssignedIdentities/" + manifest["run"] + "-gateway").lower():
+            if item["values"]["id"].lower() != (rg_scope(manifest) + "/providers/Microsoft.ManagedIdentity/userAssignedIdentities/" + manifest["run"] + gateway_suffix).lower():
                 raise ValueError("gateway identity state refers to a different resource")
             identity_ids["gateway"].add(item["values"]["principal_id"])
+
+    return identity_ids
+
+
+def cleanup_stages(directory, manifest):
+    verify_account(manifest, az(manifest, "account", "show"))
+    if any((directory / f"{stage}.inputs.json").is_file() for stage in ("network-foundation", EDGE_IDENTITY_STAGE)):
+        return cleanup_network(directory, manifest)
+    federation = (directory / "federation-identity.inputs.json").is_file()
+    prefix = "federation-" if federation else ""
+    identity_stage, gateway_stage, runtime_stage = [prefix + stage for stage in ("identity", "gateway", "runtime")]
+    if (directory / f"{FOUNDATION_STAGE}.inputs.json").is_file():
+        gateway_stage = FOUNDATION_STAGE
+    identity = terraform_state(directory / STAGES[identity_stage])
+    gateway = terraform_state(directory / STAGES[gateway_stage])
+    if recover_unrecorded_developer(directory, manifest, gateway_stage, gateway):
+        gateway = terraform_state(directory / STAGES[gateway_stage])
+    actors = read(directory / "federation-identity.inputs.json")["actors"].values() if federation else ()
+    identity_ids = cleanup_identity_scope(manifest, identity, gateway, federation=federation, actors=actors)
 
     stages = [(TRANSPORT_STAGE, TRANSPORT_STAGE), ("catalog-free", "catalog-free"), ("sentinel-fixture", "sentinel-fixture"),
               (gateway_stage, "detach"), (runtime_stage, "runtime"), (gateway_stage, "gateway"),
@@ -1415,7 +1526,7 @@ def stage_cleanup_receipt(directory, result=None):
     else:
         saved = unique_json(bounded_file(marker, 2 * 1024 * 1024, private=True))
     stages = saved["workload_stages_deleted"]
-    allowed = {"catalog-free", "sentinel-fixture", "detach", "runtime", "gateway", "identity", "network", TRANSPORT_STAGE}
+    allowed = {"catalog-free", "sentinel-fixture", "detach", "runtime", "gateway", "identity", "network", TRANSPORT_STAGE, EDGE_TRANSPORT_STAGE}
     if (any(saved[key] != value for key, value in scope.items())
             or not lab_cost.timestamp(saved_foundation["utc"]) <= lab_cost.timestamp(saved["verified_utc"]) <= utc()
             or not isinstance(stages, list) or len(stages) != len(set(stages)) or bool(set(stages) - allowed)):
@@ -1481,8 +1592,9 @@ def main():
                 if (args.stage in NETWORK_LAB_STAGES) and profile == EDGE_PROFILE:
                     federation_boundary(manifest)
                     edge_feature_preflight(manifest)
-                if args.stage == EDGE_RUNTIME_STAGE:
+                if args.stage in {EDGE_RUNTIME_STAGE, EDGE_TRANSPORT_STAGE}:
                     verify_stream_runtime_reservation(directory)
+                if args.stage == EDGE_RUNTIME_STAGE:
                     check_stream_managed_group_absent(manifest)
                 if args.action == "plan":
                     result = plan_stage(directory, manifest, args.stage, read(args.inputs) if args.inputs else {})

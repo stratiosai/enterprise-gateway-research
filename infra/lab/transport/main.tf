@@ -61,12 +61,15 @@ provider "azuread" {
 }
 
 locals {
-  gateway_name = "${var.run}-apim"
-  app_name     = "${var.run}-transport"
-  tags         = { purpose = "enterprise-gateway-disposable-lab", run = var.run, expires_at = var.expires_at }
-  gateway_url  = "https://${local.gateway_name}.azure-api.net"
-  probe_url    = "${local.gateway_url}/transport/mcp"
-  metadata_url = "${local.gateway_url}/transport/oauth-protected-resource/mcp"
+  private               = var.private_edge != null
+  gateway_name          = local.private ? "${var.run}-network-apim" : "${var.run}-apim"
+  gateway_identity_name = local.private ? "${var.run}-network-gateway" : "${var.run}-gateway"
+  app_name              = "${var.run}-transport"
+  tags                  = { purpose = "enterprise-gateway-disposable-lab", run = var.run, expires_at = var.expires_at }
+  gateway_url           = "https://${local.gateway_name}.azure-api.net"
+  consumer_url          = local.private ? "https://${var.private_edge.listener_host}" : local.gateway_url
+  probe_url             = "${local.consumer_url}/transport/mcp"
+  metadata_url          = "${local.consumer_url}/transport/oauth-protected-resource/mcp"
 }
 
 data "azurerm_resource_group" "run" {
@@ -80,7 +83,7 @@ data "azurerm_resource_group" "run" {
 }
 
 data "azurerm_user_assigned_identity" "gateway" {
-  name                = "${var.run}-gateway"
+  name                = local.gateway_identity_name
   resource_group_name = data.azurerm_resource_group.run.name
 
   lifecycle {
@@ -92,23 +95,34 @@ data "azurerm_user_assigned_identity" "gateway" {
 }
 
 data "azapi_resource" "gateway" {
-  type                   = "Microsoft.ApiManagement/service@2024-05-01"
-  name                   = local.gateway_name
-  parent_id              = data.azurerm_resource_group.run.id
-  response_export_values = ["tags", "sku.name", "properties.gatewayUrl", "properties.publicIPAddresses", "properties.virtualNetworkType", "identity.userAssignedIdentities"]
+  type      = "Microsoft.ApiManagement/service@2024-05-01"
+  name      = local.gateway_name
+  parent_id = data.azurerm_resource_group.run.id
+  response_export_values = [
+    "tags", "sku.name", "properties.gatewayUrl", "properties.publicIPAddresses", "properties.virtualNetworkType",
+    "properties.virtualNetworkConfiguration.subnetResourceId", "properties.publicNetworkAccess",
+    "identity.userAssignedIdentities",
+  ]
 
   lifecycle {
     postcondition {
       condition = try(
         alltrue([for key, expected in local.tags : lookup(self.output.tags, key, "") == expected]) &&
-        self.output.sku.name == "Developer" && self.output.properties.virtualNetworkType == "None" &&
         trimsuffix(lower(self.output.properties.gatewayUrl), "/") == local.gateway_url &&
-        length(self.output.properties.publicIPAddresses) > 0 &&
-        alltrue([for ip in self.output.properties.publicIPAddresses : can(cidrnetmask("${ip}/32"))]) &&
+        (local.private ? (
+          self.output.sku.name == "StandardV2" &&
+          self.output.properties.publicNetworkAccess == "Disabled" &&
+          self.output.properties.virtualNetworkType == "External" &&
+          lower(self.output.properties.virtualNetworkConfiguration.subnetResourceId) == lower(var.private_edge.integration_id)
+          ) : (
+          self.output.sku.name == "Developer" && self.output.properties.virtualNetworkType == "None" &&
+          length(self.output.properties.publicIPAddresses) > 0 &&
+          alltrue([for ip in self.output.properties.publicIPAddresses : can(cidrnetmask("${ip}/32"))])
+        )) &&
         contains([for id in keys(self.output.identity.userAssignedIdentities) : lower(id)],
         lower(data.azurerm_user_assigned_identity.gateway.id)), false
       )
-      error_message = "Use the lease-owned Developer APIM gateway with its verified identity and Azure-managed IPv4 addresses."
+      error_message = "Use the reviewed private Standard v2 gateway or the isolated Developer gateway and its run-owned identity."
     }
   }
 }
@@ -127,13 +141,17 @@ data "azurerm_container_registry" "run" {
 }
 
 data "azurerm_container_app_environment" "run" {
-  name                = "${var.run}-apps"
+  name                = local.private ? "${var.run}-stream-apps" : "${var.run}-apps"
   resource_group_name = data.azurerm_resource_group.run.name
   lifecycle {
     postcondition {
       condition = self.location == data.azurerm_resource_group.run.location && alltrue([
         for key, expected in local.tags : lookup(self.tags, key, "") == expected
-      ])
+        ]) && (local.private ? (
+        lower(self.id) == lower(var.private_edge.environment_id) &&
+        self.default_domain == var.private_edge.environment_domain &&
+        self.internal_load_balancer_enabled && self.public_network_access == "Disabled"
+      ) : true)
       error_message = "Use the lease-owned Container Apps environment."
     }
   }
@@ -183,7 +201,7 @@ module "transport" {
   identity           = azurerm_user_assigned_identity.pull.id
   digest             = var.transport.image_digest
   external_ingress   = true
-  ingress_ipv4_allow = [for address in data.azapi_resource.gateway.output.properties.publicIPAddresses : "${address}/32"]
+  ingress_ipv4_allow = local.private ? [] : [for address in data.azapi_resource.gateway.output.properties.publicIPAddresses : "${address}/32"]
   factory            = "services.transport_mcp.app:from_environment()"
   tags               = local.tags
   environment = {
@@ -273,5 +291,9 @@ output "transport" {
     metadata   = local.metadata_url
     runtime_id = module.transport.id
     origin     = "https://${module.transport.fqdn}"
+  }
+  precondition {
+    condition     = local.private ? module.transport.fqdn == "${local.app_name}.${var.private_edge.environment_domain}" : true
+    error_message = "The private transport app must use the verified internal environment's DNS name."
   }
 }

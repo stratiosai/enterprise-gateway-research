@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 
 from protected_login import sign_in
-from protected_stage import TRANSPORT_STAGE, cloud_preflight, cost_check, outputs
+from protected_stage import EDGE_IDENTITY_STAGE, EDGE_PROFILE, TRANSPORT_STAGE, cloud_preflight, cost_check, outputs
 from receipt_signatures import bounded_file, unique_json
 from lab_cost import timestamp
 from scenario import RUNS, checkpoint_once, run_lock, utc
@@ -71,6 +71,8 @@ def main():
                         help="run a second reviewed timing profile with the same verified credential")
     parser.add_argument("--identity-only", action="store_true",
                         help="Verify the delegated user before deploying APIM or the runtime")
+    parser.add_argument("--private-edge", action="store_true",
+                        help="Use the private employee identity stage for the credential preflight")
     parser.add_argument("--identity-timeout", type=int, default=180, metavar="30..600",
                         help="Browser sign-in timeout in seconds for the identity-only preflight")
     parser.add_argument("--out", type=Path, required=True)
@@ -81,6 +83,8 @@ def main():
         parser.error("use a 30 to 600 second identity timeout on the identity-only preflight")
     if (args.timing_targets is None) != args.identity_only:
         parser.error("reviewed timing targets are required for the live probe only")
+    if args.private_edge and not args.identity_only:
+        parser.error("use the private path probe from the employee runner after preflight")
     if args.identity_only and args.additional_profile:
         parser.error("an additional timing profile requires the live route")
     try:
@@ -96,10 +100,15 @@ def main():
             binding = unique_json(bounded_file(directory / "binding.json", 65536, private=True))
             if binding["run"] != args.run or (directory / "cleanup.json").exists():
                 raise ValueError("run is outside its approved live scope")
-            cost_check(directory, binding)
+            if args.private_edge:
+                cost_check(directory, binding, EDGE_PROFILE)
+            else:
+                cost_check(directory, binding)
             cloud_preflight(binding)
-            identity = outputs(directory, "identity")["transport"]
-            subjects = unique_json(bounded_file(directory / "identity.inputs.json", 65536, private=True))["subjects"]
+            identity_stage = EDGE_IDENTITY_STAGE if args.private_edge else "identity"
+            identity = outputs(directory, identity_stage)["transport"]
+            identity_inputs = directory / f"{identity_stage}.inputs.json"
+            subjects = unique_json(bounded_file(identity_inputs, 65536, private=True))["subjects"]
             token_config = {"tenant_id": binding["tenant_id"], "transport_app_id": identity["app_id"],
                             "public_client_id": identity["public_client"], "subjects": subjects}
             if not args.identity_only:
