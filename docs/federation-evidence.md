@@ -271,6 +271,11 @@ python3 scripts/scenario.py federation offline-review --run "$REVIEW" --expires-
 
 Repeat with `--apply --plan-sha256 "$REVIEWED_WORKLOAD_SHA"` to reconcile the packet. Use `federation offline-review --run "$REVIEW" --verify-evidence --plan-sha256 "$REVIEWED_WORKLOAD_SHA"` to rehash the result without recollection.
 
+To reproduce the report from its original inputs, run `federation offline-review --run "$REVIEW" --verify-sources --plan-sha256 "$REVIEWED_WORKLOAD_SHA"` with the same private source arguments provided at apply, including any discovery capture, native, incident and withdrawal files. Leave out `--expires-at`. The command checks the archived approval, completion and original step receipt, then reruns the Q20 checks and compares the reconstructed report with the archive. It works after the run lease expires and preserves the original report. A changed source digest, changed Q20 decision row, or different result stops the replay.
+
+Offline rehearsal `eg-be769575fed1` exercised plan, digest-approved apply and source replay through the public command. It reproduced the 18 synthetic primary cases (12 allows and six denials), the synthetic Sentinel/Defender denial, and a pinned Reader capture followed by a separate call through the surviving gateway. The Q20 draft remained inconclusive pending live native and independently reviewed evidence. The reproduction test also replays after expiry and refuses a changed source or a rewritten report.
+
+
 For Q20, add `--incident-receipt "$PRIVATE_VERIFIED_INCIDENT"` to plan and apply. Use the [federated role-denial Sentinel receipt](../infra/security/README.md#select-a-federated-role-denial-for-the-q20-incident-proof), with exact Defender linkage. The review checks the primary denied request, actor, client, policy revision, gateway and timestamp against the already reconciled federation bundle. Local run `eg-180918b728d1` joined one synthetic incident to an exact denial after reconciling 12 grants and six denials. Native clients, a live incident and independent catalog retirement remain separate checks.
 
 Synthetic review `eg-7bc96b8503a2` reconciled 12 allows and six denials across all 18 primary cases. A retry without a request ID remained unmatched. No native client receipt, independent catalog retirement or incident link was credited, and no Azure resources were created.

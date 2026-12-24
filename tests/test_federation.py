@@ -1,11 +1,15 @@
+from contextlib import redirect_stderr, redirect_stdout
 import copy
+from datetime import timedelta
 from hashlib import sha256
+import io
 import json
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from uuid import UUID
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -61,6 +65,86 @@ def fixture():
     return binding, plan, bundle
 
 
+def followup_fixture():
+    binding, plan, bundle = fixture()
+    slot = "foundry/domain/reader-lookup"
+    old = next(row for row in bundle["attempts"] if row["slot"] == slot)["request_id"]
+    new, case = ident(812), ident(813)
+    after = {key: [copy.deepcopy(next(row for row in bundle[key] if row["request_id"] == old))]
+             for key in ("attempts", "gateway", "backend")}
+    for rows in after.values():
+        rows[0].update(request_id=new, case_ref=case)
+    after |= {"environment": "synthetic", "review_mode": "progress"}
+    endpoint = "https://domain.example.com/hf-lab/mcp"
+    sources = {"bindings": binding, "bundle": bundle, "post_withdrawal_bundle": after,
+               "catalog_retirement": {"retired_side": "platform", "workspace_id": "/test/catalog",
+                                      "withdrawn_asset": "federation-platform", "preserved_endpoint": endpoint,
+                                      "registration_pair_sha256": "e" * 64,
+                                      "after_utc": "2026-12-19T17:58:59Z", "lease_expires_at": "2026-12-19T18:02:00Z"},
+               "post_withdrawal_discovery": {"catalog_retirement_sha256": "c" * 64,
+                                             "workspace_id": "/test/catalog", "reader_id": binding["actors"]["reader"],
+                                             "source_ref": "catalog-discovery", "observed_at": "2026-12-19T17:59:25Z",
+                                             "searched_assets": ["federation-platform", "federation-domain"],
+                                             "asset_endpoints": {"federation-domain": [endpoint]}},
+               "post_withdrawal_native": {"review_mode": "progress", "binding_sha256": "a" * 64,
+                                          "bundle_sha256": "b" * 64, "pair_sha256": "e" * 64,
+                                          "verified_primary_receipts": 1,
+                                          "independent_source_review_required": True,
+                                          "connections": {"domain/foundry": {"endpoint": endpoint}},
+                                          "native": {slot: {"request_id": new, "invoked_utc": "2026-12-19T17:59:58Z"}}}}
+    pins = {"bindings": "a" * 64, "post_withdrawal_bundle": "b" * 64,
+            "catalog_retirement": "c" * 64, "post_withdrawal_discovery": "d" * 64}
+    return sources, pins, plan
+
+
+def write_review_packet(directory):
+    sources, _, _ = followup_fixture()
+    binding, bundle = sources["bindings"], sources["bundle"]
+    retirement, discovery = sources["catalog_retirement"], sources["post_withdrawal_discovery"]
+    capture = {"environment": "synthetic", "tenant_id": binding["tenant_id"],
+               "reader_id": discovery["reader_id"], "workspace_id": discovery["workspace_id"],
+               "observations": [
+                   {"asset": "federation-platform", "observed_at": "2026-12-19T17:59:12Z",
+                    "source_ref": "platform-lookup", "lookup_status": "completed", "advertised_endpoints": []},
+                   {"asset": "federation-domain", "observed_at": discovery["observed_at"],
+                    "source_ref": "domain-lookup", "lookup_status": "completed",
+                    "advertised_endpoints": [retirement["preserved_endpoint"]]}]}
+    denied = next(row for row in bundle["gateway"] if row["status"] == 403)
+    denied["reason"] = "missing_analyst"
+    incident = {"request": denied["request_id"], "federated_denial": denied,
+                "gateway_pre_forward_403": True, "actor_matched": True, "alert_source": "Microsoft Sentinel",
+                "independent_source_review_required": True, "snapshot_sha256": "b" * 64, "alert": ident(903),
+                "defender": {"provider_alert_matches": True, "actor_matched": True,
+                             "service_source": "microsoftSentinel"}}
+    args = []
+
+    def save(name, body):
+        label = name.replace("_", "-")
+        path = directory / f"{label}.json"
+        path.touch(mode=0o600)
+        raw = json.dumps(body).encode()
+        path.write_bytes(raw)
+        args.extend((f"--{label}", str(path)))
+        return sha256(raw).hexdigest()
+
+    binding_sha = save("bindings", binding)
+    save("bundle", bundle)
+    save("incident_receipt", incident)
+    retirement.update(tenant_id=binding["tenant_id"], independent_source_review_required=True,
+                      apim_runtime_verified=False, registration_plan_sha256="a" * 64,
+                      source_sha256={"bindings": binding_sha, "registration_plan": "a" * 64},
+                      visible_controls=["federation-domain"],
+                      retired_source_api=binding["gateways"]["platform"]["resource_id"] + "/apis/hf-lab",
+                      preserved_source_api=binding["gateways"]["domain"]["resource_id"] + "/apis/hf-lab")
+    discovery["catalog_retirement_sha256"] = save("catalog_retirement", retirement)
+    discovery["capture_sha256"] = save("post_withdrawal_discovery_source", capture)
+    save("post_withdrawal_discovery", discovery)
+    runtime_sha = save("post_withdrawal_bundle", sources["post_withdrawal_bundle"])
+    save("post_withdrawal_native", sources["post_withdrawal_native"] | {"binding_sha256": binding_sha,
+                                                                       "bundle_sha256": runtime_sha})
+    return sources, args
+
+
 class FederationTest(unittest.TestCase):
     def test_cli_matrix_reports_12_grants_and_6_denials(self):
         binding, plan, bundle = fixture()
@@ -107,34 +191,10 @@ class FederationTest(unittest.TestCase):
     def test_surviving_client_requires_post_withdrawal_discovery_and_distinct_backend_verified_read(self):
         from federation_review import verify_surviving_client
 
-        binding, plan, bundle = fixture()
+        sources, pins, plan = followup_fixture()
+        binding, bundle, after = sources["bindings"], sources["bundle"], sources["post_withdrawal_bundle"]
         slot = "foundry/domain/reader-lookup"
-        old = next(row for row in bundle["attempts"] if row["slot"] == slot)["request_id"]
-        new, case = ident(812), ident(813)
-        after = {key: [copy.deepcopy(next(row for row in bundle[key] if row["request_id"] == old))]
-                 for key in ("attempts", "gateway", "backend")}
-        for rows in after.values():
-            rows[0].update(request_id=new, case_ref=case)
-        after |= {"environment": "synthetic", "review_mode": "progress"}
-        endpoint = "https://domain.example.com/hf-lab/mcp"
-        sources = {"bindings": binding, "bundle": bundle, "post_withdrawal_bundle": after,
-                   "catalog_retirement": {"retired_side": "platform", "workspace_id": "/test/catalog",
-                                          "withdrawn_asset": "federation-platform", "preserved_endpoint": endpoint,
-                                          "registration_pair_sha256": "e" * 64,
-                                          "after_utc": "2026-12-19T17:58:59Z", "lease_expires_at": "2026-12-19T18:02:00Z"},
-                   "post_withdrawal_discovery": {"catalog_retirement_sha256": "c" * 64,
-                                                 "workspace_id": "/test/catalog", "reader_id": binding["actors"]["reader"],
-                                                 "source_ref": "catalog-discovery", "observed_at": "2026-12-19T17:59:25Z",
-                                                 "searched_assets": ["federation-platform", "federation-domain"],
-                                                 "asset_endpoints": {"federation-domain": [endpoint]}},
-                   "post_withdrawal_native": {"review_mode": "progress", "binding_sha256": "a" * 64,
-                                              "bundle_sha256": "b" * 64, "pair_sha256": "e" * 64,
-                                              "verified_primary_receipts": 1,
-                                              "independent_source_review_required": True,
-                                              "connections": {"domain/foundry": {"endpoint": endpoint}},
-                                              "native": {slot: {"request_id": new, "invoked_utc": "2026-12-19T17:59:58Z"}}}}
-        pins = {"bindings": "a" * 64, "post_withdrawal_bundle": "b" * 64,
-                "catalog_retirement": "c" * 64, "post_withdrawal_discovery": "d" * 64}
+        case, endpoint = after["attempts"][0]["case_ref"], sources["catalog_retirement"]["preserved_endpoint"]
         legacy = verify_surviving_client(sources, pins, plan)
         self.assertTrue(legacy["post_withdrawal_client_verified"])
         self.assertFalse(legacy["post_withdrawal_discovery_capture_verified"])
@@ -187,6 +247,65 @@ class FederationTest(unittest.TestCase):
         sources["post_withdrawal_discovery"]["asset_endpoints"]["federation-platform"] = ["https://old.example.com"]
         with self.assertRaisesRegex(ValueError, "client discovery differs"):
             verify_surviving_client(sources, pins, plan)
+
+    def test_offline_review_replays_exact_archived_sources_after_lease(self):
+        import local_scenario
+
+        with (tempfile.TemporaryDirectory() as temporary,
+              patch.object(local_scenario, "ROOT", Path(temporary).resolve())):
+            directory = Path(temporary).resolve()
+            run = "eg-1234ab567890"
+            _, args = write_review_packet(directory)
+            base = ["offline-review", "--run", run]
+            expiry = (local_scenario.utc() + timedelta(minutes=10)).isoformat()
+
+            def invoke(argv):
+                output = io.StringIO()
+                with redirect_stdout(output):
+                    self.assertEqual(federation.main(base + argv), 0)
+                return json.loads(output.getvalue())
+
+            def refuses(argv, message):
+                errors = io.StringIO()
+                with self.assertRaises(SystemExit) as exit, redirect_stderr(errors):
+                    federation.main(base + argv)
+                self.assertEqual(exit.exception.code, 2)
+                self.assertIn(message, errors.getvalue())
+
+            approved = invoke(["--expires-at", expiry, *args])
+            closeout = ["--plan-sha256", approved["plan_sha256"]]
+            completed = invoke(["--expires-at", expiry, "--apply", *closeout, *args])
+            archived = directory / "evidence" / f"local-federation-{run}"
+            result = archived / "federation-review.json"
+            receipt = json.loads(result.read_text())
+            self.assertEqual((receipt["primary_grants"], receipt["primary_refusals"]), (12, 6))
+            self.assertTrue(receipt["post_withdrawal_discovery_capture_verified"])
+            self.assertTrue(receipt["post_withdrawal_pair_verified"])
+            self.assertTrue(receipt["incident_link_verified"])
+            self.assertEqual(receipt["q20_candidate"]["status"], "inconclusive")
+            self.assertFalse((archived / ".scratch").exists())
+
+            with patch.object(local_scenario, "utc", return_value=local_scenario.lab_cost.timestamp(expiry) + timedelta(days=1)):
+                self.assertTrue(invoke(["--verify-evidence", *closeout])["evidence_verified"])
+                replayed = invoke(["--verify-sources", *closeout, *args])
+            self.assertTrue(replayed["source_replay_verified"])
+            self.assertEqual(replayed["sha256"], completed["sha256"])
+            self.assertEqual(replayed["azure_resources_created"], 0)
+
+            capture = directory / "post-withdrawal-discovery-source.json"
+            original_bytes = capture.read_bytes()
+            capture.write_bytes(original_bytes + b"\n")
+            refuses(["--verify-sources", *closeout, *args], "differ from the archived approved plan")
+            capture.write_bytes(original_bytes)
+
+            receipt["primary_grants"] += 1
+            altered = json.dumps(receipt).encode()
+            result.write_bytes(altered)
+            hashes = {result.name: sha256(altered).hexdigest()}
+            (archived / "complete.json").write_text(json.dumps(completed | {"sha256": hashes}))
+            refuses(["--verify-sources", *closeout, *args], "differs from the original step checkpoint")
+            (archived / "steps.json").write_text(json.dumps({"plan_sha256": approved["plan_sha256"], "sha256": hashes}))
+            refuses(["--verify-sources", *closeout, *args], "source replay differs from the archived federation-review.json")
 
     def test_q20_candidate_keeps_normalized_rows_separate_from_native_acceptance(self):
         from federation_review import q20_candidate

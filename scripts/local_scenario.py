@@ -116,7 +116,7 @@ def resume(folder, run, scenario, expected_digest, names):
     return verify(folder, run, scenario, expected_digest, names)
 
 
-def main(argv, *, scenario, names, prepare, inputs=(), lane=None):
+def main(argv, *, scenario, names, prepare, inputs=(), lane=None, replay=None):
     command = f"scenario.py {scenario}" + (f" {lane}" if lane else "")
     parser = argparse.ArgumentParser(prog=command, description=__doc__)
     parser.add_argument("--run", required=True)
@@ -124,6 +124,8 @@ def main(argv, *, scenario, names, prepare, inputs=(), lane=None):
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--apply", action="store_true")
     mode.add_argument("--verify-evidence", action="store_true", help="rehash a completed local run without replaying it")
+    if replay is not None:
+        mode.add_argument("--verify-sources", action="store_true", help="replay the original reviewed source files offline")
     mode.add_argument("--resume-evidence", action="store_true", help="finish collection from the original saved steps")
     mode.add_argument("--cleanup", action="store_true", help="remove scratch for the original local run")
     parser.add_argument("--plan-sha256")
@@ -135,6 +137,25 @@ def main(argv, *, scenario, names, prepare, inputs=(), lane=None):
         if not re.fullmatch(r"eg-[a-f0-9]{12}", args.run):
             raise ValueError("invalid run alias")
         folder = ROOT / "evidence" / f"local-{scenario}-{args.run}"
+        if getattr(args, "verify_sources", False):
+            if args.expires_at or not re.fullmatch(r"[a-f0-9]{64}", args.plan_sha256 or ""):
+                raise ValueError("source replay requires the original run and its reviewed plan digest")
+            if not folder.is_dir():
+                raise ValueError("the original local run directory is missing")
+            with run_lock(folder):
+                completed = verify(folder, args.run, scenario, args.plan_sha256, names)
+                archived = check_plan(folder, args.run, scenario, args.plan_sha256)
+                steps = {"plan_sha256": args.plan_sha256, "sha256": completed["sha256"]}
+                if unique_json(source(folder, "steps.json")) != steps:
+                    raise ValueError("local evidence differs from the original step checkpoint")
+                reviewed = replay(args, archived)
+                if reviewed.keys() != set(names):
+                    raise ValueError("source replay did not reproduce every archived report")
+                for name, value in reviewed.items():
+                    if value != unique_json(source(folder, name)):
+                        raise ValueError(f"source replay differs from the archived {name}")
+            print(json.dumps(completed | {"source_replay_verified": True}))
+            return 0
         if args.verify_evidence or args.resume_evidence or args.cleanup:
             if (args.expires_at or any(getattr(args, name) is not None for name in inputs)
                     or not re.fullmatch(r"[a-f0-9]{64}", args.plan_sha256 or "")):

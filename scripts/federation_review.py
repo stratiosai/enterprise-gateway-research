@@ -211,7 +211,7 @@ def q20_candidate(report, matrix, run, contract_hash):
             "requires_review": [*open_checks, "live_source_provenance", "independent_source_review"]}
 
 
-def prepare(args):
+def prepare(args, *, archived=None):
     if args.bindings is None or args.bundle is None:
         raise ValueError("provide private federation bindings and a normalized evidence bundle")
     paths = {"bindings": args.bindings, "bundle": args.bundle, "native_receipt": args.native_receipt,
@@ -233,9 +233,16 @@ def prepare(args):
         raise ValueError("progress evidence cannot close the federation matrix")
     matrix = make_plan(sources["bindings"])
     contract_hash = contract_sha256("Q20")
-    approved = local_scenario.plan(args.run, args.expires_at, "federation", ("verify-two-gateway-matrix",),
-                                   source_sha256=fingerprints, input_environment=matrix["environment"],
-                                   matrix_cases=len(matrix["cases"]), acceptance_sha256=contract_hash)
+    review_fields = {"source_sha256": fingerprints, "input_environment": matrix["environment"],
+                     "matrix_cases": len(matrix["cases"]), "acceptance_sha256": contract_hash}
+    if archived is None:
+        approved = local_scenario.plan(args.run, args.expires_at, "federation", ("verify-two-gateway-matrix",),
+                                       **review_fields)
+    else:
+        if (any(archived.get(key) != value for key, value in review_fields.items())
+                or archived["stages"] != ["verify-two-gateway-matrix"]):
+            raise ValueError("federation sources or Q20 contract differ from the archived approved plan")
+        approved = archived
 
     def review(_):
         bundle = sources["bundle"]
@@ -262,7 +269,12 @@ def prepare(args):
     return approved, ((NAMES[0], review),)
 
 
+def replay(args, archived):
+    _, checkpoints = prepare(args, archived=archived)
+    return {name: step(None) for name, step in checkpoints}
+
+
 def main(argv):
     return local_scenario.main(argv, scenario="federation", names=NAMES, prepare=prepare,
                                inputs=("bindings", "bundle", "native_receipt", "incident_receipt", "catalog_retirement", "access_review",
-                                       *POST_WITHDRAWAL, "post_withdrawal_discovery_source"), lane="offline-review")
+                                       *POST_WITHDRAWAL, "post_withdrawal_discovery_source"), lane="offline-review", replay=replay)
