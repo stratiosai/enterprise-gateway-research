@@ -152,6 +152,26 @@ class FreeCatalogWorkflowTest(TestCase):
                 self.assertEqual(evidence["observed"]["withdrawals_verified"], 2)
                 self.assertTrue(evidence["observed"]["exact_readback_fields_verified"])
                 self.assertFalse(evidence["observed"]["actual_apim_route"])
+                self.assertEqual(evidence["teardown_scope"], "scoped_stage_and_foundation")
+                pins = (digest(journal / "evidence.json"), digest(journal / "teardown.json"))
+                marker = directory / "stage-cleanup.json"
+                original_marker = marker.read_bytes()
+                marker.write_text(json.dumps(read(marker) | {"workload_stages_deleted": []}))
+                with self.assertRaisesRegex(ValueError, "differs from its scoped cleanup receipt"):
+                    workload_evidence.review(RUN, "catalog-deployment", *pins)
+                marker.write_bytes(original_marker)
+                teardown_path = journal / "teardown.json"
+                original_teardown = teardown_path.read_bytes()
+                teardown_path.write_bytes((directory / "cleanup.json").read_bytes())
+                with self.assertRaisesRegex(ValueError, "differs from its scoped cleanup receipt"):
+                    workload_evidence.review(RUN, "catalog-deployment", pins[0], digest(teardown_path))
+                teardown_path.write_bytes(original_teardown)
+                start_path = journal / "teardown-started.json"
+                original_start = start_path.read_bytes()
+                start_path.write_text(json.dumps(read(start_path) | {"attempt": "d" * 32}))
+                with self.assertRaisesRegex(ValueError, "teardown checkpoint differs from the original attempt"):
+                    workload_evidence.review(RUN, "catalog-deployment", *pins)
+                start_path.write_bytes(original_start)
                 index = read(journal / "evidence.json")
                 sources = {name: read(root / "evidence" / RUN / name) for name in index["sha256"]}
                 folder, = {Path(name).parent.name for name in sources}

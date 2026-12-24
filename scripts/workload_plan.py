@@ -278,6 +278,21 @@ def verify_subject_cleanup(directory):
             raise ValueError("disposable subject cleanup is incomplete")
 
 
+def verify_teardown(directory, teardown):
+    foundation = unique_json(bounded_file(directory / "cleanup.json", 2 * 1024 * 1024, private=True))
+    if (teardown["group_absent"] is not True or teardown["state_empty"] is not True
+            or foundation["group_absent"] is not True or foundation["state_empty"] is not True
+            or foundation["utc"] != teardown["utc"]):
+        raise ValueError("no matching verified workload and foundation teardown")
+    marker = directory / "stage-cleanup.json"
+    if (marker.exists() or marker.is_symlink()
+            or {"scoped_receipt_sha256", "scoped_verified_utc"}.intersection(teardown)):
+        if teardown != stage_cleanup_receipt(directory):
+            raise ValueError("workload teardown differs from its scoped cleanup receipt")
+        return "scoped_stage_and_foundation"
+    return "foundation_record"
+
+
 
 def verify_compound_closeout(directory, scenario, plan, index_sha, teardown_sha, *, require_recollected=False):
     from workload_evidence import private, review
@@ -312,16 +327,12 @@ def report(directory, scenario, cost_receipt=None, *, evidence_pins=None, requir
         raise ValueError("reviewed evidence and teardown digests are required")
     journal = directory / scenario
     plan = approved_plan(directory, scenario)
-    teardown = read(journal / "teardown.json")
-    cleanup = read(directory / "cleanup.json")
-    if (teardown["group_absent"] is not True or teardown["state_empty"] is not True
-            or any(cleanup.get(key) != teardown[key] for key in ("group_absent", "state_empty", "utc"))):
-        raise ValueError("no matching verified workload and foundation teardown")
-    if "scoped_receipt_sha256" in teardown and teardown != stage_cleanup_receipt(directory):
-        raise ValueError("workload teardown differs from its scoped cleanup receipt")
+    teardown = unique_json(bounded_file(journal / "teardown.json", 2 * 1024 * 1024, private=True))
+    teardown_scope = verify_teardown(directory, teardown)
     verify_subject_cleanup(directory)
     result = closeout(plan, journal) | {"run": plan["run"], "teardown_verified": True,
-                                       "teardown_utc": teardown["utc"], "cost_observed_at": None,
+                                       "teardown_utc": teardown["utc"], "teardown_scope": teardown_scope,
+                                       "cost_observed_at": None,
                                        "cost_status": "cost_receipt_not_supplied",
                                        "evidence_index_present": (journal / "evidence.json").is_file()}
     if cost_receipt is not None:
@@ -364,13 +375,10 @@ def recover(directory, scenario, *, invoke=None, local_only=False):
                 result = stage_cleanup_receipt(directory)
             else:
                 result = invoke("protected_stage.py", "cleanup", "--run", plan["run"], timeout=2400)
-            foundation = read(directory / "cleanup.json")
+            verify_teardown(directory, result)
             started = journal / "started.json"
-            if (result["group_absent"] is not True or result["state_empty"] is not True
-                    or foundation["group_absent"] is not True or foundation["state_empty"] is not True
-                    or result["utc"] != foundation["utc"]
-                    or (started.is_file() and lab_cost.timestamp(foundation["utc"])
-                        < lab_cost.timestamp(read(started)["started_utc"]))):
+            if (started.is_file() and lab_cost.timestamp(result["utc"])
+                    < lab_cost.timestamp(read(started)["started_utc"])):
                 raise ValueError("recovery did not verify teardown for this attempt")
             checkpoint_once(saved, result)
         subjects = directory / "subjects"
