@@ -1,5 +1,10 @@
 from copy import deepcopy
 from datetime import timedelta
+import json
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
 from urllib.parse import urlsplit
@@ -91,16 +96,39 @@ class FederationCatalogTest(unittest.TestCase):
         self.assertEqual(sum("/deployments/" in call.args[2] for call in writer.call_args_list), 2)
 
     def test_recovers_complete_or_partial_registration_after_lost_ack_without_replaying_writes(self):
-        plan = self.plan | {"inventory_baseline_sha256": catalog.inventory_fingerprint([])}
+        plan = self.plan | {"inventory_baseline_sha256": catalog.inventory_fingerprint([]), "pair_sha256": "f" * 64}
+        raw_xml = "<policies />"
+        for row in plan["entries"].values():
+            row["policy_sha256"] = catalog.sha256(raw_xml.encode()).hexdigest()
+        plan_bytes = json.dumps(plan).encode()
         for interrupted_side in ("platform", "domain"):
             with self.subTest(interrupted_side=interrupted_side):
                 root = plan["root"]
                 store = {root: {"id": root, "sku": {"name": "Free"}}}
                 started = {}
                 writes = []
-                marker_sha = "a" * 64
+                marker_sha = catalog.sha256(plan_bytes).hexdigest()
+                sources = {}
+                for row in plan["entries"].values():
+                    source = row["source_api"]
+                    sources[source] = (row["subscription_id"], {
+                        "type": "mcp", "path": "hf-lab", "protocols": ["https"], "isCurrent": True,
+                        "apiRevision": "1", "backendId": "hf-lab",
+                        "mcpProperties": {"endpoints": {"mcp": {"uriTemplate": "/mcp"}}}})
+                    sources[source + "/policies/policy"] = (row["subscription_id"], {"value": raw_xml})
+                    backend = source.rsplit("/apis/", 1)[0] + "/backends/hf-lab"
+                    sources[backend] = (row["subscription_id"], {"url": row["origin"]})
 
-                def fetch(scope, command, method_flag, method, url_flag, url):
+                def fetch(scope, *args):
+                    if args == ("account", "show"):
+                        return {"tenantId": scope["tenant_id"], "id": scope["subscription_id"],
+                                "environmentName": "AzureCloud", "state": "Enabled", "user": "omit this"}
+                    command, method_flag, method, url_flag, url = args
+                    resource = urlsplit(url).path
+                    if resource in sources:
+                        subscription, props = sources[resource]
+                        self.assertEqual(scope["subscription_id"], subscription)
+                        return {"id": resource, "properties": deepcopy(props)}
                     self.assertEqual((scope, command, method_flag, method, url_flag),
                                      (self.manifest, "rest", "--method", "get", "--url"))
                     resource = urlsplit(url).path
@@ -119,19 +147,66 @@ class FederationCatalogTest(unittest.TestCase):
                 def checkpoint():
                     started.update(plan_sha256=marker_sha, utc=catalog.utc().isoformat())
 
-                with patch.object(catalog, "verify_sources"):
-                    with self.assertRaisesRegex(ConnectionError, "acknowledgement was lost"):
-                        catalog.publish(self.manifest, plan, checkpoint, fetch=fetch, writer=writer)
-                    original = writes.copy()
-                    receipt = catalog.recover_registration(self.manifest, plan, marker_sha, started, fetch=fetch)
-                    self.assertEqual(writes, original)
-                    self.assertEqual(receipt["writes_performed"], 0)
-                    self.assertEqual(receipt["registration_readback"], interrupted_side == "domain")
-                    self.assertEqual([row["key"] for row in receipt["verified"]],
-                                     ["federation-platform", "federation-domain"] if interrupted_side == "domain"
-                                     else ["federation-platform"])
-                    with self.assertRaisesRegex(ValueError, "original approved attempt"):
-                        catalog.recover_registration(self.manifest, plan, "b" * 64, started, fetch=fetch)
+                with self.assertRaisesRegex(ConnectionError, "acknowledgement was lost"):
+                    catalog.publish(self.manifest, plan, checkpoint, fetch=fetch, writer=writer)
+                original = writes.copy()
+                receipt, observation = catalog.observe_registration(self.manifest, plan, marker_sha, started, fetch=fetch)
+                self.assertEqual(writes, original)
+                self.assertEqual(receipt["writes_performed"], 0)
+                self.assertEqual(receipt["registration_readback"], interrupted_side == "domain")
+                self.assertEqual([row["key"] for row in receipt["verified"]],
+                                 ["federation-platform", "federation-domain"] if interrupted_side == "domain"
+                                 else ["federation-platform"])
+                self.assertNotIn("omit this", json.dumps(observation))
+                with self.assertRaisesRegex(ValueError, "original approved attempt"):
+                    catalog.recover_registration(self.manifest, plan, "b" * 64, started, fetch=fetch)
+
+                with patch.object(catalog, "utc", return_value=catalog.timestamp(plan["expires_at"]) + timedelta(days=1)):
+                    reviewed = catalog.verify_registration_observation(self.manifest, plan, marker_sha, observation)
+                self.assertEqual(reviewed["registration_readback"], receipt["registration_readback"])
+                self.assertEqual(reviewed["utc"], receipt["utc"])
+                self.assertGreater(catalog.timestamp(reviewed["reviewed_at"]), catalog.timestamp(plan["expires_at"]))
+                self.assertEqual(reviewed["verified"], receipt["verified"])
+                self.assertFalse(reviewed["azure_collection_performed"])
+                self.assertEqual(reviewed["observation_source_mode"], "fixture")
+                self.assertGreater(reviewed["control_plane_reads_verified"], 8)
+                self.assertEqual(reviewed["pair_sha256"], plan["pair_sha256"])
+
+                altered = deepcopy(observation)
+                altered["requests"][0]["scope"]["subscription_id"] = self.binding["gateways"]["domain"]["subscription_id"]
+                with self.assertRaisesRegex(ValueError, "required scoped request"):
+                    catalog.verify_registration_observation(self.manifest, plan, marker_sha, altered)
+                requests = observation["requests"]
+                for invalid in (requests[:-1], requests[1:2] + requests[:1] + requests[2:]):
+                    with self.assertRaisesRegex(ValueError, "required scoped request"):
+                        catalog.verify_registration_observation(self.manifest, plan, marker_sha,
+                                                                observation | {"requests": invalid})
+                altered = observation | {"requests": requests + requests[:1]}
+                with self.assertRaisesRegex(ValueError, "unmatched control-plane read"):
+                    catalog.verify_registration_observation(self.manifest, plan, marker_sha, altered)
+                with self.assertRaisesRegex(ValueError, "reviewed run binding"):
+                    catalog.verify_registration_observation(self.manifest, plan, "b" * 64, observation)
+
+                with TemporaryDirectory() as directory:
+                    directory = Path(directory)
+                    packets = {"binding": json.dumps(self.manifest).encode(), "registration-plan": plan_bytes,
+                               "observation": json.dumps(observation).encode()}
+                    script = Path(catalog.__file__).resolve()
+                    args = [sys.executable, str(script), "verify-registration-observation"]
+                    for name, content in packets.items():
+                        path = directory / f"{name}.json"
+                        path.touch(mode=0o600)
+                        path.write_bytes(content)
+                        args.extend((f"--{name}", str(path)))
+                    digest = catalog.sha256(packets["observation"]).hexdigest()
+                    output = directory / "review.json"
+                    args.extend(("--out", str(output), "--plan-sha256", marker_sha, "--observation-sha256"))
+                    result = subprocess.run(args + ["0" * 64], text=True, capture_output=True)
+                    self.assertIn("differs from the reviewed digest", result.stderr)
+                    self.assertFalse(output.exists())
+                    result = subprocess.run(args + [digest], text=True, capture_output=True)
+                    self.assertEqual(result.returncode, 0 if interrupted_side == "domain" else 2, result.stderr)
+                    self.assertEqual(json.loads(output.read_text())["observation_sha256"], digest)
 
     def test_offline_retirement_links_two_sources_and_preserves_the_other_gateway(self):
         from federation_review import verify_catalog_retirement

@@ -1,4 +1,5 @@
 """Verify approved Azure API Center publications against exact APIM source routes."""
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from hashlib import sha256
 import json
@@ -223,8 +224,8 @@ def observation_scope(scope):
     return {key: guid(scope[key]) for key in ("tenant_id", "subscription_id")}
 
 
-def observe(manifest, plan, release, fetch=az):
-    """Verify the release and retain the scoped control-plane inputs read by that verifier."""
+def capture_reads(fetch):
+    """Wrap a fetcher with bounded, scoped recording for private evidence."""
     requests = []
     total = 0
 
@@ -243,22 +244,20 @@ def observe(manifest, plan, release, fetch=az):
         requests.append(json.loads(raw))
         return response
 
-    receipt = verify(manifest, plan, release, capture)
-    observation = {"run": receipt["run"], "observed_at": receipt["utc"],
-                   "binding_sha256": document_hash(manifest), "release_sha256": receipt["release_sha256"],
-                   "source_mode": "azure_control_plane" if fetch is az else "fixture", "requests": requests}
+    return capture, requests
+
+
+def check_observation_size(observation):
     if len(json.dumps(observation, indent=2).encode()) + 1 > MAX_OBSERVATION_BYTES:
         raise ValueError("catalog observation exceeded its export size limit")
-    return receipt, observation
 
 
-def verify_observation(manifest, plan, release, observation):
-    if (observation["run"] != manifest["run"] or observation["binding_sha256"] != document_hash(manifest)
-            or observation["release_sha256"] != document_hash(release)
-            or observation["source_mode"] not in {"azure_control_plane", "fixture"}
+@contextmanager
+def replay_reads(observation):
+    if (observation["source_mode"] not in {"azure_control_plane", "fixture"}
             or not isinstance(observation["requests"], list)
             or not 1 <= len(observation["requests"]) <= MAX_OBSERVATION_READS):
-        raise ValueError("catalog observation differs from the reviewed run binding or release")
+        raise ValueError("catalog observation has an invalid source or read count")
     if timestamp(observation["observed_at"]) > datetime.now(timezone.utc):
         raise ValueError("catalog observation time is in the future")
     pending = iter(observation["requests"])
@@ -270,9 +269,28 @@ def verify_observation(manifest, plan, release, observation):
             raise ValueError("saved control-plane read differs from the required scoped request")
         return record["response"]
 
-    receipt = verify(manifest, plan, release, replay)
+    yield replay
     if next(pending, exhausted) is not exhausted:
         raise ValueError("catalog observation contains an unmatched control-plane read")
+
+
+def observe(manifest, plan, release, fetch=az):
+    """Verify the release and retain the scoped control-plane inputs read by that verifier."""
+    capture, requests = capture_reads(fetch)
+    receipt = verify(manifest, plan, release, capture)
+    observation = {"run": receipt["run"], "observed_at": receipt["utc"],
+                   "binding_sha256": document_hash(manifest), "release_sha256": receipt["release_sha256"],
+                   "source_mode": "azure_control_plane" if fetch is az else "fixture", "requests": requests}
+    check_observation_size(observation)
+    return receipt, observation
+
+
+def verify_observation(manifest, plan, release, observation):
+    if (observation["run"] != manifest["run"] or observation["binding_sha256"] != document_hash(manifest)
+            or observation["release_sha256"] != document_hash(release)):
+        raise ValueError("catalog observation differs from the reviewed run binding or release")
+    with replay_reads(observation) as replay:
+        receipt = verify(manifest, plan, release, replay)
     return receipt | {"observed_at": observation["observed_at"], "azure_collection_performed": False,
                       "observation_source_mode": observation["source_mode"],
                       "control_plane_reads_verified": len(observation["requests"])}

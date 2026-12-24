@@ -13,7 +13,8 @@ import time
 from agent_audit import load_private
 from catalog import inventory, pages, verify_withdrawal
 from catalog_fixture import asset_path, request
-from catalog_release import APIM_API, arm_get, document_hash, verify_catalog
+from catalog_release import (APIM_API, MAX_OBSERVATION_BYTES, arm_get, capture_reads, check_observation_size,
+                             document_hash, replay_reads, verify_catalog)
 from federation import GATEWAYS, make_plan, timestamp
 from federation_contract import CONTRACT, route
 from protected_stage import cloud_preflight, federation_boundary
@@ -198,11 +199,12 @@ def deployment_history(manifest, asset, version, fetch):
                                   key=lambda row: row["id"])}
 
 
-def recover_registration(manifest, plan, plan_sha, started, *, fetch=az):
+def recover_registration(manifest, plan, plan_sha, started, *, fetch=az, clock=utc):
     """Read back an attempted publication without submitting any catalog writes."""
     began = timestamp(started["utc"])
     if (started["plan_sha256"] != plan_sha or plan["run"] != manifest["run"]
-            or not began <= utc() < timestamp(plan["expires_at"])):
+            or plan["tenant_id"] != manifest["tenant_id"]
+            or not began <= clock() < timestamp(plan["expires_at"]) <= timestamp(manifest["expires_at"])):
         raise ValueError("registration recovery differs from the original approved attempt or lease")
     baseline = plan.get("inventory_baseline_sha256")
     if baseline is None:
@@ -263,7 +265,7 @@ def recover_registration(manifest, plan, plan_sha, started, *, fetch=az):
                              "tool_contract_sha256": row["tool_contract_sha256"]})
         entries[key] = present | {"deployment": bool(asset and asset["deployments"])}
 
-    checked = utc()
+    checked = clock()
     if checked >= timestamp(plan["expires_at"]):
         raise ValueError("registration recovery finished after the applicable lease expired")
     complete = all(schemas.values()) and len(verified) == len(plan["entries"])
@@ -272,6 +274,29 @@ def recover_registration(manifest, plan, plan_sha, started, *, fetch=az):
             "plan_sha256": plan_sha, "attempt_started_utc": started["utc"], "registration_readback": complete,
             "registration_progress": "complete" if complete else "incomplete", "writes_performed": 0,
             "metadata_schemas": schemas, "entries": entries, "verified": verified}
+
+
+def observe_registration(manifest, plan, plan_sha, started, *, fetch=az):
+    capture, requests = capture_reads(fetch)
+    receipt = recover_registration(manifest, plan, plan_sha, started, fetch=capture)
+    observation = {"run": receipt["run"], "observed_at": receipt["utc"], "started": started,
+                   "binding_sha256": document_hash(manifest), "plan_sha256": plan_sha,
+                   "source_mode": "azure_control_plane" if fetch is az else "fixture", "requests": requests}
+    check_observation_size(observation)
+    return receipt, observation
+
+
+def verify_registration_observation(manifest, plan, plan_sha, observation):
+    if (observation["run"] != manifest["run"] or observation["binding_sha256"] != document_hash(manifest)
+            or observation["plan_sha256"] != plan_sha):
+        raise ValueError("registration observation differs from the reviewed run binding or plan")
+    observed_at = timestamp(observation["observed_at"])
+    with replay_reads(observation) as replay:
+        receipt = recover_registration(manifest, plan, plan_sha, observation["started"],
+                                       fetch=replay, clock=lambda: observed_at)
+    return receipt | {"pair_sha256": plan["pair_sha256"], "observation_source_mode": observation["source_mode"],
+                      "control_plane_reads_verified": len(observation["requests"]),
+                      "reviewed_at": utc().isoformat(), "azure_collection_performed": False}
 
 
 def indexed_assets(assets):
@@ -427,8 +452,32 @@ def retirement_cli(argv):
     print(args.out)
 
 
+def registration_observation_cli(argv):
+    parser = argparse.ArgumentParser(description="Replay saved federation registration recovery offline.")
+    for key in ("binding", "registration-plan", "observation", "out"):
+        parser.add_argument(f"--{key}", required=True, type=Path)
+    parser.add_argument("--plan-sha256", required=True)
+    parser.add_argument("--observation-sha256", required=True)
+    args = parser.parse_args(argv)
+    plan = bounded_file(args.registration_plan, 2 * 1024 * 1024, private=True)
+    observation = bounded_file(args.observation, MAX_OBSERVATION_BYTES, private=True)
+    if (sha256(plan).hexdigest() != args.plan_sha256
+            or sha256(observation).hexdigest() != args.observation_sha256):
+        raise ValueError("registration plan or observation differs from the reviewed digest")
+    manifest = unique_json(bounded_file(args.binding, 2 * 1024 * 1024, private=True))
+    receipt = verify_registration_observation(manifest, unique_json(plan), args.plan_sha256, unique_json(observation))
+    checkpoint_once(args.out, receipt | {"observation_sha256": args.observation_sha256})
+    print(args.out)
+    return 0 if receipt["registration_readback"] else 2
+
+
 def main():
     os.umask(0o077)
+    if sys.argv[1:2] == ["verify-registration-observation"]:
+        try:
+            return registration_observation_cli(sys.argv[2:])
+        except (KeyError, OSError, ValueError, TypeError, AttributeError) as error:
+            raise SystemExit(f"Federation registration review stopped: {error}") from error
     if sys.argv[1:2] == ["verify-retirement"]:
         try:
             return retirement_cli(sys.argv[2:])
@@ -442,6 +491,7 @@ def main():
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--reviewed-plan", type=Path)
     parser.add_argument("--plan-sha256")
+    parser.add_argument("--observation-out", type=Path)
     parser.add_argument("--side", choices=GATEWAYS)
     parser.add_argument("--withdrawal-plan", type=Path)
     parser.add_argument("--withdrawal-plan-sha256")
@@ -451,6 +501,10 @@ def main():
             raise ValueError("use the exact disposable run and approved Azure CLI context")
         if args.out.exists() or args.out.is_symlink() or not args.out.parent.is_dir():
             raise ValueError("use a new receipt or plan path in a protected directory")
+        if args.observation_out and (args.action != "resume-registration" or args.observation_out.exists()
+                                     or args.observation_out.is_symlink() or not args.observation_out.parent.is_dir()
+                                     or args.observation_out.resolve() == args.out.resolve()):
+            raise ValueError("use a separate new private observation path with resume-registration")
         binding, binding_hash = load_private(args.pair_dir / "bindings.json")
         pair, pair_hash = load_private(args.pair_dir / "pair.json")
         owners, owners_hash = load_private(args.owners)
@@ -490,7 +544,12 @@ def main():
             if args.action == "resume-registration":
                 marker = RUNS / args.run / "federation-catalog.started.json"
                 started = unique_json(bounded_file(marker, 32_000, private=True))
-                result = recover_registration(manifest, plan, digest, started)
+                if args.observation_out:
+                    result, observation = observe_registration(manifest, approved, digest, started)
+                    checkpoint_once(args.observation_out, observation)
+                    result["observation_sha256"] = sha256(args.observation_out.read_bytes()).hexdigest()
+                else:
+                    result = recover_registration(manifest, plan, digest, started)
                 checkpoint_once(args.out, result | {"pair_sha256": pair_hash})
                 print(args.out)
                 return 0 if result["registration_readback"] else 2

@@ -302,6 +302,24 @@ python3 scripts/federation_catalog.py resume-registration --run "$RUN" --pair-di
 
 Recovery requires the original start marker and an active lease. It reads the metadata schemas, each expected environment, asset, version, definition and deployment, and the unaffected inventory. A complete readback supplies the registration receipt. An incomplete readback records which resources are present and exits with status 2. The command performs zero writes in both cases. The local rehearsal interrupted one registration after the first deployment and another after the final deployment. Recovery identified the incomplete and complete states without reissuing either write. Older plans retain the existing `verify` command for complete registrations.
 
+### Replay registration recovery after teardown
+
+![Two APIM sources registered in a shared Free API Center, with read-only recovery before teardown and digest-pinned replay after teardown](../diagrams/milestones/M01.10-federated-api-center-recovery.png)
+
+The dashed arrows map each APIM source to its catalog entry. The guarded publication script writes the registrations to API Center, and clients send MCP traffic to the published APIM endpoints.
+
+
+Add `--observation-out "$PRIVATE_REGISTRATION_OBSERVATION"` to the recovery command during the active lease. The observation records the start marker and the ordered, scoped reads of both APIM routes and the Free API Center inventory. The recovery receipt includes the observation digest. Keep the observation private because it can contain raw APIM policy and Azure resource details. Hand off the catalog run's `binding.json`, approved registration plan, observation and their reviewed digests through the private evidence channel described in [offline evidence review](local-proof.md#m0109-offline-evidence-review).
+
+```sh
+python3 scripts/federation_catalog.py verify-registration-observation --binding "$CATALOG_RUN_BINDING" \
+  --registration-plan "$REVIEWED_REGISTRATION_PLAN" --plan-sha256 "$REGISTRATION_PLAN_SHA256" \
+  --observation "$PRIVATE_REGISTRATION_OBSERVATION" --observation-sha256 "$REGISTRATION_OBSERVATION_SHA256" \
+  --out "$PRIVATE_REGISTRATION_REVIEW"
+```
+
+The reviewer command requires no Azure sign-in or active lease. It runs the same readback checks at the recorded observation time and requires each saved read to match its requested subscription and resource in order. The receipt preserves the observation time and adds the review time, read count and evidence source. Exit 0 means both deployments were verified. Exit 2 means the replay confirmed a partial registration and wrote its progress receipt. Record independent provenance, catalog discovery and authorized runtime calls under their own acceptance checks.
+
 ### Prepare, apply and resume a disposable catalog withdrawal
 
 Use the same `--run`, `--pair-dir`, `--owners`, `--reviewed-plan` and `--plan-sha256` arguments as the registration command. Run `federation_catalog.py plan-withdraw` with those arguments plus `--side platform` or `--side domain` and a private `--out` path. The command reads both current catalog deployments and saves the selected deployment ID, workspace inventory, version and definition history. Review its printed SHA-256.
