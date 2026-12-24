@@ -9,6 +9,7 @@
     "service": {"$ref": "#/$defs/key"},
     "owner": {"$ref": "#/$defs/key"},
     "support_queue": {"$ref": "#/$defs/key"},
+    "data_classification": {"enum": ["public", "internal", "confidential", "restricted"]},
     "grant_owner": {"$ref": "#/$defs/key"},
     "environment": {"enum": ["sandbox", "development", "test", "production"]},
     "gateway": {"enum": ["central", "federated"]},

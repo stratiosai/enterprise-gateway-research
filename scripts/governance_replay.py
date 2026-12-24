@@ -193,10 +193,15 @@ def catalog_lifecycle(run, promotion, handoff, initial, updated, retirement):
         selected = verify_catalog(observed["scope"], observed["workspace"], asset["key"], reviewed, asset, observed["fetch"])
         return {"source_revision": revision, "deployment": selected.rsplit("/", 1)[-1]}
 
+    publish_started = monotonic_ns()
     first = verify(initial, initial["reviewed"])
+    upgrade_started = monotonic_ns()
     second = verify(upgraded, upgraded["reviewed"])
+    upgrade_finished = monotonic_ns()
     rejected = refusal(lambda: verify(upgraded, initial["reviewed"]), "source revision")
+    rollback_started = monotonic_ns()
     rollback = verify(initial, initial["reviewed"])
+    rollback_finished = monotonic_ns()
     control = {"key": "control-tools", "kind": "mcp", "endpoints": ["https://control.internal.example.com/tools"],
                "owner": "control", "support": "control-queue"}
     observed = utc()
@@ -206,14 +211,23 @@ def catalog_lifecycle(run, promotion, handoff, initial, updated, retirement):
     retirement_sha = publish.digest(retirement)
     stale = refusal(lambda: verify_withdrawal(retirement, retirement_sha, snapshot, after, initial["workspace"]),
                     "still advertised")
+    withdrawal_started = monotonic_ns()
     withdrawal = verify_withdrawal(retirement, retirement_sha, snapshot, after | {"assets": [control]},
                                    initial["workspace"])
+    withdrawal_finished = monotonic_ns()
+    stage_ns = {
+        "publication": upgrade_started - publish_started,
+        "upgrade": upgrade_finished - upgrade_started,
+        "rollback": rollback_finished - rollback_started,
+        "withdrawal": withdrawal_finished - withdrawal_started,
+    }
     if rollback != first or withdrawal["visible_controls"] != ["control-tools"]:
         raise ValueError("fixture rollback or withdrawal did not restore the expected inventory")
     return {"published": first, "upgraded": second, "rolled_back": rollback,
             "stale_source_refused": rejected, "stale_catalog_entry_detected": stale,
             "withdrawn": withdrawal["withdrawn_asset"], "control_preserved": True, "withdrawal": withdrawal,
-            "observations": "synthetic_source_and_catalog", "reader_and_invocation_verified": False}
+            "observations": "synthetic_source_and_catalog", "reader_and_invocation_verified": False,
+            "stage_ns": stage_ns}
 
 
 def catalog_access(run, work, promotion, *, submission_started=None):
@@ -371,6 +385,13 @@ def verify_team_submission(promotion, reviewed_promotion, folder, reviewed_rehea
                 or type(elapsed) is not int or type(duration) is not int or not 0 < duration <= elapsed):
             raise ValueError("invalid first protected call timing or correlation evidence")
         result["first_protected_call"] = call
+    if plan.get("local_stage_timings_required") is True:
+        stage_ns = catalog["stage_ns"]
+        if set(stage_ns) != {"publication", "upgrade", "rollback", "withdrawal"} or any(
+            type(value) is not int or value <= 0 for value in stage_ns.values()
+        ):
+            raise ValueError("invalid local handoff stage durations")
+        result["local_stage_ns"] = stage_ns
     if plan.get("catalog_outage_required") is True:
         outage = access["catalog_outage"]
         if (outage["discovery_http"] != 503 or outage["known_route_invoke_http"] != 200
@@ -435,6 +456,7 @@ def main(argv):
                                        catalog_access_fixture=True,
                                        first_protected_call_required=bool(submission),
                                        catalog_outage_required=bool(submission),
+                                       local_stage_timings_required=bool(submission),
                                        retirement_sha256=publish.digest(retirement),
                                        mcp_handoff_sha256=publish.digest(handoff), **submission)
 

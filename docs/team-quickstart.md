@@ -45,6 +45,23 @@ New team rehearsals include the time from starting the local publication checks 
 
 The gateway operator can carry the approved submission receipt into the [native MCP Terraform handoff](publishing-standard.md#bind-the-team-submission-to-the-terraform-handoff). The operator's registry must already contain the approved APIM target, existing backend and policy digest when the promotion is reviewed and rehearsed.
 
+## Decide whether a change needs additional approval
+
+![Numbered approval routing between the team's manifest, platform registry, and Azure release checks with an example receipt](../diagrams/milestones/M03.08-release-approval-routing.png)
+
+Declare `data_classification` in the manifest when asking to use an existing approval for an active route. Match the value the data owner recorded in the platform registry for each backend. Keep the installed and proposed manifests and the two corresponding registry revisions. The existing promotion commands produce the digests of both pairs.
+
+```sh
+python3 scripts/publish.py review-change "$MANIFEST" --registry "$REGISTRY" \
+  --previous-manifest "$INSTALLED_MANIFEST" --previous-registry "$INSTALLED_REGISTRY" \
+  --previous-plan-sha256 "$INSTALLED_PROMOTION_SHA" --reviewed-plan-sha256 "$PROMOTION_SHA" \
+  --out "$WORK/change-review.json"
+```
+
+Use `additional_review_required` and the listed reasons to route the change to the appropriate owner. The classifier checks client and tool expansion, authorization changes, classification, new routes, destination changes, policy and deployment bindings, audit and recovery controls, and increased budget or capacity limits. It catches binding edits under the same registered alias. Decreasing a limit or editing registry entries for another team's service does not require another approval by this rule. Every result still requires the normal release checks. A removal still needs suspension and verified withdrawal before the team closes the change.
+
+For new local team runs, the rehearsal receipt measures each synthetic publication, upgrade, rollback and withdrawal readback separately. Run `eg-822858f7f62f` verified all four timings and the authorized test call. Compare the live pipeline against manual onboarding using the same elapsed window and release checks. Keep the active operator time, time waiting for review and time waiting for Azure separately so the comparison identifies where the time goes. Local readback timings cover only in-memory fixture work.
+
 ## Submit and operate the pilot
 
 For the sample change request, describe the service as “Publish the Service Desk read tool under the approved employee endpoint, using delegated access and per-record authorization.” Include the owner and support queue, approved endpoint and required grants, scope and expiry, promotion digest and verified submission receipt. Name the operator responsible for rollback. For an actual pilot, start the onboarding timer when the complete submission is ready and stop at the first authorized request with a matched backend decision. Record manual handoffs separately.

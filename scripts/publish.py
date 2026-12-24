@@ -129,6 +129,9 @@ def promotion(manifest, registry):
         if (backend["owner"] != owner or backend["kind"] != route["kind"]
                 or not set(backend["regions"]) or not set(backend["regions"]) <= set(manifest["residency"]["processing"])):
             raise ValueError(f"{route['name']}: backend ownership, type or region is not approved")
+        classification = manifest.get("data_classification")
+        if classification is not None and classification != backend.get("data_classification"):
+            raise ValueError(f"{route['name']}: data classification differs from the approved backend")
         auth = route["authorization"]
         if auth["mode"] != "application-session":
             ids = [auth["tenant"], auth["audience"], *auth["clients"]]
@@ -330,7 +333,7 @@ def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=["validate", "plan", "diff", "withdraw", "verify-tools", "render-mcp",
-                                            "verify-submission", "render-http", "render-model", "render-web"])
+                                            "verify-submission", "render-http", "render-model", "render-web", "review-change"])
     parser.add_argument("manifest", type=Path)
     parser.add_argument("--phase", choices=["design", "promotion"], default="design")
     parser.add_argument("--registry", type=Path)
@@ -369,12 +372,13 @@ def main():
             receipt = verify_team_submission(result, args.reviewed_plan_sha256, args.rehearsal, args.rehearsal_plan_sha256)
             checkpoint_once(args.out, receipt)
             print(json.dumps({"submission_review": str(args.out), "cloud_evidence": False}))
-        elif args.command in {"diff", "withdraw"}:
+        elif args.command in {"diff", "withdraw", "review-change"}:
             if not all((args.previous_manifest, args.previous_registry, args.previous_plan_sha256,
                         args.reviewed_plan_sha256, args.out)):
                 raise ValueError("release review requires both manifests, both registries, both reviewed digests and output")
             former = load(args.previous_manifest)
-            previous = proposal(former, load(args.previous_registry))
+            former_registry = load(args.previous_registry)
+            previous = proposal(former, former_registry)
             report = release_diff(former, previous, args.previous_plan_sha256,
                                   manifest, result, args.reviewed_plan_sha256)
             output_key = "diff"
@@ -383,6 +387,11 @@ def main():
                     raise ValueError("withdraw requires an explicit route")
                 report = retirement_intent(report, args.route)
                 output_key = "retirement_intent"
+            elif args.command == "review-change":
+                from release_review import classify
+
+                report = classify(former, former_registry, manifest, registry, report)
+                output_key = "change_review"
             write_once(args.out, report)
             print(json.dumps({output_key: str(args.out), "sha256": digest(report), "deployment_performed": False}))
         elif args.command == "render-web":
