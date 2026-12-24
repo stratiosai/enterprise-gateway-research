@@ -17,7 +17,7 @@ TRANSPORT_THRESHOLDS = ("hold", "first_max", "gap_max", "timeout")
 
 def observe_metadata(endpoint, tenant, app):
     parts = transport.target(endpoint["metadata"])
-    conn = http.client.HTTPSConnection(parts.hostname, parts.port, timeout=15)
+    conn = transport.connection_for(parts, 15)
     try:
         conn.request("GET", parts.path, headers={"Accept": "application/json"})
         with conn.getresponse() as response:
@@ -41,7 +41,7 @@ def observe_origin_denial(origin, run):
     parts = transport.target(origin + "/mcp")
     if not re.fullmatch(rf"{run}-transport\.[a-z0-9.-]+\.azurecontainerapps\.io", parts.hostname):
         raise ValueError("the transport origin is not the disposable container")
-    conn = http.client.HTTPSConnection(parts.hostname, parts.port, timeout=15)
+    conn = transport.connection_for(parts, 15)
     try:
         conn.request("POST", parts.path, body="{}", headers={"Content-Type": "application/json"})
         with conn.getresponse() as response:

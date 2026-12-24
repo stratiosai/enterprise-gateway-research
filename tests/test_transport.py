@@ -2,10 +2,12 @@ from datetime import datetime, timezone
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+import ssl
 import sys
 import threading
 import time
 import unittest
+from unittest.mock import patch
 from uuid import uuid4
 from wsgiref.simple_server import make_server
 
@@ -205,6 +207,18 @@ class TransportTests(unittest.TestCase):
         with self.assertRaisesRegex(transport.ProbeError, "different resource metadata"):
             transport.verify(parts, "test", 4, .2, 1, 1, True,
                              expected_metadata="https://example.invalid/other-metadata")
+
+    def test_https_uses_bundled_trust_when_python_has_no_system_bundle(self):
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        empty_paths = ssl.DefaultVerifyPaths(None, None, "SSL_CERT_FILE", "/missing/cert.pem",
+                                             "SSL_CERT_DIR", "/missing/certs")
+        with patch.object(transport.ssl, "create_default_context", return_value=context), patch.object(
+                transport.ssl, "get_default_verify_paths", return_value=empty_paths):
+            connection = transport.connection_for(transport.target("https://example.invalid/mcp"), 1)
+        self.addCleanup(connection.close)
+        self.assertGreater(context.cert_store_stats()["x509_ca"], 0)
+        self.assertTrue(context.check_hostname)
+        self.assertEqual(context.verify_mode, ssl.CERT_REQUIRED)
 
     def test_never_accepts_http_for_a_remote_target(self):
         for url in ("http://example.com/mcp", "http://127.0.0.1/mcp",

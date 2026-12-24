@@ -8,6 +8,7 @@ import math
 import os
 import re
 import socket
+import ssl
 from threading import Timer
 import time
 from urllib.parse import urlsplit
@@ -34,10 +35,23 @@ def target(url, loopback=False):
     return parts
 
 
+def connection_for(parts, timeout):
+    if parts.scheme == "http":
+        return http.client.HTTPConnection(parts.hostname, parts.port, timeout=timeout)
+    context = ssl.create_default_context()
+    paths = ssl.get_default_verify_paths()
+    if not paths.capath and not context.cert_store_stats()["x509_ca"]:
+        try:
+            import certifi
+        except ImportError as error:
+            raise ProbeError("configure a trusted CA bundle or install the lab's Python dependencies") from error
+        context.load_verify_locations(cafile=certifi.where())
+    return http.client.HTTPSConnection(parts.hostname, parts.port, timeout=timeout, context=context)
+
+
 @contextmanager
 def post(parts, method, params, credential, timeout):
-    connection_type = http.client.HTTPSConnection if parts.scheme == "https" else http.client.HTTPConnection
-    connection = connection_type(parts.hostname, parts.port, timeout=timeout)
+    connection = connection_for(parts, timeout)
     request_id = uuid4().hex
     metadata = {
         "io.modelcontextprotocol/protocolVersion": VERSION,
