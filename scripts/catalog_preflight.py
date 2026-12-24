@@ -173,7 +173,8 @@ def review(inventory, approval):
         problems.append(billing_status)
     return {
         "inventory_sha256": document_hash(inventory), "approval_sha256": document_hash(approval),
-        "source_mode": inventory["source_mode"], "center_id": center["id"], "tier": tier,
+        "source_mode": inventory["source_mode"], "tenant_id": inventory["tenant_id"],
+        "center_id": center["id"], "tier": tier, "publication_mode": mode,
         "source_limit": SOURCE_LIMITS[tier], "occupied_sources": occupied,
         "projected_sources": projected, "benefit_candidates": candidates, "billing_status": billing_status,
         "eligible_for_owner_review": not problems, "findings": problems,
