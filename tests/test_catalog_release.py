@@ -7,6 +7,7 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+from catalog_deployment import prepare as prepare_deployment
 from catalog_release import document_hash, draft_team_release, observe, promotion_metadata, verify, verify_observation
 import guard_policy
 
@@ -80,6 +81,28 @@ class CatalogReleaseTest(unittest.TestCase):
         self.assertEqual(url.path.split("/")[2], subscription)
         self.read.append(url.path)
         return self.azure[url.path]
+
+    def test_initial_deployment_checks_active_source_existing_metadata_and_no_prior_deployment(self):
+        release = self.release | {"release_evidence": {
+            "handoff_sha256": "a" * 64, "policy_publication_sha256": "b" * 64,
+        }}
+        release_digest = document_hash(release)
+        existing = self.azure[self.deployments]["value"]
+        self.azure[self.deployments]["value"] = []
+        handoff = prepare_deployment(self.manifest, self.plan, release, release_digest, self.fetch)
+        self.assertEqual(handoff["terraform_inputs"]["publication"]["asset_id"], self.asset)
+        self.assertEqual(handoff["terraform_inputs"]["publication"]["endpoint"], "https://tools.example.com/catalog/mcp")
+        self.assertEqual(handoff["source_mode"], "fixture")
+        self.assertFalse(handoff["publication_performed"])
+
+        self.azure[self.deployments]["value"] = existing
+        with self.assertRaisesRegex(ValueError, "without any existing deployment"):
+            prepare_deployment(self.manifest, self.plan, release, release_digest, self.fetch)
+
+        self.azure[self.deployments]["value"] = []
+        self.azure[self.apim]["properties"]["isOnline"] = False
+        with self.assertRaisesRegex(ValueError, "source revision"):
+            prepare_deployment(self.manifest, self.plan, release, release_digest, self.fetch)
 
     def test_release_reads_two_subscriptions_and_checks_exact_deployment(self):
         result = verify(self.manifest, self.plan, self.release, self.fetch)
