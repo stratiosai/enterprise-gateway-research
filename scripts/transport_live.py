@@ -5,8 +5,9 @@ import http.client
 from pathlib import Path
 import re
 
+from collect_transport_path import private_binding
 from protected_login import sign_in
-from protected_stage import EDGE_IDENTITY_STAGE, EDGE_PROFILE, TRANSPORT_STAGE, cloud_preflight, cost_check, outputs
+from protected_stage import EDGE_IDENTITY_STAGE, EDGE_PROFILE, EDGE_TRANSPORT_STAGE, TRANSPORT_STAGE, cloud_preflight, cost_check, outputs
 from receipt_signatures import bounded_file, unique_json
 from lab_cost import timestamp
 from scenario import RUNS, checkpoint_once, run_lock, utc
@@ -72,7 +73,7 @@ def main():
     parser.add_argument("--identity-only", action="store_true",
                         help="Verify the delegated user before deploying APIM or the runtime")
     parser.add_argument("--private-edge", action="store_true",
-                        help="Use the private employee identity stage for the credential preflight")
+                        help="Use the private employee stage and mark probe requests for WAF correlation")
     parser.add_argument("--identity-timeout", type=int, default=180, metavar="30..600",
                         help="Browser sign-in timeout in seconds for the identity-only preflight")
     parser.add_argument("--out", type=Path, required=True)
@@ -83,8 +84,6 @@ def main():
         parser.error("use a 30 to 600 second identity timeout on the identity-only preflight")
     if (args.timing_targets is None) != args.identity_only:
         parser.error("reviewed timing targets are required for the live probe only")
-    if args.private_edge and not args.identity_only:
-        parser.error("use the private path probe from the employee runner after preflight")
     if args.identity_only and args.additional_profile:
         parser.error("an additional timing profile requires the live route")
     try:
@@ -112,14 +111,21 @@ def main():
             token_config = {"tenant_id": binding["tenant_id"], "transport_app_id": identity["app_id"],
                             "public_client_id": identity["public_client"], "subjects": subjects}
             if not args.identity_only:
-                endpoint = outputs(directory, TRANSPORT_STAGE)["transport"]
-                expected = f"https://{args.run}-apim.azure-api.net/transport/mcp"
-                expected_metadata = f"https://{args.run}-apim.azure-api.net/transport/oauth-protected-resource/mcp"
+                if args.private_edge:
+                    edge = private_binding(directory, binding)
+                    stage = EDGE_TRANSPORT_STAGE
+                    host = edge["listener_host"]
+                else:
+                    stage = TRANSPORT_STAGE
+                    host = f"{args.run}-apim.azure-api.net"
+                endpoint = outputs(directory, stage)["transport"]
+                expected = f"https://{host}/transport/mcp"
+                expected_metadata = f"https://{host}/transport/oauth-protected-resource/mcp"
                 if endpoint["url"] != expected or endpoint["metadata"] != expected_metadata:
                     raise ValueError("the live transport binding differs from the disposable route")
                 if not observe_metadata(endpoint, binding["tenant_id"], identity["app_id"]):
                     raise ValueError("the metadata endpoint advertises unexpected authorization")
-                if not observe_origin_denial(endpoint["origin"], args.run):
+                if not args.private_edge and not observe_origin_denial(endpoint["origin"], args.run):
                     raise ValueError("an unauthenticated direct-origin request did not receive HTTP 403")
         credential = sign_in(token_config, args.as_subject, timeout=args.identity_timeout, transport=True)
         if args.identity_only:
@@ -130,24 +136,31 @@ def main():
         with run_lock(directory):
             if (directory / "cleanup.json").exists():
                 raise ValueError("run teardown already started")
-            cost_check(directory, binding)
+            if args.private_edge:
+                cost_check(directory, binding, EDGE_PROFILE)
+                if private_binding(directory, binding) != edge:
+                    raise ValueError("the private path binding changed after sign-in")
+            else:
+                cost_check(directory, binding)
             cloud_preflight(binding)
             max_probe_seconds = sum(5 * targets["timeout"] / 1000 for targets, _ in profiles)
             if timestamp(binding["expires_at"]) - utc() < timedelta(seconds=max_probe_seconds + 120):
                 raise ValueError("the lease does not leave enough time for the probes and teardown")
-            if outputs(directory, TRANSPORT_STAGE)["transport"] != endpoint:
+            if outputs(directory, stage)["transport"] != endpoint:
                 raise ValueError("the deployed transport binding changed after sign-in")
             parts = transport.target(expected)
             for targets, destination in profiles:
                 hold, first, gap, timeout = (targets[key] / 1000 for key in TRANSPORT_THRESHOLDS)
-                receipt = transport.verify(parts, credential, timeout, hold, first, gap,
-                                           True, require_gateway_id=True, expected_metadata=endpoint["metadata"])
+                edge_options = {"mark_edge": True} if args.private_edge else {}
+                receipt = transport.verify(parts, credential, timeout, hold, first, gap, True,
+                                           require_gateway_id=True, expected_metadata=endpoint["metadata"],
+                                           **edge_options)
                 checkpoint_once(destination, receipt | {
                     "threshold_ms": {key: targets[key] for key in TRANSPORT_THRESHOLDS},
                     "fixture_scope": "remote", "run": args.run,
-                    "resource_metadata_verified": True, "direct_unauthenticated_status": 403,
+                    "resource_metadata_verified": True,
                     "observed_utc": utc().isoformat(),
-                })
+                } | ({} if args.private_edge else {"direct_unauthenticated_status": 403}))
                 print(destination, flush=True)
     except transport.ProbeError as error:
         parser.exit(2, f"Transport probe failed its protocol or timing check: {error}.\n")

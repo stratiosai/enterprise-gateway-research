@@ -165,7 +165,18 @@ python3 scripts/protected_stage.py apply --run "$RUN" --stage network-stream-pub
 | APIM to internal Container Apps | The VNet-integrated gateway forwards the caller token and its own managed-identity token. The synthetic app validates both. The Consumption app uses an immutable image, an identity with registry-only pull and at most one replica. |
 | WAF, APIM and Container Apps to Azure Monitor | The configured APIM API diagnostic excludes bodies, headers and client IP. Export only the evidence fields needed to join the WAF transaction, APIM request and synthetic runtime outcome. |
 
-Follow the [marked SSE probe and evidence join](../../../docs/transport-proof.md#join-the-private-waf-path) from the approved host. This path still needs live diagnostic and access-log readback. The existing Developer collector uses its own Azure Monitor and direct-origin checks. Use the separate [inside and outside controls](#verify-the-employee-edge) to test private reachability and WAF enforcement.
+Run the configuration collector before the probe. It reads Azure Resource Manager to verify WAF Prevention, buffering, the TLS origin, Standard v2 private access, the internal Container Apps environment and APIM diagnostics. Run the probe from the approved inside host with the bound lab state and supported Entra sign-in, using the [private stream evidence procedure](../../../docs/transport-proof.md#join-the-private-waf-path). The collector runs again after the probe and checks the same configuration. Keep both commands in the same lease.
+
+```bash
+python3 scripts/collect_transport_path.py configuration --run "$RUN" --private-edge \
+  --out "$PRIVATE_CONFIG"
+python3 scripts/transport_live.py --run "$RUN" --private-edge --as-subject A \
+  --timing-targets "$PRIVATE_TIMING" --out "$PRIVATE_PROBE"
+python3 scripts/collect_transport_path.py logs --run "$RUN" --private-edge --out "$PRIVATE_CONFIG" \
+  --probe "$PRIVATE_PROBE" --timing-targets "$PRIVATE_TIMING" --reviewed-timing-sha256 "$PRIVATE_TIMING_SHA"
+```
+
+The result joins three exact WAF transaction IDs, APIM correlation IDs and Container Apps terminal events. It includes the hashes of each source projection. Run the separate [inside, outside and WAF denial controls](#verify-the-employee-edge) to prove the perimeter. The streaming collector checks the three allowed invocations, including the timed client disconnect. Live verification of both sequences remains open.
 
 Run `python3 scripts/protected_stage.py cleanup --run "$RUN"` after collection or on any error. It removes the route, its gateway role and app before the network state, and removes the run-owned Entra registrations. Verify the disposable users from their separately scoped cleanup and preserve the original receipts. Leave the borrowed workspace and certificate untouched.
 

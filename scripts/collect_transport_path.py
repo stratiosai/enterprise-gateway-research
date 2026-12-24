@@ -1,4 +1,4 @@
-"""Collect and verify ARM and Log Analytics evidence for the disposable Developer streaming proof."""
+"""Collect and verify ARM and Log Analytics evidence for a disposable direct or private employee stream."""
 
 import argparse
 from datetime import timedelta
@@ -8,18 +8,23 @@ import time
 from uuid import uuid4
 from xml.etree import ElementTree
 
+from collect_edge_stream_access import collect as collect_edge_access
 from lab_cost import timestamp
-from protected_stage import TRANSPORT_STAGE, cloud_preflight, cost_check, outputs
+from protected_stage import (
+    EDGE_PROFILE, EDGE_STAGE, EDGE_TRANSPORT_STAGE, TRANSPORT_STAGE, cloud_preflight, cost_check, outputs,
+)
 from scenario import RUNS, az, checkpoint_once, digest, guid, rg_scope, run_lock, run_tags, utc
+from verify_edge_lab import LISTENER, edge_binding
 from verify_sse_path import load_private, verify as verify_sse
 from verify_transport_path import ATTEMPTS, INPUTS, LOG_DELAY, require, verify as verify_path
 
 
-def targets(manifest):
+def targets(manifest, private=None):
     scope, run = rg_scope(manifest), manifest["run"]
-    gateway = f"{scope}/providers/Microsoft.ApiManagement/service/{run}-apim"
+    gateway_name = f"{run}-network-apim" if private else f"{run}-apim"
+    gateway = f"{scope}/providers/Microsoft.ApiManagement/service/{gateway_name}"
     api = gateway + "/apis/transport"
-    return {
+    ids = {
         "gateway": gateway, "api": api, "operation": api + "/operations/invoke",
         "app": f"{scope}/providers/Microsoft.App/containerApps/{run}-transport",
         "environment": f"{scope}/providers/Microsoft.App/managedEnvironments/{run}-apps",
@@ -27,6 +32,30 @@ def targets(manifest):
         "gateway_diagnostic": gateway + "/providers/Microsoft.Insights/diagnosticSettings/protected-read",
         "url": f"https://{run}-apim.azure-api.net/transport/mcp",
     }
+
+    if private:
+        ids.update(environment=f"{scope}/providers/Microsoft.App/managedEnvironments/{run}-stream-apps",
+                   workspace=private["workspace_id"],
+                   gateway_diagnostic=gateway + "/providers/Microsoft.Insights/diagnosticSettings/employee-stream-gateway",
+                   url=f"https://{private['listener_host']}/transport/mcp",
+                   gateway_url=f"https://{gateway_name}.azure-api.net/transport/mcp",
+                   edge=private["edge_id"], waf=private["waf_id"])
+    return ids
+
+
+def private_binding(directory, manifest):
+    edge = outputs(directory, EDGE_STAGE)
+    binding = edge_binding(manifest, {"edge": edge["employee_edge_proof"], "network": edge["network_proof"]})
+    inputs, _ = load_private(directory / f"{EDGE_TRANSPORT_STAGE}.inputs.json")
+    stage, _ = load_private(directory / f"{EDGE_STAGE}.inputs.json")
+    settings = inputs["private_edge"]
+    workspace = settings["workspace_id"]
+    allowed = (rf"/subscriptions/{re.escape(manifest['subscription_id'])}/resourceGroups/[a-z0-9_.()-]+"
+               r"/providers/Microsoft.OperationalInsights/workspaces/[a-z0-9-]+")
+    require(re.fullmatch(allowed, workspace, re.I) and workspace.lower() == stage["employee_edge"]["workspace_id"].lower()
+            and settings["listener_host"] == binding["listener_host"],
+            "streaming and WAF inputs must bind the same listener and approved workspace")
+    return binding | {"run": manifest["run"], "workspace_id": workspace, "runtime": settings}
 
 
 def fetch_arm(manifest, identifier, api_version, *, query="", fetch=az):
@@ -63,8 +92,8 @@ def runtime_origin(policy, app_name):
     return origin, matched[1]
 
 
-def capture(manifest, deployed, *, fetch=az):
-    ids = targets(manifest)
+def capture(manifest, deployed, *, private=None, fetch=az):
+    ids = targets(manifest, private)
     require(deployed["gateway_id"].lower() == ids["gateway"].lower()
             and deployed["api_id"].lower() in {ids["api"].lower(), ids["api"].lower() + ";rev=1"}
             and deployed["runtime_id"].lower() == ids["app"].lower()
@@ -83,18 +112,32 @@ def capture(manifest, deployed, *, fetch=az):
     environment = read_id("environment", "2025-01-01")
     workspace = read_id("workspace", "2023-09-01")
     require(all(gateway["tags"].get(key) == expected and app["tags"].get(key) == expected
-                and environment["tags"].get(key) == expected and workspace["tags"].get(key) == expected
+                and environment["tags"].get(key) == expected and (private or workspace["tags"].get(key) == expected)
                 for key, expected in run_tags(manifest).items()), "runtime or telemetry resource is outside the run")
-    require(gateway["sku"]["name"] == "Developer" and gateway["properties"]["gatewayUrl"].rstrip("/") == ids["url"].removesuffix("/transport/mcp")
+    gateway_url = ids.get("gateway_url", ids["url"])
+    require(gateway["sku"]["name"] == ("StandardV2" if private else "Developer")
+            and gateway["properties"]["gatewayUrl"].rstrip("/") == gateway_url.removesuffix("/transport/mcp")
             and api["properties"]["apiRevision"] == "1" and api["properties"]["path"] == "transport"
             and api["properties"]["isCurrent"] is True
             and operation["properties"]["method"] == "POST" and operation["properties"]["urlTemplate"] == "/mcp",
-            "APIM readback is not the exact active Developer operation")
+            "APIM readback is not the exact active transport operation")
     app_props = app["properties"]
     ingress = app_props["configuration"]["ingress"]
     require((app_props.get("environmentId") or app_props.get("managedEnvironmentId", "")).lower()
             == ids["environment"].lower() and "https://" + ingress["fqdn"] == deployed["origin"],
             "Container Apps origin or managed environment differs from deployment")
+    if private:
+        props = gateway["properties"]
+        env = environment["properties"]
+        runtime = private["runtime"]
+        require(gateway["sku"]["capacity"] == 1 and props["publicNetworkAccess"] == "Disabled"
+                and props["virtualNetworkType"] == "External"
+                and props["virtualNetworkConfiguration"]["subnetResourceId"].lower() == runtime["integration_id"].lower()
+                and environment["id"].lower() == runtime["environment_id"].lower()
+                and env["publicNetworkAccess"] == "Disabled" and env["vnetConfiguration"]["internal"] is True
+                and env["defaultDomain"] == runtime["environment_domain"]
+                and ingress["fqdn"] == f"{manifest['run']}-transport.{env['defaultDomain']}",
+                "the employee stream no longer uses closed Standard v2 and internal Container Apps")
     customer = guid(workspace["properties"]["customerId"])
     env_logs = environment["properties"]["appLogsConfiguration"]
     monitor = read_id("gateway_diagnostic", "2021-05-01-preview")["properties"]
@@ -113,6 +156,11 @@ def capture(manifest, deployed, *, fetch=az):
     require(origin == deployed["origin"], "APIM forwards to a different Container Apps origin")
     global_rules = diagnostic_set(manifest, ids["gateway"], fetch)
     api_rules = diagnostic_set(manifest, ids["api"], fetch)
+    if private:
+        diagnostic = api_rules.get("azuremonitor", {}).get("properties", {})
+        require(diagnostic.get("loggerId", "").lower() == (ids["gateway"] + "/loggers/azuremonitor").lower()
+                and diagnostic.get("sampling") == {"samplingType": "fixed", "percentage": 100},
+                "private transport must send every phase to its Azure Monitor logger")
     effective = []
     for _, item in sorted((global_rules | api_rules).items()):
         props = item["properties"]
@@ -132,6 +180,10 @@ def capture(manifest, deployed, *, fetch=az):
                  {"kind": "runtime", "resource_id": ids["app"]}],
         "effective_diagnostic_ids": [row["id"] for row in effective],
     }
+    if private:
+        route["hops"].insert(0, {"kind": "application_gateway", "resource_id": ids["edge"]})
+        route["edge"] = {"listener_id": f"{ids['edge']}/httpListeners/{LISTENER}",
+                         "listener_host": private["listener_host"], "waf_id": ids["waf"]}
     row = route | {
         "source_ref": raw_policy["id"], "policy_scope": ids["operation"],
         "apim": {"id": gateway["id"], "sku": gateway["sku"], "properties": {
@@ -139,7 +191,22 @@ def capture(manifest, deployed, *, fetch=az):
         }},
         "effective_policy_xml": policy, "diagnostics": effective,
     }
-    return {"ids": ids, "workspace_customer_id": customer, "route": route, "row": row}
+    result = {"ids": ids, "workspace_customer_id": customer, "route": route, "row": row}
+    if private:
+        row.update(gateway=read_id("edge", "2025-07-01"), waf=read_id("waf"))
+        row["apim"]["properties"]["publicNetworkAccess"] = gateway["properties"]["publicNetworkAccess"]
+        # Keep the evidence packet confined to the fields used to verify the listener and upstream routing.
+        for key, fields in (
+            ("gateway", ("provisioningState", "sku", "globalConfiguration", "httpListeners",
+                         "requestRoutingRules", "backendHttpSettingsCollection", "backendAddressPools")),
+            ("waf", ("policySettings",)),
+        ):
+            resource = row[key]
+            row[key] = {"id": resource["id"], "properties": {field: resource["properties"][field] for field in fields}}
+        result["edge"] = {key: private[key] for key in (
+            "edge_id", "workspace_id", "listener_host", "gateway_private_ip", "run",
+        )}
+    return result
 
 
 def save_configuration(folder, manifest, readback, started):
@@ -168,7 +235,8 @@ def probe_ids(probe, manifest, ids, now):
     rpc = [probe[case]["request_id"] for case in ATTEMPTS]
     gateway = [guid(probe[case]["gateway_request_id"]) for case in ATTEMPTS]
     require(probe["run"] == manifest["run"] and probe["url"] == ids["url"] and probe["fixture_scope"] == "remote"
-            and probe["resource_metadata_verified"] is True and probe["direct_unauthenticated_status"] == 403
+            and probe["resource_metadata_verified"] is True
+            and (probe.get("edge_marked") is True if "edge" in ids else probe.get("direct_unauthenticated_status") == 403)
             and timedelta() < end - start <= timedelta(hours=1) and timedelta() <= now - end <= timedelta(hours=4)
             and len(set(gateway)) == len(set(rpc)) == 3 and all(re.fullmatch(r"[0-9a-f]{32}", key) for key in rpc),
             "probe receipt is not the approved stream and discovery test")
@@ -263,6 +331,8 @@ def finish(folder, manifest, recaptured, probe_file, timing_file, reviewed_timin
     config, config_sha = load_private(folder / "configuration.json")
     binding, binding_sha = load_private(folder / "configuration-binding.json")
     rows = poll_logs(manifest, recaptured, probe, attempts=polls)
+    if "edge" in recaptured:
+        rows["edge_access"] = collect_edge_access(manifest, recaptured["edge"], probe, attempts=polls)
     runtime_id, = {row["resource_id"].lower() for row in rows["runtime"]}
     path_binding = {
         "run": manifest["run"], "tenant_id": manifest["tenant_id"], "source_mode": "owner_projection",
@@ -270,6 +340,9 @@ def finish(folder, manifest, recaptured, probe_file, timing_file, reviewed_timin
         "app": manifest["run"] + "-transport", "runtime_app_id": recaptured["ids"]["app"],
         "runtime_log_resource_id": runtime_id, "url": recaptured["ids"]["url"], "gateway_url": recaptured["ids"]["url"],
     }
+    if "edge" in recaptured:
+        path_binding.update(gateway_url=recaptured["ids"]["gateway_url"],
+                            edge_backend_ipv4=recaptured["edge"]["gateway_private_ip"])
     attempt_folder = folder / f"logs-{uuid4().hex}"
     attempt_folder.mkdir(mode=0o700)
     for source, result in rows.items():
@@ -277,7 +350,8 @@ def finish(folder, manifest, recaptured, probe_file, timing_file, reviewed_timin
     source_hashes = {"probe": probe_sha, "timing": timing_sha, "configuration": config_sha,
                      "configuration_binding": binding_sha}
     source_hashes.update({source: digest(attempt_folder / f"{source}.json") for source in rows})
-    require(set(source_hashes) == set(INPUTS), "incomplete path evidence hash set")
+    expected_sources = {*INPUTS, "edge_access"} if "edge" in recaptured else set(INPUTS)
+    require(set(source_hashes) == expected_sources, "incomplete path evidence hash set")
     path_binding["source_sha256"] = source_hashes
     checkpoint_once(attempt_folder / "path-binding.json", path_binding)
     verified = verify_path(path_binding, rows | {"probe": probe, "timing": timing, "configuration": config,
@@ -296,6 +370,7 @@ def main():
     parser.add_argument("--probe", type=Path)
     parser.add_argument("--timing-targets", type=Path)
     parser.add_argument("--reviewed-timing-sha256")
+    parser.add_argument("--private-edge", action="store_true")
     parser.add_argument("--polls", type=int, default=5)
     args = parser.parse_args()
     if not re.fullmatch(r"eg-[a-f0-9]{12}", args.run) or not 1 <= args.polls <= 12:
@@ -309,10 +384,19 @@ def main():
             binding, _ = load_private(directory / "binding.json")
             require(binding["run"] == args.run and not (directory / "cleanup.json").exists(),
                     "run is outside its approved live scope")
-            cost_check(directory, binding)
+            private = private_binding(directory, binding) if args.private_edge else None
+            if private:
+                cost_check(directory, binding, EDGE_PROFILE)
+                stage = EDGE_TRANSPORT_STAGE
+            else:
+                cost_check(directory, binding)
+                stage = TRANSPORT_STAGE
             cloud_preflight(binding)
             started = utc()
-            readback = capture(binding, outputs(directory, TRANSPORT_STAGE)["transport"])
+            if private and args.phase == "logs":
+                require(timestamp(binding["expires_at"]) - started > timedelta(seconds=30 * args.polls + 120),
+                        "the lease does not leave enough time to collect private logs and start teardown")
+            readback = capture(binding, outputs(directory, stage)["transport"], private=private)
             if args.phase == "configuration":
                 args.out.mkdir(mode=0o700)
                 save_configuration(args.out, binding, readback, started)

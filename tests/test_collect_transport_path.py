@@ -1,4 +1,5 @@
 from copy import deepcopy
+import json
 from datetime import timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -10,6 +11,8 @@ from uuid import uuid4
 import collect_transport_path as collector
 from scenario import checkpoint_once, digest, run_tags, utc
 from test_verify_sse_path import SAFE_XML
+import test_verify_sse_path
+from transport import marked_stream_path
 import test_verify_transport_path
 
 
@@ -149,3 +152,85 @@ class CollectorTest(TestCase):
         rows["gateway"].append(rows["gateway"][0])
         with self.assertRaisesRegex(ValueError, "ambiguous"):
             collector.poll_logs(self.manifest, readback, probe, attempts=1, fetch=query)
+
+    def test_collects_private_waf_apim_and_container_app_evidence(self):
+        source = test_verify_sse_path.VerifySsePathTest()
+        source.setUp()
+        old_gateway = source.sse_observation["gateway"]
+        old_waf = source.sse_observation["waf"]
+        gateway_id = self.ids["gateway"].replace("-apim", "-network-apim")
+        edge_id = gateway_id.split("/providers/", 1)[0] + "/providers/Microsoft.Network/applicationGateways/employee"
+        waf_id = edge_id.replace("/applicationGateways/", "/ApplicationGatewayWebApplicationFirewallPolicies/")
+        workspace_id = self.ids["workspace"].replace("rg-eg-123456789abc", "approved-workspaces")
+        environment_id = self.ids["environment"].replace("-apps", "-stream-apps")
+        integration_id = gateway_id.split("/providers/", 1)[0] + "/providers/Microsoft.Network/virtualNetworks/lab/subnets/integration"
+        private = {"run": self.manifest["run"], "listener_host": "employee.example.com",
+                   "edge_id": edge_id, "waf_id": waf_id, "workspace_id": workspace_id,
+                   "gateway_private_ip": "10.40.2.4", "runtime": {
+                       "integration_id": integration_id, "environment_id": environment_id,
+                       "environment_domain": "synthetic-env.eastus.azurecontainerapps.io",
+                   }}
+        ids = collector.targets(self.manifest, private)
+        replacement = {self.ids[key]: ids[key] for key in ("gateway_diagnostic", "environment", "workspace", "gateway")}
+        replacement["/diagnostics/applicationinsights"] = "/diagnostics/azuremonitor"
+        arm = json.dumps(self.arm)
+        for old, new in replacement.items():
+            arm = arm.replace(old, new)
+        self.arm = json.loads(arm)
+        gateway = self.arm[gateway_id]
+        gateway["sku"] = {"name": "StandardV2", "capacity": 1}
+        gateway["properties"].update(gatewayUrl=ids["gateway_url"].removesuffix("/transport/mcp"),
+                                     publicNetworkAccess="Disabled", virtualNetworkType="External",
+                                     virtualNetworkConfiguration={"subnetResourceId": integration_id})
+        self.arm[environment_id]["properties"].update(publicNetworkAccess="Disabled", vnetConfiguration={"internal": True},
+                                                      defaultDomain=private["runtime"]["environment_domain"])
+        self.arm[workspace_id].pop("tags")
+        diagnostic = self.arm[ids["api"] + "/diagnostics"]["value"][0]
+        diagnostic["name"] = "azuremonitor"
+        diagnostic["properties"].update(loggerId=gateway_id + "/loggers/azuremonitor",
+                                        sampling={"samplingType": "fixed", "percentage": 100})
+        listener = source.sse_route["edge"]["listener_id"]
+        readback = json.dumps({edge_id: old_gateway, waf_id: old_waf})
+        for old, new in ((listener, edge_id + "/httpListeners/" + collector.LISTENER),
+                         (old_gateway["id"], edge_id), (old_waf["id"], waf_id),
+                         ("platform-apim.azure-api.net", urlsplit(ids["gateway_url"]).hostname)):
+            readback = readback.replace(old, new)
+        self.arm.update(json.loads(readback))
+        deployed = self.deployed | {"gateway_id": gateway_id, "api_id": ids["api"], "url": ids["url"]}
+
+        def capture():
+            return collector.capture(self.manifest, deployed, private=private, fetch=self.arm_get)
+
+        captured = capture()
+        sample = test_verify_transport_path.TransportPathTest()
+        sample.setUp()
+        sample.enable_edge_projection()
+        records = sample.records
+        probe = records["probe"] | {"run": self.manifest["run"], "url": ids["url"], "resource_metadata_verified": True}
+        collector.probe_ids(probe, self.manifest, ids, utc())
+        for case, gateway_row, runtime_row, edge_row in zip(
+            collector.ATTEMPTS, records["gateway"], records["runtime"], records["edge_access"],
+        ):
+            uri = marked_stream_path("/transport/mcp", probe[case]["request_id"])
+            gateway_row.update(resource_id=gateway_id, api_id="transport", url=ids["gateway_url"].removesuffix("/transport/mcp") + uri)
+            runtime_row.update(resource_id=environment_id, app=self.app)
+            edge_row.update(uri=uri, resource_id=edge_id, listener=collector.LISTENER, waf_policy_id=waf_id)
+        with TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            observed = utc() - timedelta(minutes=1)
+            with patch.object(collector, "utc", return_value=observed):
+                collector.save_configuration(folder, self.manifest, captured, observed - timedelta(seconds=2))
+            probe_file, timing_file = folder / "probe.json", folder / "timing.json"
+            checkpoint_once(probe_file, probe)
+            checkpoint_once(timing_file, records["timing"])
+            logging = {name: records[name] for name in ("gateway", "runtime")}
+            with (patch.object(collector, "poll_logs", return_value=logging),
+                  patch.object(collector, "collect_edge_access", return_value=records["edge_access"]) as waf):
+                receipt = collector.finish(folder, self.manifest, captured, probe_file, timing_file, digest(timing_file), 2)
+            self.assertEqual(waf.call_args.args[1]["workspace_id"], workspace_id)
+            result, _ = collector.load_private(receipt)
+            self.assertTrue(result["private_edge_verified_in_packet"])
+            self.assertIn("edge_access", result["source_sha256"])
+        gateway["properties"]["publicNetworkAccess"] = "Enabled"
+        with self.assertRaisesRegex(ValueError, "closed Standard v2"):
+            capture()
