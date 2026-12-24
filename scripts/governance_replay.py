@@ -239,8 +239,11 @@ def catalog_access(run, work, promotion, *, submission_started=None):
 
     metadata, = promotion_metadata(promotion)["assets"].values()
     visible = {key: metadata[key] for key in ("endpoint", "owner", "support")}
+    directory_online = True
 
     def lookup(token):
+        if not directory_online:
+            return 503, {}
         try:
             discover.verify("Bearer " + token)
         except (Unauthorized, Forbidden):
@@ -267,7 +270,8 @@ def catalog_access(run, work, promotion, *, submission_started=None):
         return row["record"], row["request_id"]
 
     runtime = catalog_app(invoke.verify, local_read, verify_gateway=forward.verify)
-    if lookup(reader_token) != (200, visible) or lookup(excluded_token) != (403, {}):
+    discovery_status, discovered = lookup(reader_token)
+    if (discovery_status, discovered) != (200, visible) or lookup(excluded_token) != (403, {}):
         raise ValueError("fixture catalog visibility did not follow the reader grant")
     wrong_audience = request(runtime, "/mcp", reader_token, payload=READ, gateway=gateway_token)
     missing_scope = request(runtime, "/mcp", runtime_read_only, payload=READ, gateway=gateway_token)
@@ -297,6 +301,27 @@ def catalog_access(run, work, promotion, *, submission_started=None):
             "records_outcome": decision[0], "elapsed_ns": call_finished - submission_started,
             "request_duration_ns": call_finished - call_started,
         }
+        directory_online = False
+        discovery_status, _ = lookup(reader_token)
+        # The fixture translates the previously discovered consumer URL to the same local runtime.
+        if discovery_status != 503 or discovered["endpoint"] != route["endpoint"]:
+            raise ValueError("the inventory outage did not preserve the known route")
+        denied_before = len(downstream_attempts)
+        denied, _ = request(runtime, "/mcp", runtime_read_only, payload=READ, gateway=gateway_token)
+        denied_after = len(downstream_attempts)
+        replay_id = str(uuid4())
+        allowed, replay = request(runtime, "/mcp", runtime_allowed, payload=READ | {"id": replay_id}, gateway=gateway_token)
+        if (denied != 403 or denied_after != denied_before or allowed != 200 or replay["id"] != replay_id
+                or replay["result"].get("isError") or ledger.counts() != {"attempted": 2, "completed": 2}
+                or len(set(downstream_attempts)) != 2):
+            raise ValueError("the known route did not retain runtime authorization during the catalog outage")
+        with ledger.transaction() as database:
+            row = database.execute("SELECT outcome FROM decisions WHERE request_id = ?", (downstream_attempts[-1],)).fetchone()
+        if row != ("allow",):
+            raise ValueError("the known route did not produce a matching Records allow during the catalog outage")
+        receipt["catalog_outage"] = {"discovery_http": discovery_status, "known_route_invoke_http": allowed,
+                                     "catalog_only_invoke_http": denied, "denied_backend_invocations": denied_after - denied_before,
+                                     "fresh_records_request_id": downstream_attempts[-1]}
     return receipt
 
 
@@ -346,6 +371,13 @@ def verify_team_submission(promotion, reviewed_promotion, folder, reviewed_rehea
                 or type(elapsed) is not int or type(duration) is not int or not 0 < duration <= elapsed):
             raise ValueError("invalid first protected call timing or correlation evidence")
         result["first_protected_call"] = call
+    if plan.get("catalog_outage_required") is True:
+        outage = access["catalog_outage"]
+        if (outage["discovery_http"] != 503 or outage["known_route_invoke_http"] != 200
+                or outage["catalog_only_invoke_http"] != 403 or outage["denied_backend_invocations"] != 0
+                or guid(outage["fresh_records_request_id"]) == guid(access["first_protected_call"]["records_request_id"])):
+            raise ValueError("catalog outage evidence does not prove a fresh protected invocation")
+        result["catalog_outage"] = outage
     return result
 
 
@@ -402,6 +434,7 @@ def main(argv):
                                        updated_policy_sha256=guard_policy.sha256(updated),
                                        catalog_access_fixture=True,
                                        first_protected_call_required=bool(submission),
+                                       catalog_outage_required=bool(submission),
                                        retirement_sha256=publish.digest(retirement),
                                        mcp_handoff_sha256=publish.digest(handoff), **submission)
 

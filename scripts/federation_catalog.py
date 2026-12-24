@@ -100,10 +100,20 @@ def catalog_verify(manifest, plan, fetch=az):
             "expires_at": plan["expires_at"], "registration_readback": True}
 
 
+def inventory_fingerprint(assets):
+    rows = indexed_assets(assets)
+    normalized = [rows[key] | {"deployments": sorted(rows[key].get("deployments", []), key=lambda row: row["id"].lower())}
+                  for key in sorted(rows)]
+    return document_hash(normalized)
+
+
 def publish(manifest, plan, checkpoint, *, fetch=az, writer=request):
     verify_sources(plan, fetch)
     workspace = plan["workspace"]
     before = inventory(manifest, fetch, details=True)
+    expected_inventory = plan.get("inventory_baseline_sha256")
+    if expected_inventory is not None and inventory_fingerprint(before) != expected_inventory:
+        raise ValueError("API Center inventory changed after registration review; reconcile before publication")
     if set(plan["entries"]) & {asset["key"] for asset in before}:
         raise ValueError("registration assets already exist; reconcile ownership and verify instead")
     environments = {row["name"].lower() for row in pages(manifest, workspace + "/environments", fetch)}
@@ -122,6 +132,8 @@ def publish(manifest, plan, checkpoint, *, fetch=az, writer=request):
             raise ValueError("a source lease expired before registration finished")
         writer(manifest, "put", resource, {"properties": props})
 
+    if expected_inventory is not None and inventory_fingerprint(inventory(manifest, fetch, details=True)) != expected_inventory:
+        raise ValueError("API Center inventory changed during preflight; reconcile before publication")
     checkpoint()
     for field in METADATA:
         if field.casefold() not in schemas:
@@ -145,9 +157,12 @@ def publish(manifest, plan, checkpoint, *, fetch=az, writer=request):
             "environmentId": environment.removeprefix(plan["root"]), "definitionId": definition.removeprefix(plan["root"]),
         })
     after = inventory(manifest, fetch, details=True)
-    if [asset for asset in after if asset["key"] not in plan["entries"]] != before:
+    if inventory_fingerprint([asset for asset in after if asset["key"] not in plan["entries"]]) != inventory_fingerprint(before):
         raise ValueError("unrelated API Center inventory changed during registration")
-    return catalog_verify(manifest, plan, fetch)
+    result = catalog_verify(manifest, plan, fetch)
+    if expected_inventory is not None:
+        result["inventory_baseline_sha256"] = expected_inventory
+    return result
 
 
 def plan_withdrawal(manifest, registration, registration_sha, side, fetch=az):
@@ -383,10 +398,16 @@ def main():
                 "pair_sha256": pair_hash, "owners_sha256": owners_hash}
             if args.action == "plan":
                 verify_sources(plan)
+                plan["inventory_baseline_sha256"] = inventory_fingerprint(inventory(manifest, details=True))
                 checkpoint_once(args.out, plan)
                 print(sha256(args.out.read_bytes()).hexdigest())
                 return
             approved, digest = load_private(args.reviewed_plan) if args.reviewed_plan else (None, None)
+            if approved is not None and "inventory_baseline_sha256" in approved:
+                baseline_sha = approved["inventory_baseline_sha256"]
+                if not HEX_DIGEST.fullmatch(baseline_sha):
+                    raise ValueError("reviewed registration plan has an invalid catalog inventory digest")
+                plan["inventory_baseline_sha256"] = baseline_sha
             if approved != plan or digest != args.plan_sha256:
                 raise ValueError("exact reviewed registration plan and digest are required")
             if args.action == "plan-withdraw":

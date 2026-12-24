@@ -66,6 +66,29 @@ class FederationCatalogTest(unittest.TestCase):
             self.assertEqual(payload["properties"]["server"]["runtimeUri"], [self.plan["entries"][owner]["endpoint"]])
             self.assertNotIn("azurecontainerapps.io", str(payload))
 
+    def test_publication_waits_for_catalog_recovery_and_the_reviewed_baseline(self):
+        before = [{"key": "unrelated", "endpoints": ["https://approved.example.com/tools"]}]
+        changed = [before[0] | {"endpoints": ["https://changed.example.com/tools"]}]
+        after = before + [{"key": key} for key in self.plan["entries"]]
+        plan = self.plan | {"inventory_baseline_sha256": catalog.inventory_fingerprint(before)}
+        writer, checkpoint = Mock(), Mock()
+        with patch.object(catalog, "verify_sources"), patch.object(catalog, "pages", return_value=[]), \
+                patch.object(catalog, "inventory", side_effect=[ConnectionError("catalog offline"), changed,
+                                                                 before, changed, before, before, after]), \
+                patch.object(catalog, "catalog_verify", return_value={"registration_readback": True}):
+            with self.assertRaisesRegex(ConnectionError, "catalog offline"):
+                catalog.publish(self.manifest, plan, checkpoint, writer=writer)
+            with self.assertRaisesRegex(ValueError, "reconcile before publication"):
+                catalog.publish(self.manifest, plan, checkpoint, writer=writer)
+            with self.assertRaisesRegex(ValueError, "changed during preflight"):
+                catalog.publish(self.manifest, plan, checkpoint, writer=writer)
+            checkpoint.assert_not_called()
+            writer.assert_not_called()
+            receipt = catalog.publish(self.manifest, plan, checkpoint, writer=writer)
+            self.assertEqual(receipt["inventory_baseline_sha256"], plan["inventory_baseline_sha256"])
+        checkpoint.assert_called_once()
+        self.assertEqual(sum("/deployments/" in call.args[2] for call in writer.call_args_list), 2)
+
     def test_offline_retirement_links_two_sources_and_preserves_the_other_gateway(self):
         from federation_review import verify_catalog_retirement
 

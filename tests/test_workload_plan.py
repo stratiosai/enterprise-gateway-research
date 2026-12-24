@@ -424,6 +424,10 @@ class WorkloadPlanTest(unittest.TestCase):
         measured = proof["first_protected_call"]
         self.assertEqual((measured["scope"], measured["records_outcome"]), ("local_rehearsal", "allow"))
         self.assertGreaterEqual(measured["elapsed_ns"], measured["request_duration_ns"])
+        outage = proof["catalog_outage"]
+        self.assertEqual((outage["discovery_http"], outage["known_route_invoke_http"], outage["catalog_only_invoke_http"]),
+                         (503, 200, 403))
+        self.assertNotEqual(outage["fresh_records_request_id"], measured["records_request_id"])
 
         other = publisher.proposal(publisher.load(manifest), approved_registry | {"review_note": "another approval"})
         with self.assertRaisesRegex(ValueError, "different team submission"):

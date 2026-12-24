@@ -100,6 +100,12 @@ Use a saved catalog observation review for `catalog_review.json`. The discovery 
 
 The verifier requires the same reader to discover the advertised endpoint and then make two distinct calls in order. The catalog-only probe must receive HTTP 403 with zero backend arrivals. The authorized probe must receive HTTP 200 through the discovered API with one backend result. The Service Desk fixture passed this offline join. Live portal evidence, client credential grants and hosted gateway results still need independent source review.
 
+### Exercise a catalog outage
+
+Service Desk rehearsal `eg-ffe7fa490038` simulated discovery returning HTTP 503 after the client learned the approved URL. The previously authorized client reused that URL and received HTTP 200 with a fresh Records decision. A catalog-only credential still received HTTP 403 and caused zero backend arrivals. New team rehearsal receipts carry these checks separately from the initial authorized call.
+
+New federated registration plans pin the scoped catalog inventory digest. Apply checks the current inventory against that digest before preparation and immediately before recording the publication attempt. An unavailable or changed inventory stops the preflight before writes. Reconcile a changed baseline with a new reviewed plan. If a publication attempt already started, use readback to establish what changed before preparing another write. The offline test verified that publication resumed only after the catalog again matched the reviewed inventory. Live outage timing and the hosted client path still need their own evidence.
+
 ## Rehearse deployment readback and withdrawal
 
 Use a fresh, disposable Free catalog under the checked budget. This fixture writes three metadata schemas, one test environment and one asset. It creates and verifies two successive version and definition references and withdraws each deployment. The URL uses the reserved `.invalid` domain. The fixture never contacts it. It preserves the catalog's original sample and checks that it can no longer see each deployment after withdrawal.
