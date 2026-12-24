@@ -177,7 +177,7 @@ def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=["diff", "plan", "plan-release", "verify", "verify-observation",
-                                            "snapshot", "verify-withdrawal"])
+                                            "snapshot", "verify-withdrawal", "reconcile"])
     parser.add_argument("--run")
     parser.add_argument("--plan", type=Path)
     parser.add_argument("--intent", type=Path)
@@ -190,6 +190,7 @@ def main():
         parser.add_argument(f"--{name}", type=Path)
     parser.add_argument("--reviewed-handoff-sha256")
     parser.add_argument("--reviewed-policy-publication-sha256")
+    parser.add_argument("--batch", type=Path)
     parser.add_argument("--observation", type=Path)
     parser.add_argument("--observation-sha256")
     parser.add_argument("--observation-out", type=Path)
@@ -200,6 +201,31 @@ def main():
     try:
         if args.command in {"diff", "plan", "plan-release", "verify", "verify-observation"} and not args.plan:
             raise ValueError("this catalog command requires --plan")
+        if args.command == "reconcile":
+            from catalog_reconcile import observe, replay
+            from catalog_release import MAX_OBSERVATION_BYTES, document_hash
+
+            if not all((args.binding, args.batch, args.reviewed_sha256, args.out)):
+                raise ValueError("reconcile requires the run binding, reviewed batch and receipt output")
+            if bool(args.observation) == bool(args.observation_out):
+                raise ValueError("supply exactly one observation input or output")
+            manifest = unique_json(bounded_file(args.binding, 2 * 1024 * 1024, private=True))
+            batch = unique_json(bounded_file(args.batch, 4 * 1024 * 1024, private=True))
+            if document_hash(batch) != args.reviewed_sha256:
+                raise ValueError("release batch differs from the reviewed digest")
+            if args.observation:
+                raw = bounded_file(args.observation, MAX_OBSERVATION_BYTES, private=True)
+                if sha256(raw).hexdigest() != args.observation_sha256:
+                    raise ValueError("observation differs from the reviewed file digest")
+                report = replay(manifest, batch, unique_json(raw)) | {"observation_sha256": sha256(raw).hexdigest()}
+            else:
+                report, observation = observe(manifest, batch)
+                checkpoint_once(args.observation_out, observation)
+                report |= {"observation_sha256": sha256(args.observation_out.read_bytes()).hexdigest()}
+            checkpoint_once(args.out, report)
+            print(json.dumps({"receipt": str(args.out), "findings": len(report["findings"]),
+                              "catalog_writes_performed": False}))
+            return 2 if report["findings"] else 0
         if args.command == "verify-withdrawal":
             if not all((args.intent, args.reviewed_sha256, args.before, args.after, args.workspace_id, args.out)):
                 raise ValueError("verify-withdrawal requires intent, reviewed digest, snapshots, workspace and output")

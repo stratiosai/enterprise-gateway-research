@@ -5,6 +5,7 @@ from hashlib import sha256
 import json
 import re
 from urllib.parse import urlsplit
+from xml.etree.ElementTree import ParseError
 
 from catalog import API, ARM, advertised, expected_routes, inventory
 from lab_cost import timestamp
@@ -21,6 +22,10 @@ APIM_ROUTE = re.compile(
     r"/providers/Microsoft\.ApiManagement/service/[a-z0-9-]{1,50}/apis/[a-z0-9_-]{1,80}",
     re.IGNORECASE,
 )
+
+
+class UnmatchedCatalogRead(ValueError):
+    """A saved observation does not contain the required control-plane read."""
 
 
 def document_hash(value):
@@ -136,7 +141,7 @@ def arm_get(scope, resource, version, fetch, **params):
     return item["properties"]
 
 
-def verify_source(scope, reviewed, fetch):
+def verify_source(scope, reviewed, fetch, *, refuse_hold=False):
     source = reviewed["apim_api_id"]
     props = arm_get(scope, source, APIM_API, fetch)
     # Both spellings appear in the ARM contract. If both are returned they must agree.
@@ -152,6 +157,15 @@ def verify_source(scope, reviewed, fetch):
     policy = arm_get(scope, source + "/policies/policy", APIM_API, fetch, format="rawxml")
     if policy["format"] != "rawxml" or sha256(policy["value"].encode()).hexdigest() != reviewed["policy_sha256"]:
         raise ValueError("APIM policy differs from the reviewed raw policy digest")
+    if refuse_hold:
+        from guard_policy import block, policy as parse_policy
+
+        try:
+            parsed = parse_policy(policy["value"])
+        except ParseError as error:
+            raise ValueError("invalid APIM policy XML") from error
+        if any(block(node) for node in parsed.iter("return-response")):
+            raise ValueError("catalog source is under an active gateway hold")
     return props["apiRevision"]
 
 
@@ -266,7 +280,7 @@ def replay_reads(observation):
     def replay(scope, *args):
         record = next(pending, exhausted)
         if not isinstance(record, dict) or record["scope"] != observation_scope(scope) or record["request"] != list(args):
-            raise ValueError("saved control-plane read differs from the required scoped request")
+            raise UnmatchedCatalogRead("saved control-plane read differs from the required scoped request")
         return record["response"]
 
     yield replay
