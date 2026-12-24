@@ -9,7 +9,8 @@ from azure.core.exceptions import ResourceExistsError, ResourceNotFoundError
 from azure.data.tables import TableTransactionError, UpdateMode
 
 from services.records.approved_write import (
-    AlreadyCommitted, ApprovalDenied, WritePolicyUnavailable, identifier, validate_policy_lease, verify_approver,
+    AlreadyCommitted, ApprovalDenied, AuditQueueFull, WriteAuditEvent, WritePolicyUnavailable, identifier,
+    validate_audit_queue_limit, validate_policy_lease, verify_approver,
 )
 
 POLICY_FIELDS = {"PolicyRevision", "PolicyExpiresAt", "AllowWrites"}
@@ -20,13 +21,15 @@ class WriteContention(RuntimeError):
 
 
 class TableApprovalStore:
-    def __init__(self, client, run, clock=time.time, *, require_write_policy=False):
+    def __init__(self, client, run, clock=time.time, *, require_write_policy=False, audit_queue_limit=None):
         if not re.fullmatch(r"eg-[a-f0-9]{12}", run):
             raise ValueError("expected a disposable run partition")
         self.client = client
         self.run = run
         self.clock = clock
         self.require_write_policy = require_write_policy
+        validate_audit_queue_limit(audit_queue_limit)
+        self.audit_queue_limit = audit_queue_limit
 
     def entity(self, key, **fields):
         return {"PartitionKey": self.run, "RowKey": key, **fields}
@@ -41,10 +44,26 @@ class TableApprovalStore:
 
     def initialize(self):
         """Seed the synthetic row once without resetting a previously initialized run."""
+        record = self.entity("record", Status="unreviewed", Commits=0)
+        if self.audit_queue_limit is not None:
+            record.update(AuditQueueLimit=self.audit_queue_limit, AuditDelivered=0)
         try:
-            self.client.create_entity(self.entity("record", Status="unreviewed", Commits=0))
+            self.client.create_entity(record)
         except ResourceExistsError:
-            self.client.get_entity(self.run, "record")
+            self.audit_delivery_cursor(self.client.get_entity(self.run, "record"))
+
+    def audit_delivery_cursor(self, record):
+        if record.get("AuditQueueLimit") != self.audit_queue_limit:
+            raise ValueError("audit queue limit differs from the stored configuration")
+        if self.audit_queue_limit is None:
+            if "AuditDelivered" in record:
+                raise ValueError("audit delivery cursor has no queue configuration")
+            return None
+        cursor = record.get("AuditDelivered")
+        if (type(record["AuditQueueLimit"]) is not int or type(cursor) is not int or cursor < 0
+                or not 0 <= record["Commits"] - cursor <= self.audit_queue_limit):
+            raise ValueError("invalid audit delivery cursor")
+        return cursor
 
     def approve(self, intent, approver, lifetime):
         verify_approver(intent, approver, lifetime)
@@ -97,6 +116,7 @@ class TableApprovalStore:
             committed = self.find(commit_key)
             now = self.clock()
             self.check_write_policy(record, now)
+            delivered = self.audit_delivery_cursor(record)
             if committed:
                 if committed["Nonce"] != nonce:
                     raise AlreadyCommitted("this business operation has already committed")
@@ -110,12 +130,18 @@ class TableApprovalStore:
                         raise AlreadyCommitted("this business operation has already committed")
                     return committed["ReceiptId"]
                 raise ApprovalDenied("approval expired before execution")
+            sequence = record["Commits"] + 1
+            if delivered is not None and sequence - delivered > self.audit_queue_limit:
+                raise AuditQueueFull("the durable write audit queue is full")
             receipt = str(uuid4())
             actions = [
                 ("create", self.entity(commit_key, Nonce=nonce, ReceiptId=receipt, CommittedAt=float(now))),
-                ("update", self.entity("record", Status=intent.status, Commits=record["Commits"] + 1),
+                ("update", self.entity("record", Status=intent.status, Commits=sequence),
                  {"mode": UpdateMode.MERGE, "etag": etag, "match_condition": MatchConditions.IfNotModified}),
             ]
+            if delivered is not None:
+                actions.append(("create", self.entity(f"audit-{sequence}", ReceiptId=receipt, OperationId=intent.operation_id,
+                                                      Action=intent.action, CommittedAt=float(now))))
             try:
                 self.client.submit_transaction(actions)
             except TableTransactionError as error:
@@ -124,6 +150,44 @@ class TableApprovalStore:
             else:
                 return receipt
         raise WriteContention("retry the same approved operation")
+
+    def deliver_pending_audit(self, send):
+        """Drain the pending snapshot. The sink must deduplicate by receipt ID."""
+        if self.audit_queue_limit is None:
+            raise ValueError("write audit outbox is disabled")
+        record = self.client.get_entity(self.run, "record")
+        cursor = self.audit_delivery_cursor(record)
+        count = 0
+        for sequence in range(cursor + 1, record["Commits"] + 1):
+            record = self.client.get_entity(self.run, "record")
+            current = self.audit_delivery_cursor(record)
+            if current >= sequence:
+                continue
+            if current != sequence - 1:
+                raise ValueError("audit delivery cannot skip a pending event")
+            entity = self.find(f"audit-{sequence}")
+            if entity is None:
+                raise WriteContention("audit delivery changed concurrently or its event is missing")
+            record_tag, event_tag = record.metadata.get("etag"), entity.metadata.get("etag")
+            if not record_tag or not event_tag or "*" in (record_tag, event_tag):
+                raise ValueError("audit delivery entity versions are unavailable")
+            event = WriteAuditEvent(entity["ReceiptId"], entity["OperationId"], entity["Action"], entity["CommittedAt"])
+            if send(event) != event.receipt_id:
+                raise ValueError("audit sink acknowledgement differs from the sent receipt")
+            actions = [
+                ("update", self.entity("record", AuditDelivered=sequence),
+                 {"mode": UpdateMode.MERGE, "etag": record_tag, "match_condition": MatchConditions.IfNotModified}),
+                ("delete", self.entity(f"audit-{sequence}"),
+                 {"etag": event_tag, "match_condition": MatchConditions.IfNotModified}),
+            ]
+            try:
+                self.client.submit_transaction(actions)
+            except TableTransactionError as error:
+                if error.status_code not in (404, 409, 412):
+                    raise
+                raise WriteContention("audit acknowledgement changed concurrently, retry delivery") from error
+            count += 1
+        return count
 
     def evidence(self):
         row = self.client.get_entity(self.run, "record")

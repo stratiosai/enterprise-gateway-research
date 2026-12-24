@@ -14,10 +14,12 @@ from uuid import uuid4
 
 from azure.core import MatchConditions
 from azure.core.credentials import AzureNamedKeyCredential
-from azure.core.exceptions import AzureError
+from azure.core.exceptions import AzureError, ResourceExistsError
 from azure.data.tables import TableClient, TableTransactionError
 
-from services.records.approved_write import ACTION, DESTINATION, AlreadyCommitted, ApprovalDenied, Intent, WritePolicyUnavailable
+from services.records.approved_write import (
+    ACTION, DESTINATION, AlreadyCommitted, ApprovalDenied, AuditQueueFull, Intent, WritePolicyUnavailable,
+)
 from services.records.table_write import TableApprovalStore, WriteContention
 
 
@@ -172,14 +174,98 @@ def verify_policy_change_blocks_commit(primary, peer):
             "expired_policy_refused_receipt": True, "restored_commits": 1}
 
 
+def sink_delivery(client, run, event):
+    row = {"PartitionKey": run, "RowKey": event.receipt_id, "OperationId": event.operation_id,
+           "Action": event.action, "CommittedAt": event.committed_at}
+    try:
+        client.create_entity(row)
+    except ResourceExistsError:
+        existing = client.get_entity(run, event.receipt_id)
+        if any(existing[key] != value for key, value in row.items()):
+            raise RuntimeError("audit receipt ID was reused for a different event")
+    return event.receipt_id
+
+
+def expect_audit_queue_full(store, approved):
+    try:
+        store.execute(*approved)
+    except AuditQueueFull:
+        if store.evidence() == {"commits": 2, "record_status": "ready"}:
+            return
+    raise RuntimeError("shared audit saturation did not stop the new write")
+
+
+def prepare_audit_recovery(primary, peer, sink):
+    run = "eg-" + uuid4().hex[:12]
+    writer = TableApprovalStore(primary, run, audit_queue_limit=2)
+    reader = TableApprovalStore(peer, run, audit_queue_limit=2)
+    writer.initialize()
+    subject, caller, approver = (str(uuid4()) for _ in range(3))
+    intents = [Intent(subject, caller, str(uuid4()), ACTION, DESTINATION, status)
+               for status in ("reviewed", "ready", "reviewed")]
+    approvals = [(intent, writer.approve(intent, approver, 60)) for intent in intents]
+
+    # A pre-existing audit sequence forces the real Table transaction to reject its final insert.
+    peer.create_entity(reader.entity("audit-1", Fixture="collision"))
+    try:
+        writer.execute(*approvals[0])
+    except WriteContention:
+        if writer.committed_receipt(intents[0].operation_id) is not None or writer.evidence() != {
+                "commits": 0, "record_status": "unreviewed"}:
+            raise RuntimeError("a failed audit insertion left a partial write")
+    else:
+        raise RuntimeError("the audit collision did not refuse the entity group transaction")
+    peer.delete_entity(run, "audit-1")
+    receipts = [writer.execute(*args) for args in approvals[:2]]
+    expect_audit_queue_full(reader, approvals[2])
+    if reader.execute(*approvals[0]) != receipts[0]:
+        raise RuntimeError("queue saturation changed a committed receipt")
+
+    def lose_ack(event):
+        sink_delivery(sink, run, event)
+        raise ConnectionError("synthetic audit acknowledgement lost")
+
+    try:
+        reader.deliver_pending_audit(lose_ack)
+    except ConnectionError:
+        pass
+    else:
+        raise RuntimeError("the sink acknowledgement loss was not exercised")
+    return run, approvals, receipts
+
+
+def verify_restarted_audit(source, sink, run, approvals, receipts):
+    reopened = TableApprovalStore(source, run, audit_queue_limit=2)
+    expect_audit_queue_full(reopened, approvals[2])
+
+    def send(event):
+        return sink_delivery(sink, run, event)
+
+    if reopened.deliver_pending_audit(send) != 2:
+        raise RuntimeError("the restarted outbox did not recover both pending events")
+    last_receipt = reopened.execute(*approvals[2])
+    if reopened.deliver_pending_audit(send) != 1 or reopened.deliver_pending_audit(send) != 0:
+        raise RuntimeError("the outbox did not drain exactly one newly admitted event")
+    results = sink.query_entities("PartitionKey eq @run", parameters={"run": run})
+    observed = {row["RowKey"]: (row["OperationId"], row["Action"]) for row in results}
+    expected = {receipt: (intent.operation_id, intent.action)
+                for receipt, (intent, _) in zip(receipts + [last_receipt], approvals, strict=True)}
+    if observed != expected or reopened.evidence() != {"commits": 3, "record_status": "reviewed"}:
+        raise RuntimeError("the idempotent sink does not match the committed operations")
+    return {"queue_limit": 2, "audit_collision_rolled_back": True, "lost_ack_recovered_after_restart": True,
+            "committed_writes": 3, "unique_delivered_events": len(observed), "pending_events": 0}
+
+
 def replay_azurite(binary, work, replay):
     settings = {"retry_total": 0, "connection_timeout": 3, "read_timeout": 3}
     with emulator(binary, work) as (endpoint, credential):
         with (
             TableClient(endpoint, "WriteFixture", credential=credential, **settings) as primary,
             TableClient(endpoint, "WriteFixture", credential=credential, **settings) as peer,
+            TableClient(endpoint, "WriteAuditSink", credential=credential, **settings) as sink,
         ):
             primary.create_table()
+            sink.create_table()
             run = "eg-" + uuid4().hex[:12]
 
             def stores(clock):
@@ -191,11 +277,15 @@ def replay_azurite(binary, work, replay):
             verify_conflict_rolls_back(primary)
             competing_run, operation, receipt = verify_competing_approvals(primary, peer)
             policy = verify_policy_change_blocks_commit(primary, peer)
+            audit_state = prepare_audit_recovery(primary, peer, sink)
     with emulator(binary, work) as (endpoint, credential):
-        with TableClient(endpoint, "WriteFixture", credential=credential, **settings) as reopened:
+        with (TableClient(endpoint, "WriteFixture", credential=credential, **settings) as reopened,
+              TableClient(endpoint, "WriteAuditSink", credential=credential, **settings) as sink):
             expected = {"commits": 1, "record_status": "reviewed"}
             if (TableApprovalStore(reopened, run).evidence() != expected
                     or TableApprovalStore(reopened, competing_run).committed_receipt(operation) != receipt):
                 raise RuntimeError("the emulator restart did not preserve the mutation and receipt")
+            audit = verify_restarted_audit(reopened, sink, *audit_state)
     return proof | {"table_version_conflict_rolled_back": True, "competing_approvals_committed_once": True,
-                    "emulator_restart_preserved_commit": True, "emulator_exited": True, "shared_write_policy": policy}
+                    "emulator_restart_preserved_commit": True, "emulator_exited": True, "shared_write_policy": policy,
+                    "shared_audit_outbox": audit}

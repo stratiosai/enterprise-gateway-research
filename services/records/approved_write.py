@@ -85,6 +85,11 @@ def validate_policy_lease(expected_revision, lifetime, allow_writes):
         raise ValueError("invalid write policy revision or lease")
 
 
+def validate_audit_queue_limit(limit):
+    if limit is not None and (type(limit) is not int or not 1 <= limit <= 1000):
+        raise ValueError("audit queue limit must be between 1 and 1000")
+
+
 @dataclass(frozen=True)
 class Intent:
     subject: str
@@ -120,8 +125,7 @@ class ApprovalStore:
         self.path = Path(path)
         self.clock = clock
         self.require_write_policy = require_write_policy
-        if audit_queue_limit is not None and (type(audit_queue_limit) is not int or not 1 <= audit_queue_limit <= 1000):
-            raise ValueError("audit queue limit must be between 1 and 1000")
+        validate_audit_queue_limit(audit_queue_limit)
         try:
             descriptor = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         except FileExistsError:
