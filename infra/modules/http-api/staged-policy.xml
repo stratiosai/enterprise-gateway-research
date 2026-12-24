@@ -1,0 +1,12 @@
+<policies>
+  <inbound>
+    <return-response>
+      <set-status code="403" reason="Route staged" />
+      <set-body>RouteStaged</set-body>
+    </return-response>
+    <base />
+  </inbound>
+  <backend><base /></backend>
+  <outbound><base /></outbound>
+  <on-error><base /></on-error>
+</policies>

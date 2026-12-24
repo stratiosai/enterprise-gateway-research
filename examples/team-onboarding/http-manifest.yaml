@@ -1,0 +1,51 @@
+# Synthetic Service Desk inputs for the staged HTTP API rehearsal.
+schema_version: 1
+service: service-desk
+owner: example-service-desk-team
+support_queue: service-desk-support
+grant_owner: service-desk-data-owner
+environment: sandbox
+gateway: federated
+lifecycle: preview
+routes:
+- name: status
+  kind: api
+  host: service-desk.internal.example.com
+  path: /service-desk-api
+  backend: service-desk-http
+  exposure: employee
+  transport: https-json
+  authorization:
+    mode: delegated
+    tenant: 1762a4b0-0feb-55cc-ace1-4581c92486ea
+    audience: 2679cb2d-765f-526a-aff2-df998871018b
+    clients:
+    - f2f41bd7-dd09-5c5a-b76a-e55ea2590d67
+    claim: ServiceDesk.Status.Read
+    downstream_audience: c1f5a1ff-a2a6-5395-b571-f4cc3ddcf6e7
+    backend_permission: read-status
+  operations:
+  - name: read-status
+    method: GET
+    path: /status
+residency:
+  processing:
+  - eastus
+  logs:
+  - eastus
+  fail_closed: true
+recovery:
+  rto_seconds: 900
+  rpo_seconds: 0
+budget:
+  monthly_usd: 50
+  requests_per_minute: 12
+  concurrency: 2
+audit:
+  destination: service-desk-lab-workspace
+  retention_days: 30
+  capture_bodies: false
+  capture_tokens: false
+suspension_contact: service-desk-on-call
+retirement_days: 30
+open_decisions: []

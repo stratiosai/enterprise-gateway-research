@@ -1,0 +1,61 @@
+# Synthetic Service Desk inputs for the staged HTTP API rehearsal.
+owners:
+  example-service-desk-team:
+    support_queue: service-desk-support
+    grant_owner: service-desk-data-owner
+    suspension_contact: service-desk-on-call
+    processing_regions:
+    - eastus
+    limits:
+      monthly_usd: 50
+      requests_per_minute: 12
+      concurrency: 2
+workspaces:
+  service-desk-lab-workspace:
+    owner: example-service-desk-team
+    region: eastus
+    max_retention_days: 30
+hosts:
+  service-desk.internal.example.com:
+    owner: example-service-desk-team
+    gateway: federated
+    exposure:
+    - employee
+    transports:
+    - https-json
+    apim_by_environment:
+      sandbox: /subscriptions/1762a4b0-0feb-55cc-ace1-4581c92486ea/resourceGroups/rg-team-sandbox/providers/Microsoft.ApiManagement/service/team-sandbox
+backends:
+  service-desk-http:
+    owner: example-service-desk-team
+    kind: api
+    regions:
+    - eastus
+    authorization:
+      mode: delegated
+      tenant: 1762a4b0-0feb-55cc-ace1-4581c92486ea
+      audience: 2679cb2d-765f-526a-aff2-df998871018b
+      clients:
+      - f2f41bd7-dd09-5c5a-b76a-e55ea2590d67
+      claim: ServiceDesk.Status.Read
+      downstream_audience: c1f5a1ff-a2a6-5395-b571-f4cc3ddcf6e7
+      backend_permission: read-status
+    operations:
+    - name: read-status
+      method: GET
+      path: /status
+    https_by_gateway:
+      ? /subscriptions/1762a4b0-0feb-55cc-ace1-4581c92486ea/resourcegroups/rg-team-sandbox/providers/microsoft.apimanagement/service/team-sandbox
+      : https://service-desk-origin.internal.example.com
+routes:
+- service: service-desk
+  name: tools
+  host: service-desk.internal.example.com
+  path: /service-desk/mcp
+http_api:
+  sandbox:
+    service-desk:
+      status:
+        api_name: service-desk-status
+        catalog_title: Service Desk status
+        policy_sha256: 0d7a48379555ac9465eecafa8f37391e523ff8ef508db877c3c24013e81f5abb

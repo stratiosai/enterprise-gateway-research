@@ -84,6 +84,11 @@ def validate_declaration(manifest):
             raise ValueError(f"{name}: downstream delegation requires a separate audience")
         if kind == "mcp" and auth["mode"] == "delegated" and "downstream_audience" not in auth:
             raise ValueError(f"{name}: declare the separate MCP downstream audience")
+        operations = route.get("operations")
+        if operations is not None and (kind not in {"api", "model"} or route["transport"] != "https-json"
+                or len({item["name"] for item in operations}) != len(operations)
+                or len({(item["method"], item["path"]) for item in operations}) != len(operations)):
+            raise ValueError(f"{name}: HTTP operations require unique names and method/path bindings")
         tools = route.get("tools", [])
         if len({tool["name"] for tool in tools}) != len(tools):
             raise ValueError(f"{name}: duplicate tool")
@@ -133,6 +138,8 @@ def promotion(manifest, registry):
                 raise ValueError(f"{route['name']}: placeholder identity")
         if auth != backend["authorization"]:
             raise ValueError(f"{route['name']}: identity or permission differs from the approved backend")
+        if "operations" in route and route["operations"] != backend.get("operations"):
+            raise ValueError(f"{route['name']}: HTTP operations differ from the approved backend")
         for tool in route.get("tools", []):
             reviewed = backend.get("tools", {}).get(tool["name"])
             fingerprints = (value for key, value in tool.items() if key.endswith("schema_sha256"))
@@ -151,7 +158,7 @@ def proposal(manifest, registry):
         "name": route["name"], "kind": route["kind"], "endpoint": "https://" + route["host"] + route["path"],
         "backend": route["backend"], "authorization": route["authorization"],
         "transport": route["transport"], "exposure": route["exposure"], "tools": route.get("tools", []),
-    } for route in manifest["routes"]]
+    } | ({"operations": route["operations"]} if "operations" in route else {}) for route in manifest["routes"]]
     return {
         "manifest_sha256": digest(manifest), "review_registry_sha256": digest(registry),
         "service": manifest["service"], "owner": manifest["owner"], "support_queue": manifest["support_queue"],
@@ -323,7 +330,7 @@ def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=["validate", "plan", "diff", "withdraw", "verify-tools", "render-mcp",
-                                            "verify-submission"])
+                                            "verify-submission", "render-http"])
     parser.add_argument("manifest", type=Path)
     parser.add_argument("--phase", choices=["design", "promotion"], default="design")
     parser.add_argument("--registry", type=Path)
@@ -378,6 +385,15 @@ def main():
                 output_key = "retirement_intent"
             write_once(args.out, report)
             print(json.dumps({output_key: str(args.out), "sha256": digest(report), "deployment_performed": False}))
+        elif args.command == "render-http":
+            from http_release import render
+
+            if not all((args.route, args.policy, args.reviewed_plan_sha256, args.out)):
+                raise ValueError("render-http requires a route, policy, reviewed digest and output")
+            report = render(manifest, registry, result, args.reviewed_plan_sha256, args.route,
+                            bounded_file(args.policy, SIZE_LIMIT))
+            checkpoint_once(args.out, report)
+            print(json.dumps({"handoff": str(args.out), "sha256": digest(report), "deployment_performed": False}))
         elif args.command == "render-mcp":
             if not all((args.route, args.policy, args.reviewed_plan_sha256, args.out)):
                 raise ValueError("render-mcp requires a route, policy, reviewed digest and output")

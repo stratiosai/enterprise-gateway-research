@@ -112,6 +112,34 @@ python3 scripts/catalog.py verify-withdrawal --intent "$PRIVATE_RETIREMENT_INTEN
 
 This check reads local files. It verifies that the target was originally advertised at the reviewed endpoint and now has no advertised runtime URL. It accepts an absent asset or an unchanged historical record with no active URL. It rejects changed unrelated inventory and reports the surviving advertised controls. A receipt with zero visible controls leaves the control check open. Retain source provenance and verify the APIM denial, zero downstream effects and control invocation independently.
 
+## Render and verify a staged HTTP API
+
+![A team manifest and platform registry produce a reviewed Terraform plan for an Azure APIM API, deny policy, and operations, with an API Center candidate and exact JSON evidence](../diagrams/milestones/M03.02-staged-http-api.png)
+
+
+Use the team's declared HTTP operations and the platform registry's independently approved copy. Operations name an exact method and static relative path. The registry also pins the approved APIM service, the backend HTTPS URL, the API and catalog names, and the exact team XML digest. The sample uses a Service Desk status endpoint.
+
+```sh
+umask 077
+MANIFEST=examples/team-onboarding/http-manifest.yaml
+REGISTRY=examples/team-onboarding/http-registry.yaml
+python3 scripts/publish.py plan "$MANIFEST" --registry "$REGISTRY" --out "$PRIVATE_PROMOTION"
+python3 scripts/publish.py render-http "$MANIFEST" --registry "$REGISTRY" --route status \
+  --policy examples/team-api-policy.xml --reviewed-plan-sha256 "$PROMOTION_SHA256" --out "$PRIVATE_HANDOFF"
+jq '.terraform_inputs' "$PRIVATE_HANDOFF" > "$ABS_PRIVATE_TFVARS"
+terraform -chdir=infra/modules/http-api init -backend=false -input=false -lockfile=readonly
+terraform -chdir=infra/modules/http-api test -test-directory=rehearsal \
+  -var-file="$ABS_PRIVATE_TFVARS" -json -verbose > "$PRIVATE_TEST_EVENTS"
+jq -s -e '[.[] | select(.type == "test_plan") | .test_plan] | if length == 1 then .[0] else error("expected one plan") end' \
+  "$PRIVATE_TEST_EVENTS" > "$PRIVATE_TERRAFORM_PLAN"
+python3 scripts/http_release.py --handoff "$PRIVATE_HANDOFF" --reviewed-handoff-sha256 "$HANDOFF_SHA256" \
+  --plan-json "$PRIVATE_TERRAFORM_PLAN" --out "$PRIVATE_PLAN_REVIEW"
+```
+
+The [HTTP module](../infra/modules/http-api/README.md) orders the API, API-level 403 hold and operation children. The portable Terraform reviewer checks the exact three scoped resource definitions for the sample. The handoff also includes the reviewed team policy XML, API Center metadata for a REST asset and post-release invocation checks. Verify the effective authorization before publishing that asset in API Center. [API Center API resource](https://learn.microsoft.com/en-us/azure/templates/microsoft.apicenter/2024-03-01/services/workspaces/apis)
+
+The offline Service Desk rehearsal generated one operation from the team manifest, checked Terraform's resource dependency graph and verified the mocked plan. The tests refused a missing hold, an unapproved method and an extra role assignment. Live activation and the separate web and model route templates remain open.
+
 ## Render a reviewed native MCP release for Terraform
 
 The platform registry adds three lookups for native MCP. Under `hosts[hostname].apim_by_environment[environment]`, store the existing APIM service ARM ID. Under `backends[backend_alias].apim_backends[lowercase_service_id]`, store the existing APIM backend name. Under `native_mcp[environment][service][route]`, store the APIM `api_name` and the SHA-256 of the exact reviewed team policy bytes in `policy_sha256`. Review those bindings in the platform registry before pinning the promotion digest. Keep credentials in the platform's managed configuration.

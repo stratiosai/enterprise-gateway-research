@@ -14,6 +14,7 @@ roots=(
   infra/modules/api-center
   infra/modules/edge
   infra/modules/egress-canary
+  infra/modules/http-api
   infra/modules/lab-budget
   infra/modules/log-retention
   infra/modules/regional-diagnostics

@@ -63,6 +63,17 @@
         "exposure": {"enum": ["internal", "employee", "partner", "public"]},
         "transport": {"enum": ["web-session", "https-json", "streamable-http", "streamable-http-sse"]},
         "authorization": {"$ref": "#/$defs/authorization"},
+        "operations": {
+          "type": "array", "minItems": 1, "maxItems": 50,
+          "items": {
+            "type": "object", "additionalProperties": false, "required": ["name", "method", "path"],
+            "properties": {
+              "name": {"$ref": "#/$defs/key"},
+              "method": {"enum": ["DELETE", "GET", "HEAD", "OPTIONS", "PATCH", "POST", "PUT"]},
+              "path": {"type": "string", "maxLength": 256, "pattern": "^/(?:[a-z0-9_-]+(?:/[a-z0-9_-]+)*)?$"}
+            }
+          }
+        },
         "tools": {
           "type": "array", "minItems": 1, "maxItems": 30,
           "items": {
