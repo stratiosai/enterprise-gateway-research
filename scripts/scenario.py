@@ -181,7 +181,7 @@ def verify_budget(response, manifest):
     if currency and currency != "USD":
         raise ValueError("budget billing currency is not USD")
     return {"thresholds_percent": BUDGET_THRESHOLDS, "budget_amount": BUDGET_AMOUNT_USD, "currency": currency,
-            "recipient_verified": True}
+            "recipient_verified": True, "budget_resource_id": budget_scope(manifest).lower()}
 
 
 def tf_plan(work, manifest, action):
@@ -279,6 +279,7 @@ def apply_budget(args, work, directory, manifest):
         receipt = verify_budget(az(manifest, "rest", "--method", "get", "--url",
                                    "https://management.azure.com" + budget_scope(manifest)
                                    + "?api-version=2024-08-01"), manifest)
+        receipt["budget_plan_sha256"] = args.plan_sha256
         write_once(directory / "budget.json", receipt)
         return receipt
     except (Exception, KeyboardInterrupt):

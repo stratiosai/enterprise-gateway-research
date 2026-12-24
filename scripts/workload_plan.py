@@ -15,7 +15,7 @@ from tempfile import NamedTemporaryFile
 
 from protected_stage import cost_check, stage_cleanup_receipt
 from receipt_signatures import bounded_file, unique_json
-from scenario import BUDGET_AMOUNT_USD, BUDGET_THRESHOLDS, ROOT, RUNS, checkpoint_once, guid, lab_cost, read, run_lock, utc
+from scenario import BUDGET_AMOUNT_USD, BUDGET_THRESHOLDS, ROOT, RUNS, budget_scope, checkpoint_once, guid, lab_cost, read, run_lock, utc
 
 SCENARIOS = ("protected-read", "network-private", "catalog-deployment")
 CHILD_RUN_LOCKS = ContextVar("compound_child_run_locks", default=())
@@ -108,6 +108,46 @@ def file_hash(path):
     return sha256(bounded_file(path, 2 * 1024 * 1024, private=True)).hexdigest()
 
 
+def budget_evidence(budget, binding):
+    if (budget.get("budget_amount") != BUDGET_AMOUNT_USD or budget.get("thresholds_percent") != BUDGET_THRESHOLDS
+            or budget.get("recipient_verified") is not True or budget.get("currency") != "USD"):
+        raise ValueError("expected saved USD notifications at $25, $50, and $100")
+    fields = {"budget_resource_id", "budget_plan_sha256"}
+    if not fields.intersection(budget):
+        return "legacy_summary"
+    if (not fields <= budget.keys() or budget["budget_resource_id"] != budget_scope(binding).lower()
+            or not re.fullmatch(r"[a-f0-9]{64}", budget["budget_plan_sha256"])):
+        raise ValueError("budget receipt differs from the bound resource group or foundation plan")
+    return "scoped_readback"
+
+
+def closeout_budget(directory, plan):
+    path = directory / "budget.json"
+    checkpoint = directory / plan["scenario"] / "budget.json"
+    if not (path.exists() or path.is_symlink()):
+        if "budget_receipt" in plan["inputs_sha256"] or checkpoint.exists() or checkpoint.is_symlink():
+            raise ValueError("the approved budget receipt is missing")
+        return "readback_not_saved"
+    raw = bounded_file(path, 2 * 1024 * 1024, private=True)
+    budget = unique_json(raw)
+    expected = plan["inputs_sha256"].get("budget_receipt")
+    if expected is not None and sha256(raw).hexdigest() != expected:
+        raise ValueError("budget receipt changed after workload approval")
+    if checkpoint.exists() or checkpoint.is_symlink():
+        if unique_json(bounded_file(checkpoint, 2 * 1024 * 1024, private=True)) != budget:
+            raise ValueError("budget receipt differs from the saved workload checkpoint")
+    status = budget_evidence(budget, read(directory / "binding.json"))
+    if status == "scoped_readback":
+        foundation = directory / "plan.json"
+        foundation_raw = bounded_file(foundation, 2 * 1024 * 1024, private=True)
+        expected_plan = plan["inputs_sha256"].get("budget_plan")
+        if (unique_json(foundation_raw)["sha256"] != budget["budget_plan_sha256"]
+                or (expected_plan is not None and sha256(foundation_raw).hexdigest() != expected_plan)
+                or (plan["budget_plan_sha256"] is not None and plan["budget_plan_sha256"] != budget["budget_plan_sha256"])):
+            raise ValueError("saved budget receipt does not match the reviewed foundation plan")
+    return status
+
+
 def build(directory, binding, scenario, profile, stages, owner, inputs, *, budget_plan=None):
     if not owner or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 ._@+\-]{0,127}", owner):
         raise ValueError("provide a residual cost owner for this workload")
@@ -133,9 +173,11 @@ def build(directory, binding, scenario, profile, stages, owner, inputs, *, budge
     else:
         files["budget_receipt"] = directory / "budget.json"
         budget = read(files["budget_receipt"])
-        if (budget.get("budget_amount") != BUDGET_AMOUNT_USD or budget.get("thresholds_percent") != BUDGET_THRESHOLDS
-                or budget.get("recipient_verified") is not True or budget.get("currency") != "USD"):
-            raise ValueError("expected saved USD notifications at $25, $50, and $100")
+        if budget_evidence(budget, binding) == "scoped_readback":
+            saved_plan = directory / "plan.json"
+            if read(saved_plan)["sha256"] != budget["budget_plan_sha256"]:
+                raise ValueError("saved budget receipt does not match the reviewed foundation plan")
+            files["budget_plan"] = saved_plan
     ceiling, estimate = "0", "0"
     if profile != "api-center-free":
         files["cost_binding"] = directory / "cost-binding.json"
@@ -332,6 +374,7 @@ def report(directory, scenario, cost_receipt=None, *, evidence_pins=None, requir
     verify_subject_cleanup(directory)
     result = closeout(plan, journal) | {"run": plan["run"], "teardown_verified": True,
                                        "teardown_utc": teardown["utc"], "teardown_scope": teardown_scope,
+                                       "budget_evidence": closeout_budget(directory, plan),
                                        "cost_observed_at": None,
                                        "cost_status": "cost_receipt_not_supplied",
                                        "evidence_index_present": (journal / "evidence.json").is_file()}

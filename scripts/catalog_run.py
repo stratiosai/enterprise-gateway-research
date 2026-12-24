@@ -10,7 +10,7 @@ import sys
 
 from protected_run import child, evidence_file, execute, interrupt, lease_limit, review_digest
 from protected_stage import CATALOG_FREE_ADDRESSES
-from scenario import BUDGET_AMOUNT_USD, BUDGET_THRESHOLDS, ROOT, RUNS, digest, lab_cost, read, utc, write_once
+from scenario import ROOT, RUNS, digest, lab_cost, read, utc, write_once
 from workload_evidence import catalog, private
 import workload_plan
 
@@ -67,11 +67,6 @@ def collect_saved(binding, attempt, *, invoke=None):
     return {key: digest(path) for key, path in files.items()}
 
 
-def budget_is_verified(budget):
-    return (budget.get("budget_amount") == BUDGET_AMOUNT_USD and budget.get("thresholds_percent") == BUDGET_THRESHOLDS
-            and budget.get("recipient_verified") is True and budget.get("currency") == "USD")
-
-
 def provision(binding, journal, budget_digest, *, invoke=child, approve=review_digest):
     run_scope = ("--run", binding["run"])
     if budget_digest is not None:
@@ -79,8 +74,9 @@ def provision(binding, journal, budget_digest, *, invoke=child, approve=review_d
                         timeout=lease_limit(binding, 600))
     else:
         budget = read(RUNS / binding["run"] / "budget.json")
-    if not budget_is_verified(budget):
-        raise ValueError("expected verified USD notifications at $25, $50, and $100 of actual spend")
+    budget_status = workload_plan.budget_evidence(budget, binding)
+    if budget_digest is not None and (budget_status != "scoped_readback" or budget["budget_plan_sha256"] != budget_digest):
+        raise ValueError("fresh budget readback differs from the approved foundation")
     write_once(journal / "budget.json", budget)
 
     scope = (*run_scope, "--stage", STAGE)

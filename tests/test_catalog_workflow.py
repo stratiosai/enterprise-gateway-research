@@ -81,7 +81,7 @@ class FreeCatalogWorkflowTest(TestCase):
                         "notifications": {str(level): {"enabled": True, "threshold": level,
                             "operator": "GreaterThanOrEqualTo", "thresholdType": "Actual",
                             "contactEmails": [binding["contact_email"]]} for level in (25, 50, 100)},
-                    }}, binding)
+                    }}, binding) | {"budget_plan_sha256": BUDGET_SHA}
                     checkpoint_once(directory / "apply-started.json", {"utc": utc().isoformat()})
                     checkpoint_once(directory / "budget.json", receipt)
                     return receipt
@@ -200,10 +200,21 @@ class FreeCatalogWorkflowTest(TestCase):
                                    "--index-sha256", digest(journal / "evidence.json"),
                                    "--teardown-sha256", digest(journal / "teardown.json"))
                 self.assertTrue(closeout["evidence_verified"])
+                self.assertEqual(closeout["budget_evidence"], "scoped_readback")
                 self.assertIsNone(closeout["resume_mode"])
                 self.assertEqual((closeout["estimated_usd"], closeout["actual_cost_usd"], closeout["cost_scope"]),
                                  ("0", "0.01", "target_and_teardown"))
                 self.assertEqual(closeout["residual_cost_owner"], "Lab Platform")
+                budget_path = directory / "budget.json"
+                saved_budget = budget_path.read_bytes()
+                budget_path.write_text(json.dumps(read(budget_path) | {"budget_resource_id": "other-group"}))
+                with self.assertRaisesRegex(ValueError, "differs from the saved workload checkpoint"):
+                    workload_plan.report(directory, "catalog-deployment")
+                budget_path.write_bytes(saved_budget)
+                plan_path = directory / "plan.json"
+                plan_path.write_text(json.dumps(read(plan_path) | {"extra": "changed"}))
+                with self.assertRaisesRegex(ValueError, "does not match the reviewed foundation plan"):
+                    workload_plan.report(directory, "catalog-deployment")
             self.assertEqual(calls, [("scenario.py", "budget-apply"), ("protected_stage.py", "plan"),
                                      ("protected_stage.py", "apply"), ("catalog_deployment_fixture.py", "--run"),
                                      ("protected_stage.py", "cleanup")])

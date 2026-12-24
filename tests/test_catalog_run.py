@@ -10,14 +10,16 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import catalog_run
 import protected_run
 import workload_evidence
-from scenario import checkpoint_once
+from scenario import budget_scope, checkpoint_once
 
 
 class CatalogRunTest(unittest.TestCase):
     def setUp(self):
         self.run = "eg-123456789abc"
-        self.binding = {"run": self.run, "expires_at": (datetime.now(timezone.utc) + timedelta(minutes=40)).isoformat()}
-        self.quote = {"budget_amount": 100, "thresholds_percent": [25, 50, 100], "recipient_verified": True, "currency": "USD"}
+        self.binding = {"run": self.run, "subscription_id": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+                        "expires_at": (datetime.now(timezone.utc) + timedelta(minutes=40)).isoformat()}
+        self.quote = {"budget_amount": 100, "thresholds_percent": [25, 50, 100], "recipient_verified": True,
+                      "currency": "USD", "budget_plan_sha256": "a" * 64, "budget_resource_id": budget_scope(self.binding).lower()}
         self.stage = {"stage": "catalog-free", "estimated_usd": "0", "creates": ["module.catalog.azapi_resource.catalog"]}
         self.plan = self.stage | {"plan_sha256": "b" * 64}
         self.applied = self.stage | {"sha256": "b" * 64}
@@ -37,7 +39,10 @@ class CatalogRunTest(unittest.TestCase):
                           ("protected_stage.py", "cleanup")])
 
     def test_unexpected_scope_or_budget_stops_before_catalog_write(self):
-        options = ((self.quote | {"currency": "CAD"}, self.plan), (self.quote, self.plan | {"estimated_usd": "5"}))
+        options = ((self.quote | {"currency": "CAD"}, self.plan),
+                   (self.quote | {"budget_resource_id": "other-group"}, self.plan),
+                   (self.quote | {"budget_plan_sha256": "c" * 64}, self.plan),
+                   (self.quote, self.plan | {"estimated_usd": "5"}))
         for budget, plan in options:
             invoke = Mock(side_effect=[budget, plan])
             with self.subTest(budget=budget, plan=plan), TemporaryDirectory() as tmp:
