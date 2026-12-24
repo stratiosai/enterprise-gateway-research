@@ -1,0 +1,173 @@
+"""Run the leased private employee probe through an Azure Bastion SSH tunnel."""
+
+import argparse
+from contextlib import contextmanager
+from datetime import timedelta
+import json
+from pathlib import Path
+import re
+import shlex
+import socket
+import subprocess
+from tempfile import TemporaryDirectory
+import time
+
+from collect_transport_path import private_binding
+from lab_cost import timestamp
+from protected_login import sign_in
+from protected_stage import EDGE_CLIENT_STAGE, EDGE_IDENTITY_STAGE, EDGE_PROFILE, EDGE_TRANSPORT_STAGE, cloud_preflight, cost_check, outputs
+from receipt_signatures import bounded_file, unique_json
+from scenario import RUNS, az, checkpoint_once, read, rg_scope, run_lock, utc
+from transport_live import load_targets
+
+
+def trusted_host_key(serial_log, run):
+    keys = re.findall(rf"(?m)^LABHOSTKEY {re.escape(run)} (ssh-ed25519 [A-Za-z0-9+/]+={{0,2}})(?: [^\r\n]+)?\r?$", serial_log)
+    if len(set(keys)) != 1:
+        raise ValueError("Azure boot diagnostics did not report one stable SSH host key")
+    return keys[0]
+
+
+def ssh_host_key(manifest, name):
+    command = ["az", "vm", "boot-diagnostics", "get-boot-log", "--name", name,
+               "--resource-group", "rg-" + manifest["run"], "--subscription", manifest["subscription_id"],
+               "--only-show-errors"]
+    deadline = time.monotonic() + 90
+    while time.monotonic() < deadline:
+        result = subprocess.run(command, capture_output=True, text=True, timeout=30)
+        if result.returncode == 0:
+            try:
+                return trusted_host_key(result.stdout, manifest["run"])
+            except ValueError:
+                pass
+        time.sleep(5)
+    raise ValueError("the approved VM did not publish its SSH host key")
+
+
+@contextmanager
+def bastion_tunnel(manifest, vm_id, bastion):
+    with socket.socket() as local:
+        local.bind(("127.0.0.1", 0))
+        port = local.getsockname()[1]
+    command = ["az", "network", "bastion", "tunnel", "--name", bastion, "--resource-group", "rg-" + manifest["run"],
+               "--subscription", manifest["subscription_id"], "--target-resource-id", vm_id,
+               "--resource-port", "22", "--port", str(port), "--only-show-errors"]
+    with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                          stderr=subprocess.DEVNULL) as tunnel:
+        try:
+            deadline = time.monotonic() + 75
+            while time.monotonic() < deadline:
+                if tunnel.poll() is not None:
+                    raise ValueError("Azure Bastion tunnel exited")
+                try:
+                    with socket.create_connection(("127.0.0.1", port), timeout=1):
+                        break
+                except OSError:
+                    time.sleep(1)
+            else:
+                raise ValueError("Azure Bastion tunnel did not start")
+            yield port
+        finally:
+            if tunnel.poll() is None:
+                tunnel.terminate()
+                try:
+                    tunnel.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    tunnel.kill()
+                    tunnel.wait()
+
+
+def invoke_worker(port, host_key, private_key, packet, timeout):
+    worker = Path(__file__).with_name("private_edge_probe_worker.py").read_text()
+    with TemporaryDirectory(prefix="edge-host-") as scratch:
+        known_hosts = Path(scratch) / "known_hosts"
+        known_hosts.write_text(f"[127.0.0.1]:{port} {host_key}\n")
+        command = ["ssh", "-F", "/dev/null", "-T", "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes",
+                   "-o", "StrictHostKeyChecking=yes", "-o", f"UserKnownHostsFile={known_hosts}",
+                   "-o", "GlobalKnownHostsFile=/dev/null", "-o", "ConnectTimeout=15",
+                   "-i", str(private_key), "-p", str(port), "labprobe@127.0.0.1",
+                   "python3 -c " + shlex.quote(worker)]
+        result = subprocess.run(command, input=json.dumps(packet), capture_output=True, text=True, timeout=timeout)
+    if result.returncode or len(result.stdout) > 524288:
+        raise ValueError("the pinned SSH worker did not complete the employee stream")
+    return unique_json(result.stdout.encode())
+
+
+def scoped_client(directory, manifest, edge):
+    client = outputs(directory, EDGE_CLIENT_STAGE)["client"]
+    run = manifest["run"]
+    vm_id = f"{rg_scope(manifest)}/providers/Microsoft.Compute/virtualMachines/{run}-employee-client"
+    if (client["vm_id"].lower() != vm_id.lower() or client["bastion_name"] != run + "-bastion"
+            or client["listener"] != edge["listener_host"]):
+        raise ValueError("employee runner is not the leased Bastion target and listener")
+    bastion_id = f"{rg_scope(manifest)}/providers/Microsoft.Network/bastionHosts/{client['bastion_name']}"
+    live = az(manifest, "resource", "show", "--ids", bastion_id, "--api-version", "2024-05-01")
+    if (live["id"].lower() != bastion_id.lower() or live["sku"]["name"] != "Standard"
+            or live["properties"]["enableTunneling"] is not True):
+        raise ValueError("Azure did not return the leased native Bastion tunnel")
+    return client
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--run", required=True)
+    parser.add_argument("--as-subject", choices=("A", "B"), required=True)
+    for option in ("timing-targets", "certificate", "ssh-key", "out"):
+        parser.add_argument("--" + option, type=Path, required=True)
+    args = parser.parse_args()
+    if not re.fullmatch(r"eg-[0-9a-f]{12}", args.run):
+        parser.error("use a bound run alias")
+    directory = RUNS / args.run
+    try:
+        timing = load_targets(args.timing_targets)
+        certificate = unique_json(bounded_file(args.certificate, 65536, private=True))
+        private_key = args.ssh_key.resolve(strict=True)
+        if private_key.stat().st_mode & 0o077 or args.out.exists() or args.out.is_symlink():
+            raise ValueError("use a protected SSH key and new probe destination")
+        with run_lock(directory):
+            manifest = read(directory / "binding.json")
+            if manifest["run"] != args.run or (directory / "cleanup.json").exists():
+                raise ValueError("the employee run is closed or out of scope")
+            cost_check(directory, manifest, EDGE_PROFILE)
+            cloud_preflight(manifest)
+            edge = private_binding(directory, manifest)
+            client = scoped_client(directory, manifest, edge)
+            identity = outputs(directory, EDGE_IDENTITY_STAGE)["transport"]
+            subjects = read(directory / f"{EDGE_IDENTITY_STAGE}.inputs.json")["subjects"]
+            endpoint = outputs(directory, EDGE_TRANSPORT_STAGE)["transport"]
+            listener = "https://" + edge["listener_host"] + "/transport"
+            if (certificate["run"] != args.run or certificate["hostname"] != edge["listener_host"]
+                    or certificate["certificate_issued"] is not True or timestamp(certificate["expires_at"]) <= utc()
+                    or endpoint["url"] != listener + "/mcp"
+                    or endpoint["metadata"] != listener + "/oauth-protected-resource/mcp"):
+                raise ValueError("employee certificate, resource metadata or route differs from the deployed listener")
+
+        host_key = ssh_host_key(manifest, args.run + "-employee-client")
+        token = sign_in({"tenant_id": manifest["tenant_id"], "subject": args.as_subject,
+                         "transport_app_id": identity["app_id"], "public_client_id": identity["public_client"],
+                         "subjects": subjects}, args.as_subject, transport=True)
+        timeout = 5 * timing["timeout"] / 1000 + 40
+        packet = {"run": args.run, "url": endpoint["url"], "listener_ipv4": edge["listener_ip"],
+                  "apim_ipv4": edge["gateway_private_ip"], "public_certificate_pem": certificate["public_certificate_pem"],
+                  "metadata_url": endpoint["metadata"], "transport_source": Path(__file__).with_name("transport.py").read_text(),
+                  "metadata": {"resource": endpoint["url"], "authorization_servers": [
+                      f"https://login.microsoftonline.com/{manifest['tenant_id']}/v2.0"],
+                      "scopes_supported": [f"api://{identity['app_id']}/Transport.Probe"], "bearer_methods_supported": ["header"]},
+                  "token": token, "timing": timing}
+        with run_lock(directory):
+            if ((directory / "cleanup.json").exists() or timestamp(manifest["expires_at"]) - utc() < timedelta(seconds=timeout + 200)
+                    or outputs(directory, EDGE_TRANSPORT_STAGE)["transport"] != endpoint):
+                raise ValueError("the route changed or insufficient lease remains to probe and tear down")
+            with bastion_tunnel(manifest, client["vm_id"], client["bastion_name"]) as port:
+                receipt = invoke_worker(port, host_key, private_key, packet, timeout)
+            if (receipt.get("run") != args.run or receipt.get("url") != endpoint["url"]
+                    or receipt.get("private_dns_verified") is not True or receipt.get("direct_apim_timeout") is not True):
+                raise ValueError("isolated employee probe returned an unexpected receipt")
+            checkpoint_once(args.out, receipt)
+        print(args.out)
+    except (KeyError, OSError, TypeError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+        parser.exit(2, f"Employee client stopped ({type(error).__name__}). Inspect the scoped Azure run.\n")
+
+
+if __name__ == "__main__":
+    main()

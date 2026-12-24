@@ -158,6 +158,7 @@ NETWORK_PROFILE = "apim-standard-v2-network"
 EDGE_PROFILE = lab_cost.WAF_PROFILE
 EDGE_STAGE = "network-employee-edge"
 EDGE_SUPPORT_STAGE = "network-edge-support"
+EDGE_CLIENT_STAGE = "network-edge-client"
 EDGE_RUNTIME_STAGE = "network-stream-runtime"
 EDGE_IDENTITY_STAGE = "network-stream-identity"
 EDGE_TRANSPORT_STAGE = "network-stream-publish"
@@ -239,8 +240,22 @@ ROOT_FIELDS[EDGE_SUPPORT_STAGE] = {"issuer_ipv4", "issuer_principal_id"}
 TYPES[EDGE_SUPPORT_STAGE] = REQUIRED_TYPES[EDGE_SUPPORT_STAGE] = {
     address.split(".")[0] for address in EDGE_SUPPORT_CREATES
 }
+EDGE_CLIENT_CREATES = {
+    "azurerm_subnet.bastion", "azurerm_public_ip.bastion", "azurerm_bastion_host.client",
+    'azurerm_network_security_group.isolation["bastion"]', 'azurerm_network_security_group.isolation["client"]',
+    "azurerm_subnet_network_security_group_association.bastion", "azurerm_network_interface.client",
+    "azurerm_network_interface_security_group_association.client", "azurerm_linux_virtual_machine.client",
+    "azurerm_private_dns_zone.listener", "azurerm_private_dns_zone_virtual_network_link.listener",
+    "azurerm_private_dns_a_record.listener",
+}
+STAGES[EDGE_CLIENT_STAGE] = "infra/lab/edge-client"
+CLOUD_PREREQUISITE[EDGE_CLIENT_STAGE] = EDGE_STAGE
+ROOT_FIELDS[EDGE_CLIENT_STAGE] = {"operator_ipv4", "image_version", "ssh_public_key"}
+TYPES[EDGE_CLIENT_STAGE] = REQUIRED_TYPES[EDGE_CLIENT_STAGE] = {
+    address.split(".")[0] for address in EDGE_CLIENT_CREATES
+}
 NETWORK_LAB_STAGES = {
-    *NETWORK_STAGES, EDGE_STAGE, EDGE_RUNTIME_STAGE, EDGE_IDENTITY_STAGE, EDGE_TRANSPORT_STAGE, EDGE_SUPPORT_STAGE,
+    *NETWORK_STAGES, EDGE_STAGE, EDGE_RUNTIME_STAGE, EDGE_IDENTITY_STAGE, EDGE_TRANSPORT_STAGE, EDGE_SUPPORT_STAGE, EDGE_CLIENT_STAGE,
 }
 
 
@@ -488,6 +503,78 @@ def review_transport_stage(address, attrs, parameters, manifest):
         raise ValueError("transport can publish only the exact probe and its metadata")
 
 
+def review_edge_client(address, attrs, manifest, parameters):
+    client = parameters["client"]
+    vnet = ip_network(client["address_space"])
+    bastion, clients = str(list(vnet.subnets(new_prefix=26))[3]), str(list(vnet.subnets(new_prefix=27))[2])
+    run = manifest["run"]
+    if address == "azurerm_subnet.bastion":
+        approved = attrs["name"] == "AzureBastionSubnet" and attrs["address_prefixes"] == [bastion]
+        approved &= attrs["virtual_network_name"] == run + "-network"
+    elif address == "azurerm_public_ip.bastion":
+        approved = (attrs["name"], attrs["sku"], attrs["allocation_method"]) == (run + "-bastion", "Standard", "Static")
+    elif address == "azurerm_bastion_host.client":
+        approved = (attrs["name"], attrs["sku"], attrs["scale_units"], attrs["tunneling_enabled"]) == (
+            run + "-bastion", "Standard", 2, True,
+        )
+        approved &= not any(attrs[key] for key in (
+            "file_copy_enabled", "copy_paste_enabled", "shareable_link_enabled", "ip_connect_enabled",
+        ))
+    elif address == "azurerm_network_interface.client":
+        interface, = attrs["ip_configuration"]
+        approved = (interface["subnet_id"].lower() == (rg_scope(manifest) +
+            f"/providers/Microsoft.Network/virtualNetworks/{run}-network/subnets/private-test-clients").lower()
+            and not interface["public_ip_address_id"])
+    elif address == "azurerm_linux_virtual_machine.client":
+        ssh, = attrs["admin_ssh_key"]
+        image, = attrs["source_image_reference"]
+        disk, = attrs["os_disk"]
+        approved = (attrs["name"] == run + "-employee-client" and attrs["size"] == client["vm_size"]
+                    and attrs["disable_password_authentication"] is True and attrs["allow_extension_operations"] is False
+                    and not attrs["identity"] and len(attrs["boot_diagnostics"]) == 1
+                    and ssh["public_key"] == client["ssh_public_key"] and ssh["username"] == attrs["admin_username"] == "labprobe"
+                    and (image["publisher"], image["offer"], image["sku"], image["version"]) ==
+                    ("Canonical", "ubuntu-24_04-lts", "server", client["image_version"])
+                    and disk["storage_account_type"] == "Standard_LRS")
+    elif address == "azurerm_private_dns_zone.listener":
+        approved = attrs["name"] == client["listener_host"]
+    elif address == "azurerm_private_dns_a_record.listener":
+        approved = attrs["name"] == "@" and attrs["records"] == [client["listener_ipv4"]] and attrs["ttl"] == 60
+    elif address == "azurerm_private_dns_zone_virtual_network_link.listener":
+        approved = attrs["registration_enabled"] is False
+    elif address.startswith("azurerm_network_security_group.isolation["):
+        target = address.rsplit('"', 2)[1]
+        approved_rules = {
+            "client": {
+                "ssh": ("Inbound", 100, bastion, "*", ("22",)),
+                "waf": ("Outbound", 100, "*", client["listener_ipv4"], ("443",)),
+            },
+            "bastion": {
+                "operator": ("Inbound", 100, client["operator_ipv4"], "*", ("443",)),
+                "management": ("Inbound", 110, "GatewayManager", "*", ("443",)),
+                "health": ("Inbound", 120, "AzureLoadBalancer", "*", ("443",)),
+                "internal_in": ("Inbound", 130, "VirtualNetwork", "VirtualNetwork", ("5701", "8080")),
+                "client": ("Outbound", 100, "*", clients, ("22", "3389")),
+                "arm": ("Outbound", 110, "*", "AzureCloud", ("443",)),
+                "internal": ("Outbound", 120, "VirtualNetwork", "VirtualNetwork", ("5701", "8080")),
+                "validation": ("Outbound", 130, "*", "Internet", ("80",)),
+            },
+        }[target]
+        rules = attrs["security_rule"]
+        allows = {row["name"]: (row["direction"], row["priority"], row["source_address_prefix"],
+                  row["destination_address_prefix"], tuple(sorted(row["destination_port_ranges"])))
+                  for row in rules if row["access"] == "Allow" and row["protocol"] == "Tcp" and row["source_port_range"] == "*"}
+        denies = {row["direction"] for row in rules if row["access"] == "Deny" and row["priority"] == 400
+                  and all(row[key] == "*" for key in ("protocol", "source_port_range", "destination_port_range",
+                                                       "source_address_prefix", "destination_address_prefix"))}
+        approved = allows == approved_rules and denies == {"Inbound", "Outbound"} and len(rules) == len(allows) + 2
+    else:
+        approved = address in {"azurerm_subnet_network_security_group_association.bastion",
+                               "azurerm_network_interface_security_group_association.client"}
+    if not approved or ("tags" in attrs and attrs["tags"] != run_tags(manifest)):
+        raise ValueError("employee client resource differs from the approved network and access boundary")
+
+
 def review_edge_support(address, attrs, manifest, parameters):
     if address == "azurerm_key_vault.edge":
         acl, = attrs["network_acls"]
@@ -650,6 +737,8 @@ def review(plan, stage, manifest, parameters):
                 or attrs["body"] != {"properties": {"publicNetworkAccess": "Disabled"}}
             ):
                 raise ValueError("the only authorized gateway patch disables public access on the run gateway")
+        if stage == EDGE_CLIENT_STAGE:
+            review_edge_client(item["address"], attrs, manifest, parameters)
         if stage == EDGE_SUPPORT_STAGE:
             review_edge_support(item["address"], attrs, manifest, parameters)
         if stage == EDGE_RUNTIME_STAGE:
@@ -735,6 +824,8 @@ def review(plan, stage, manifest, parameters):
             expected |= EDGE_FOUNDATION_CREATES
         if set(added) != expected:
             raise ValueError("network stage differs from the reviewed isolated resources")
+    if stage == EDGE_CLIENT_STAGE and set(added) != EDGE_CLIENT_CREATES:
+        raise ValueError("employee test client differs from the approved VM, Bastion, DNS and network controls")
     if stage == EDGE_SUPPORT_STAGE:
         if set(added) != EDGE_SUPPORT_CREATES:
             raise ValueError("edge support differs from the leased vault, workspace, identity and roles")
@@ -803,7 +894,7 @@ def outputs(directory, stage):
 
 def network_profile_for_stage(directory, stage):
     profile = read(directory / "cost-binding.json").get("profile")
-    if stage in {EDGE_STAGE, EDGE_RUNTIME_STAGE, EDGE_IDENTITY_STAGE, EDGE_TRANSPORT_STAGE, EDGE_SUPPORT_STAGE, "network-client"}:
+    if stage in {EDGE_STAGE, EDGE_RUNTIME_STAGE, EDGE_IDENTITY_STAGE, EDGE_TRANSPORT_STAGE, EDGE_SUPPORT_STAGE, EDGE_CLIENT_STAGE, "network-client"}:
         expected = NETWORK_PROFILE if stage == "network-client" else EDGE_PROFILE
         if profile != expected:
             raise ValueError(f"{stage} requires its own {expected} cost reservation")
@@ -868,11 +959,30 @@ def edge_feature_preflight(manifest):
 def stage_inputs(directory, manifest, stage, supplied):
     fields = ROOT_FIELDS[stage]
     optional = ({"security_operator_id"} if stage in {"runtime", "federation-runtime"}
-                else {"vm_size"} if stage == "network-client"
+                else {"vm_size"} if stage in {"network-client", EDGE_CLIENT_STAGE}
                 else {"app_only_certificate_pem", "hosted_client", "transport_probe"} if stage == "identity" else set())
     if not fields <= set(supplied) <= fields | optional:
         raise ValueError(f"{stage} accepts exactly {sorted(ROOT_FIELDS[stage])}")
     common = {"run": manifest["run"], "tenant_id": manifest["tenant_id"]}
+    if stage == EDGE_CLIENT_STAGE:
+        from verify_edge_lab import edge_binding
+
+        client_ip = ip_address(supplied["operator_ipv4"])
+        verify_edge_client_cost(directory, supplied)
+        if client_ip.version != 4 or not client_ip.is_global:
+            raise ValueError("use one public operator IPv4 address for Bastion")
+        if not re.fullmatch(r"ssh-rsa [A-Za-z0-9+/]+={0,2}", supplied["ssh_public_key"]):
+            raise ValueError("use the approved ephemeral runner SSH public key")
+        if not re.fullmatch(r"[0-9.]{3,40}", supplied["image_version"]):
+            raise ValueError("pin the Ubuntu Marketplace image version")
+        edge = outputs(directory, EDGE_STAGE)
+        endpoint = edge_binding(manifest, {"edge": edge["employee_edge_proof"], "network": edge["network_proof"]})
+        address = read(directory / "network-foundation.inputs.json")["address_space"]
+        client = supplied | {"operator_ipv4": str(client_ip), "address_space": address,
+                             "listener_host": endpoint["listener_host"], "listener_ipv4": endpoint["listener_ip"],
+                             "vm_size": network_vm_size(supplied)}
+        return common | {"subscription_id": manifest["subscription_id"], "region": manifest["region"],
+                         "expires_at": manifest["expires_at"], "client": client}
     if stage == EDGE_SUPPORT_STAGE:
         issuer = ip_address(supplied["issuer_ipv4"])
         if issuer.version != 4 or not issuer.is_global:
@@ -1108,6 +1218,18 @@ def verify_network_client_cost(directory, runner):
         raise ValueError("bind the runner estimate to the exact VM size, full priced duration and OS disk")
 
 
+def verify_edge_client_cost(directory, runner):
+    verify_network_client_cost(directory, runner)
+    estimate = read(directory / "cost-estimate.json")
+    line = estimate["components"]["runner"]
+    hours = lab_cost.number(estimate["duration_hours"])
+    auxiliary = [lab_cost.number(line.get(key, 0)) for key in ("bastion_hourly_usd", "bastion_public_ip_hourly_usd")]
+    compute = lab_cost.number(line.get("vm_hourly_usd", 0))
+    disk = lab_cost.number(line.get("os_disk_usd", 0))
+    if not all((*auxiliary, compute, disk)) or lab_cost.number(line["usd"]) < (sum(auxiliary) + compute) * hours + disk:
+        raise ValueError("reserve the VM, disk, Standard Bastion and its management IP for the full lease")
+
+
 def verify_network_client_image(manifest, runner):
     version = runner["image_version"]
     if not isinstance(version, str) or not re.fullmatch(r"24\.04\.[0-9]+", version):
@@ -1180,8 +1302,8 @@ def plan_stage(directory, manifest, stage, supplied):
         shutil.copytree(ROOT / source, directory / source, ignore=ignored)
     params_file = directory / f"{stage}.inputs.json"
     params = stage_inputs(directory, manifest, stage, supplied)
-    if stage == "network-client":
-        verify_network_client(manifest, params["runner"])
+    if stage in {"network-client", EDGE_CLIENT_STAGE}:
+        verify_network_client(manifest, params["runner"] if stage == "network-client" else params["client"])
     if params_file.exists():
         if read(params_file) != params:
             raise ValueError("stage inputs changed; retain the original reviewed binding")
@@ -1212,6 +1334,11 @@ def apply_stage(directory, manifest, stage, reviewed_digest):
     addresses = review(terraform_json(work, "show", "-json", saved.name), stage, manifest, params)
     if stage == EDGE_TRANSPORT_STAGE and stage_inputs(directory, manifest, stage, {}) != params:
         raise ValueError("private streaming bindings changed after plan review")
+    if stage == EDGE_CLIENT_STAGE:
+        supplied = {key: params["client"][key] for key in ROOT_FIELDS[stage] | {"vm_size"}}
+        if stage_inputs(directory, manifest, stage, supplied) != params:
+            raise ValueError("employee client bindings changed after plan review")
+        verify_network_client(manifest, params["client"])
     if stage == "network-client":
         verify_network_client_cost(directory, params["runner"])
         verify_network_client(manifest, params["runner"])
@@ -1382,6 +1509,26 @@ def verify_stream_runtime_reservation(directory):
         raise ValueError("reserve private runtime, registry, DNS and diagnostics costs before applying the streaming stage")
 
 
+def cleanup_network_auxiliary(directory, manifest, stage, allowed, settling):
+    work = directory / STAGES[stage]
+    if not terraform_state(work):
+        return False
+    filename = f"cleanup-{stage}.tfplan"
+    variables = directory / f"{stage}.inputs.json"
+    command("terraform", "plan", "-input=false", f"-var-file={variables}", "-destroy",
+            f"-out={filename}", cwd=work)
+    plan = terraform_json(work, "show", "-json", filename)
+    for row in managed_rows(plan, "delete"):
+        resource_id = row["change"]["before"]["id"].lower()
+        if row["address"] not in allowed or not resource_id.startswith(rg_scope(manifest).lower() + "/providers/"):
+            raise ValueError("auxiliary network cleanup refuses resources outside the leased scope")
+        settling.add(resource_id)
+    command("terraform", "apply", "-input=false", filename, cwd=work, timeout=1800)
+    if terraform_state(work):
+        raise ValueError(f"managed resources remain after teardown of {stage}")
+    return True
+
+
 def cleanup_network(directory, manifest):
     work = directory / STAGES["network-foundation"]
     active = terraform_state(work)
@@ -1404,6 +1551,9 @@ def cleanup_network(directory, manifest):
         if terraform_state(applied_root):
             raise ValueError(f"managed {root} resources remain after teardown")
         completed.append(stage)
+    settling = set()
+    if cleanup_network_auxiliary(directory, manifest, EDGE_CLIENT_STAGE, EDGE_CLIENT_CREATES, settling):
+        completed.append(EDGE_CLIENT_STAGE)
     destroy_plan = work / "cleanup-network.tfplan"
     if active:
         stages = [stage for stage in (*NETWORK_STAGES, EDGE_STAGE, EDGE_RUNTIME_STAGE)
@@ -1412,7 +1562,6 @@ def cleanup_network(directory, manifest):
         command("terraform", "plan", "-input=false", f"-var-file={variables}", "-destroy",
                 f"-out={destroy_plan.name}", cwd=work)
 
-    settling = set()
     if destroy_plan.is_file():
         plan = terraform_json(work, "show", "-json", destroy_plan.name)
         allowed = set().union(*(addresses for _, _, addresses in NETWORK_STAGES.values()))
@@ -1431,21 +1580,7 @@ def cleanup_network(directory, manifest):
 
     if (directory / f"{EDGE_RUNTIME_STAGE}.started.json").is_file():
         check_stream_managed_group_absent(manifest, attempts=36)
-    support = directory / STAGES[EDGE_SUPPORT_STAGE]
-    if terraform_state(support):
-        filename = "cleanup-edge-support.tfplan"
-        variables = directory / f"{EDGE_SUPPORT_STAGE}.inputs.json"
-        command("terraform", "plan", "-input=false", f"-var-file={variables}", "-destroy",
-                f"-out={filename}", cwd=support)
-        plan = terraform_json(support, "show", "-json", filename)
-        for row in managed_rows(plan, "delete"):
-            rid = row["change"]["before"]["id"].lower()
-            if row["address"] not in EDGE_SUPPORT_CREATES or not rid.startswith(rg_scope(manifest).lower() + "/providers/"):
-                raise ValueError("edge support cleanup refuses a resource outside the leased scope")
-            settling.add(rid)
-        command("terraform", "apply", "-input=false", filename, cwd=support, timeout=1800)
-        if terraform_state(support):
-            raise ValueError("managed edge support resources remain after teardown")
+    if cleanup_network_auxiliary(directory, manifest, EDGE_SUPPORT_STAGE, EDGE_SUPPORT_CREATES, settling):
         completed.append(EDGE_SUPPORT_STAGE)
     from scenario import cleanup as budget_cleanup
     result = budget_cleanup(directory / "infra/lab/bootstrap", directory, manifest,
@@ -1605,7 +1740,7 @@ def stage_cleanup_receipt(directory, result=None):
     else:
         saved = unique_json(bounded_file(marker, 2 * 1024 * 1024, private=True))
     stages = saved["workload_stages_deleted"]
-    allowed = {"catalog-free", "sentinel-fixture", "detach", "runtime", "gateway", "identity", "network", TRANSPORT_STAGE, EDGE_TRANSPORT_STAGE, EDGE_SUPPORT_STAGE}
+    allowed = {"catalog-free", "sentinel-fixture", "detach", "runtime", "gateway", "identity", "network", TRANSPORT_STAGE, EDGE_TRANSPORT_STAGE, EDGE_SUPPORT_STAGE, EDGE_CLIENT_STAGE}
     if (any(saved[key] != value for key, value in scope.items())
             or not lab_cost.timestamp(saved_foundation["utc"]) <= lab_cost.timestamp(saved["verified_utc"]) <= utc()
             or not isinstance(stages, list) or len(stages) != len(set(stages)) or bool(set(stages) - allowed)):

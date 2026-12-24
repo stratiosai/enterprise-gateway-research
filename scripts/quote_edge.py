@@ -1,7 +1,7 @@
 """Add the one-instance private WAF retail quote to a reviewed network quote."""
 import argparse
 from datetime import timedelta
-from decimal import ROUND_UP
+from decimal import Decimal, ROUND_UP
 import json
 import os
 from pathlib import Path
@@ -16,7 +16,7 @@ SKU = "Standard"
 UNIT = "1/Hour"
 
 
-def quote(base, additions, capacity, now, fetch=lookup):
+def quote(base, additions, capacity, now, fetch=lookup, *, bastion_client=False, client_vm_size="Standard_B2ats_v2"):
     region = base["region"]
     hours = lab_cost.number(base["duration_hours"])
     lab_cost.validate_scope(lab_cost.WAF_PROFILE, region, hours)
@@ -53,6 +53,32 @@ def quote(base, additions, capacity, now, fetch=lookup):
     }
     components["certificates"] = additions["components"]["certificates"]
     components["public_ip"] = {"usd": "0", "source": "The employee edge module creates a private frontend only."}
+    if bastion_client:
+        # The management address attaches only to Bastion. WAF and the VM retain private data-plane interfaces.
+        product, sku = {
+            "Standard_B2ats_v2": ("Virtual Machines Basv2 Series", "B2ats v2"),
+            "Standard_D2ls_v6": ("Virtual Machines Dlsv6 Series", "D2ls v6"),
+        }[client_vm_size]
+        sources = (
+            ("vm", f"armSkuName eq '{client_vm_size}' and serviceName eq 'Virtual Machines'", product, sku, sku),
+            ("bastion", "serviceName eq 'Azure Bastion'",
+             "Azure Bastion", "Standard", "Standard Gateway"),
+            ("bastion_public_ip", "serviceName eq 'Virtual Network' and productName eq 'IP Addresses'",
+             "IP Addresses", "Standard", "Standard IPv4 Static Public IP"),
+        )
+        rates = {}
+        meters = {}
+        for key, predicate, product, sku, name in sources:
+            rate, meter_id = meter(fetch(region, predicate), region, now, product, sku, name, "1 Hour")
+            rates[f"{key}_hourly_usd"] = str(rate)
+            meters[key] = meter_id
+        disk = lab_cost.number(components["runner"].get("os_disk_usd", 0))
+        if not disk:
+            raise ValueError("the Bastion client needs a reviewed Standard HDD OS disk allowance")
+        runner_subtotal = sum((Decimal(value) for value in rates.values()), Decimal(0)) * hours + disk
+        components["runner"] = rates | {"vm_size": client_vm_size, "os_disk_usd": str(disk),
+                                       "usd": str(runner_subtotal.quantize(lab_cost.CENT, rounding=ROUND_UP)),
+                                       "meters": meters, "source": lab_cost.PRICES + " plus approved Standard HDD disk allowance"}
     components["waf"] = {"usd": str(subtotal.quantize(lab_cost.CENT, rounding=ROUND_UP)),
                          "source": lab_cost.PRICES, "instances": 1, "meters": lines}
     lab_cost.check_private_waf_quote(components, hours)
@@ -67,9 +93,12 @@ def main():
     for name in ("network-quote", "edge-additions", "out"):
         parser.add_argument(f"--{name}", type=Path, required=True)
     parser.add_argument("--capacity-units", default="10")
+    parser.add_argument("--bastion-client", action="store_true", help="Quote native Standard Bastion for the no-public-IP test VM")
+    parser.add_argument("--client-vm-size", choices=["Standard_B2ats_v2", "Standard_D2ls_v6"], default="Standard_B2ats_v2")
     args = parser.parse_args()
     try:
-        result = quote(read(args.network_quote), read(args.edge_additions), lab_cost.number(args.capacity_units), utc())
+        result = quote(read(args.network_quote), read(args.edge_additions), lab_cost.number(args.capacity_units), utc(),
+                       bastion_client=args.bastion_client, client_vm_size=args.client_vm_size)
         write_once(args.out, result)
         print(json.dumps({"waf_usd": result["components"]["waf"]["usd"], "quote": str(args.out)}))
     except (ArithmeticError, KeyError, OSError, TypeError, ValueError, subprocess.SubprocessError) as error:

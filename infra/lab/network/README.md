@@ -160,6 +160,21 @@ The readback binds the exact lab subnet, private VIP, DNS record and link, appro
 
 Normal `protected_stage.py cleanup` removes the runtime through the network state. A successful closeout also requires Azure to remove the dedicated infrastructure group it creates for the internal environment. Leave that provider-managed group under Azure's control while the environment is deleting.
 
+### Prepare the isolated employee client
+
+Reuse an approved inside host if it can reach the private listener and has the scoped DNS and trust configuration. Otherwise, reserve a single Linux VM with a private NIC, the Standard Bastion native tunnel and its management IP. The runner's firewall accepts SSH only from the Bastion subnet, and its HTTPS egress is pinned to the private WAF address. The DNS zone and listener certificate stay inside the lab. Allow HTTPS into Bastion only from the approved operator IPv4 address. [Bastion network rules](https://learn.microsoft.com/en-us/azure/bastion/bastion-nsg)
+
+Quote with `quote_edge.py --bastion-client --client-vm-size Standard_D2ls_v6` when the lower-priced B2ats v2 quota is unavailable. The quote separately prices compute, disk, Bastion and its management IP inside the runner component. Prepare private JSON containing `operator_ipv4`, the exact Ubuntu `image_version`, `ssh_public_key` and the quoted `vm_size`. Generate a fresh SSH key and keep its private half on the controller.
+
+```bash
+python3 scripts/protected_stage.py plan --run "$RUN" --stage network-edge-client \
+  --inputs "$EDGE_CLIENT_INPUTS"
+python3 scripts/protected_stage.py apply --run "$RUN" --stage network-edge-client \
+  --plan-sha256 "$REVIEWED_CLIENT_PLAN"
+```
+
+Use `scripts/edge_client_live.py --run "$RUN" --as-subject A --timing-targets "$PRIVATE_TIMING" --certificate "$CERTIFICATE_RECEIPT" --ssh-key "$LOCAL_PRIVATE_KEY" --out "$PRIVATE_PROBE"` after the authenticated route is up. The controller signs in with Entra and passes the short-lived token over pinned SSH on standard input. The probe verifies the private DNS answer, denies direct APIM reachability, verifies TLS with the exact public lab certificate and returns only the sanitized streaming receipt. The Bastion session closes when the probe exits. The scoped teardown removes the client and Bastion before deleting the VNet. The inside runner and private WAF stream still need live proof.
+
 ### Stage the authenticated private stream
 
 Use a fresh `edge-waf` lease. Confirm access to the approved internal runner, employee DNS name, Key Vault certificate, and Log Analytics workspace before applying paid stages. Apply the budget foundation, bind the estimate covering the whole batch, and verify the $50, $75, $100, $125 and $150 notifications. Use two distinct disposable Entra subjects as in the [Developer transport proof](../transport/README.md). Pass only the `subjects` map to the private identity stage. Verify a signed token before applying Standard v2 or WAF.
