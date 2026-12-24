@@ -31,6 +31,8 @@ Keep any unresolved owner check open. Attach the scoped owner readback or approv
 
 ## Edge and DNS owner walk-through
 
+Use the [edge client matrix](edge-client-matrix.md) to review runtime-specific observations against the approved routes and preserve the exact APIM join.
+
 Run the edge inventory in the corporate lane only for explicitly approved subscriptions. Start with the platform and one participating team subscription. Add a separately approved connectivity subscription if central network resources live there. The subscription inventory reports Azure resources visible to the current reader. Shared ingress appliances, DNS outside Azure, child records, effective rules, subscriptions outside the input and permission-hidden resources need separate readback.
 
 The reviewed Terraform already defines VNets, NSGs, an Azure Firewall with DNS proxy, subnet routing, service private DNS zones and APIM resources. The effects of these settings depend on the deployed route and policy. Reconcile the following items against read-only ARM results and the owner's records before deciding whether to reuse an edge or budget a disposable WAF. [Terraform baseline](baseline.md)
