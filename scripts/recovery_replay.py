@@ -10,6 +10,7 @@ from threading import Barrier
 from uuid import uuid4
 
 import local_scenario
+import regional_readiness_replay
 
 NAMES = ("dependency-faults.json", "regional-model.json")
 REGIONS = ("primary", "secondary")
@@ -217,14 +218,16 @@ def main(argv):
     def prepare(args):
         approved = local_scenario.plan(args.run, args.expires_at, "recovery", ("dependency-faults", "regional-model"),
                                        eligible_regions=list(REGIONS), product_reservations=SHARES,
-                                       product_token_budgets=TOKEN_BUDGETS)
+                                       product_token_budgets=TOKEN_BUDGETS,
+                                       readiness_product_regions=regional_readiness_replay.ELIGIBLE)
 
         def faults(work):
             records = records_faults(work)
             return {"records": records, "writes": write_fault(work), "stream": stream_fault()}
 
         def regional(work):
-            return regional_model() | {"concurrent_reservations": concurrent_reservations(work / "quota.sqlite3")}
+            return regional_model() | {"concurrent_reservations": concurrent_reservations(work / "quota.sqlite3"),
+                                       "dependency_readiness": regional_readiness_replay.rehearse()}
 
         return approved, tuple(zip(NAMES, (faults, regional), strict=True))
 

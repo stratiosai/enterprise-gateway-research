@@ -14,6 +14,7 @@ import governance_replay
 import local_scenario
 import network_run
 import protected_run
+import regional_readiness_replay
 from scenario import utc
 import workload_plan
 import workload_progress
@@ -399,6 +400,15 @@ class WorkloadPlanTest(unittest.TestCase):
         self.assertEqual((result["denied_backend_invocations"], result["authorized_backend_invocations"]), (0, 1))
         self.assertEqual(result["records_decisions"], {"attempted": 1, "completed": 1})
         self.assertFalse(result["cloud_evidence"])
+
+    def test_product_readiness_requires_an_eligible_origin(self):
+        receipt = regional_readiness_replay.rehearse()
+        observations = receipt["observations"]
+        self.assertEqual(observations["gateway_still_live"]["status"], 200)
+        self.assertEqual(observations["model_failure_failover"]["region"], "secondary")
+        self.assertEqual(observations["both_dependencies_unready"]["status"], 503)
+        self.assertEqual(observations["peer_no_eligible_origin"]["status"], 503)
+        self.assertEqual(observations["secondary_refuses_peer_directly"]["status"], 403)
 
     def test_local_evidence_rehash_refuses_tampering_and_links(self):
         journal = self.root / "local-governance"
