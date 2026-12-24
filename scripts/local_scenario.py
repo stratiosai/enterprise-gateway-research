@@ -116,7 +116,7 @@ def resume(folder, run, scenario, expected_digest, names):
     return verify(folder, run, scenario, expected_digest, names)
 
 
-def main(argv, *, scenario, names, prepare, inputs=(), lane=None, replay=None):
+def main(argv, *, scenario, names, prepare, inputs=(), lane=None, replay=None, pins=()):
     command = f"scenario.py {scenario}" + (f" {lane}" if lane else "")
     parser = argparse.ArgumentParser(prog=command, description=__doc__)
     parser.add_argument("--run", required=True)
@@ -131,6 +131,8 @@ def main(argv, *, scenario, names, prepare, inputs=(), lane=None, replay=None):
     parser.add_argument("--plan-sha256")
     for name in inputs:
         parser.add_argument("--" + name.replace("_", "-"), type=Path)
+    for name in pins:
+        parser.add_argument("--" + name.replace("_", "-"))
     args = parser.parse_args(argv)
     previous = signal.signal(signal.SIGTERM, interrupt)
     try:
@@ -157,7 +159,7 @@ def main(argv, *, scenario, names, prepare, inputs=(), lane=None, replay=None):
             print(json.dumps(completed | {"source_replay_verified": True}))
             return 0
         if args.verify_evidence or args.resume_evidence or args.cleanup:
-            if (args.expires_at or any(getattr(args, name) is not None for name in inputs)
+            if (args.expires_at or any(getattr(args, name) is not None for name in (*inputs, *pins))
                     or not re.fullmatch(r"[a-f0-9]{64}", args.plan_sha256 or "")):
                 raise ValueError("local closeout needs only the run and the reviewed plan digest")
             details = folder, args.run, scenario, args.plan_sha256

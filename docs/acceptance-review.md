@@ -75,3 +75,30 @@ Omit `--q` to check all 23 decisions. Verification fails when required measureme
 Run the [offline federation review](federation-evidence.md#run-the-offline-federation-review) with the saved matrix and any available native, incident and catalog receipts. The resulting `federation-review.json` includes a `q20_candidate` section. The approved run pins the Q20 decision row and each source file. The draft reports the reconciled matrix separately from the primary native client evidence. It also shows the remaining receipt and review requirements.
 
 Use the draft to prepare the reviewed Q20 evidence packet after the live run. Attach the originating portal or runtime receipts and the independent reviewer evidence. The draft stays inconclusive even when the normalized checks pass.
+
+## Rehearse the identity regression and release gate
+
+![Azure identity and runtime boundaries next to the private Terraform verifier, the four local checks, and the inconclusive JSON receipt](../diagrams/milestones/M02.07-identity-regression-release-gate.png)
+
+
+Use the private [team-to-Terraform handoff](publishing-standard.md#bind-the-team-submission-to-the-terraform-handoff) and a saved Terraform plan JSON for the selected native MCP route. The handoff digest covers its canonical JSON. The submission review digest covers the original file bytes. Supply a new local run alias and expiry.
+
+```sh
+python3 scripts/scenario.py identity-regression --run "$RUN" --expires-at "$EXPIRES_AT" \\
+  --handoff "$PRIVATE_HANDOFF" --handoff-sha256 "$REVIEWED_HANDOFF_SHA" \\
+  --terraform-plan "$PRIVATE_TERRAFORM_PLAN_JSON" \\
+  --submission-review "$PRIVATE_SUBMISSION" --submission-sha256 "$REVIEWED_SUBMISSION_SHA"
+```
+
+Repeat the command with `--apply --plan-sha256 "$LOCAL_PLAN_SHA"`. Then use `identity-regression --run "$RUN" --verify-evidence --plan-sha256 "$LOCAL_PLAN_SHA"` to rehash the saved report without reopening the listeners or running the authorization cases.
+
+| Contract | Offline proof |
+|---|---|
+| Q02 | Run the signed-token Catalog-to-Records TLS suite. Check equal tool discovery, different A/B record outcomes, the wrong audience and refused reuse of an inbound credential. |
+| Q09 | Commit once, then reconcile lost response and concurrent retry. Refuse mutations and expired approvals. |
+| Q15 | Compare the fixture's ownership and entitlement inventory before and after, then deny still-valid fixture credentials and preserve the peer control. These checks run as separate fixtures. |
+| Q22 | Verify an approved app-only health action, direct user-record refusal and two-user comparison against a synthetic vendor ACL. |
+
+The local plan pins the team submission, saved Terraform plan, reviewed policy bytes, policy source digests and all four contract rows. The release verifier checks the single MCP route change and refuses three negative plan variants that add Entra app-role assignments, delegated consent or Azure RBAC. `implicit_role_grants` counts changes in that reviewed plan. Directory effective permissions still require live readback.
+
+Run `eg-8e10c8b73b6e` used the saved Terraform mock plan for the Service Desk handoff and rehashed the combined local report. It recorded one committed write and zero implicit role grants. The report remains inconclusive and records data-owner sign-off as pending. Use the separate [acceptance gate](#enforce-the-gate-at-verification) for owner-reviewed live evidence.

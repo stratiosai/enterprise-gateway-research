@@ -1,6 +1,8 @@
 from copy import deepcopy
+from hashlib import sha256
 from pathlib import Path
 import sys
+from tempfile import TemporaryDirectory
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
@@ -60,6 +62,32 @@ class McpPlanReviewTest(unittest.TestCase):
         self.handoff["promotion_sha256"] = "0" * 64
         with self.assertRaisesRegex(ValueError, "differs from the reviewed artifact"):
             self.check()
+
+    def test_identity_regression_pins_policy_and_refuses_added_grant_actions(self):
+        from identity_regression import GRANTS, verify_release
+        from publish import bind_submission_review
+        from scenario import checkpoint_once, digest
+
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "team-submission.json"
+            case = self.handoff | {"promotion_sha256": "a" * 64, "scope": {"service": "test", "owner": "team"},
+                                   "catalog": {"test-catalog": {}}, "policy_xml": "<policies />"}
+            case["policy_sha256"] = sha256(case["policy_xml"].encode()).hexdigest()
+            checkpoint_once(path, {"run": "eg-123456789abc", "service": "test", "owner": "team",
+                                   "catalog_asset": "test-catalog", "promotion_sha256": "a" * 64,
+                                   "rehearsal_plan_sha256": "b" * 64, "synthetic_read_and_withdrawal_verified": True,
+                                   "cloud_evidence": False})
+            review_sha = digest(path)
+            handoff = bind_submission_review(case, path, review_sha)
+            plan = {"resource_changes": [self.row]}
+            result = verify_release(handoff, plan, path, review_sha)
+            self.assertEqual(result["implicit_role_grants"], 0)
+            self.assertEqual(result["injected_grant_types_refused"], list(GRANTS))
+            self.assertFalse(result["policy_deployment_verified"])
+            with self.assertRaisesRegex(ValueError, "different policy bytes"):
+                verify_release(handoff | {"policy_xml": "<policies><inbound /></policies>"}, plan, path, review_sha)
+            with self.assertRaisesRegex(ValueError, "approved digest"):
+                verify_release(handoff, plan, path, "f" * 64)
 
     def test_can_require_the_approved_team_submission_receipt(self):
         plan = {"resource_changes": [self.row]}

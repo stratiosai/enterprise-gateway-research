@@ -318,6 +318,9 @@ def main():
     if sys.argv[1:2] == ["revocation"]:
         from revocation_replay import main as revocation
         return revocation(sys.argv[2:])
+    if sys.argv[1:2] == ["identity-regression"]:
+        from identity_regression import main as identity_regression
+        return identity_regression(sys.argv[2:])
     if sys.argv[1:2] == ["vendor-entitlements"]:
         from vendor_replay import main as vendor_entitlements
         return vendor_entitlements(sys.argv[2:])
