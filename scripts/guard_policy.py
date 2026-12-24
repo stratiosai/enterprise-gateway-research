@@ -123,7 +123,29 @@ def draft(resource, baseline, current, proposed, *, profile="inherited"):
             "publish_xml": merged, "preserved_server_blocks": count}
 
 
-def draft_from_handoff(handoff, reviewed_sha, baseline, baseline_sha, current):
+def terraform_release_evidence(handoff, handoff_sha, raw, expected_sha):
+    if raw is None:
+        if handoff.get("team_submission_review") is not None or expected_sha is not None:
+            raise ValueError("team handoff requires its approved Terraform plan review receipt")
+        return {}
+    if hashlib.sha256(raw).hexdigest() != expected_sha:
+        raise ValueError("Terraform plan review receipt differs from the approved digest")
+    review = unique_json(raw)
+    if (review["handoff_sha256"] != handoff_sha or review["apim_api_id"].lower() != handoff["apim_api_id"].lower()
+            or review.get("team_submission_review") != handoff.get("team_submission_review")
+            or review["policy_deployment_verified"] is not False
+            or review["terraform_route"]["action"] not in {"create", "update", "no-op"}
+            or not re.fullmatch(r"[a-f0-9]{64}", review["terraform_plan_json_sha256"])):
+        raise ValueError("Terraform plan review receipt belongs to a different API or handoff")
+    evidence = {"handoff_sha256": handoff_sha, "terraform_review_sha256": expected_sha,
+                "terraform_plan_json_sha256": review["terraform_plan_json_sha256"]}
+    if "team_submission_review" in handoff:
+        evidence["team_submission_review"] = handoff["team_submission_review"]
+    return {"release_evidence": evidence}
+
+
+def draft_from_handoff(handoff, reviewed_sha, baseline, baseline_sha, current, *,
+                       terraform_review=None, terraform_review_sha=None):
     from catalog_release import APIM_ROUTE, document_hash
 
     if document_hash(handoff) != reviewed_sha or handoff.get("deployment_performed") is not False:
@@ -137,7 +159,8 @@ def draft_from_handoff(handoff, reviewed_sha, baseline, baseline_sha, current):
     proposed = handoff["policy_xml"]
     if sha256(baseline) != baseline_sha or sha256(proposed) != handoff["policy_sha256"]:
         raise ValueError("the baseline or proposed XML differs from its reviewed digest")
-    return draft(current["resource"], baseline, current, proposed)
+    release = terraform_release_evidence(handoff, reviewed_sha, terraform_review, terraform_review_sha)
+    return draft(current["resource"], baseline, current, proposed) | release
 
 
 def apply_reviewed(client, plan, *, hold=None):
@@ -148,7 +171,7 @@ def apply_reviewed(client, plan, *, hold=None):
         raise PolicyConflict("live revision changed since plan review; re-review current security state",
                              stage="preflight", observed=current)
     reviewed = draft(client.resource, plan["baseline_xml"], current, plan["proposed_xml"], profile=plan["profile"])
-    if reviewed != plan:
+    if reviewed != {key: value for key, value in plan.items() if key != "release_evidence"}:
         raise ValueError("live revision changed since plan review; re-review current security state")
     client.publish(plan["publish_xml"], plan["expected_etag"])
     applied = client.snapshot()
@@ -162,10 +185,13 @@ def apply_reviewed(client, plan, *, hold=None):
 def publication_receipt(client, plan, plan_hash, observed, outcome, *, observed_stage=None):
     if observed is not None:
         observed = {"etag": etag(observed["etag"]), "policy_sha256": sha256(observed["xml"])}
-    return {"resource": client.resource, "utc": utc().isoformat(), "outcome": outcome,
-            "plan_sha256": plan_hash, "expected_etag": plan["expected_etag"],
-            "expected_live_sha256": plan["expected_live_sha256"], "observed": observed,
-            "refusal_stage": observed_stage, "preserved_server_blocks": plan["preserved_server_blocks"]}
+    receipt = {"resource": client.resource, "utc": utc().isoformat(), "outcome": outcome,
+               "plan_sha256": plan_hash, "expected_etag": plan["expected_etag"],
+               "expected_live_sha256": plan["expected_live_sha256"], "observed": observed,
+               "refusal_stage": observed_stage, "preserved_server_blocks": plan["preserved_server_blocks"]}
+    if "release_evidence" in plan:
+        receipt["release_evidence"] = plan["release_evidence"]
+    return receipt
 
 
 def resource_id(binding, api_id):
@@ -265,6 +291,8 @@ def main():
     handoff_action.add_argument("--baseline-sha256", required=True)
     handoff_action.add_argument("--snapshot", type=Path, required=True)
     handoff_action.add_argument("--snapshot-sha256", required=True)
+    handoff_action.add_argument("--terraform-review", type=Path)
+    handoff_action.add_argument("--terraform-review-sha256")
     handoff_action.add_argument("--plan", type=Path, required=True)
     plan_action = actions.add_parser("plan")
     plan_action.add_argument("--baseline", type=Path, required=True)
@@ -294,8 +322,12 @@ def main():
             snapshot = bounded_file(args.snapshot, 512 * 1024)
             if hashlib.sha256(snapshot).hexdigest() != args.snapshot_sha256:
                 raise ValueError("the saved policy snapshot differs from its reviewed digest")
+            if bool(args.terraform_review) != bool(args.terraform_review_sha256):
+                raise ValueError("supply the Terraform plan review receipt and its approved digest together")
+            review = bounded_file(args.terraform_review, 512 * 1024, private=True) if args.terraform_review else None
             result = draft_from_handoff(handoff, args.reviewed_handoff_sha256, baseline,
-                                        args.baseline_sha256, unique_json(snapshot))
+                                        args.baseline_sha256, unique_json(snapshot), terraform_review=review,
+                                        terraform_review_sha=args.terraform_review_sha256)
             checkpoint_once(args.plan, result)
             print(json.dumps({"plan_sha256": digest(args.plan), "handoff_sha256": args.reviewed_handoff_sha256,
                               "snapshot_sha256": args.snapshot_sha256,

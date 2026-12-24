@@ -1,4 +1,6 @@
 from datetime import datetime, timedelta, timezone
+from hashlib import sha256
+import json
 from pathlib import Path
 import sys
 import unittest
@@ -63,6 +65,43 @@ class PolicyGuardTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unrecognized live policy drift"):
             guard.draft_from_handoff(handoff, reviewed, BASELINE, baseline_sha,
                                      snapshot | {"xml": BLOCKED.replace("<backend>", "<backend><forward-request />")})
+
+    def test_team_policy_plan_and_publication_retain_the_approved_terraform_review(self):
+        from catalog_release import document_hash
+
+        api = (f"/subscriptions/{uuid4()}/resourceGroups/lab/providers/"
+               "Microsoft.ApiManagement/service/gateway/apis/service-desk-tools")
+        team = {"receipt_sha256": "a" * 64, "run": "eg-0123456789ab", "rehearsal_plan_sha256": "b" * 64}
+        handoff = {"apim_api_id": api, "deployment_performed": False, "team_submission_review": team,
+                   "policy_xml": PROPOSED, "policy_sha256": guard.sha256(PROPOSED)}
+        handoff_sha = document_hash(handoff)
+        client = FakePolicy(BLOCKED)
+        client.resource = api + "/policies/policy"
+        snapshot = client.snapshot() | {"resource": client.resource}
+        review = {"handoff_sha256": handoff_sha, "apim_api_id": api, "team_submission_review": team,
+                  "terraform_plan_json_sha256": "c" * 64, "policy_deployment_verified": False,
+                  "terraform_route": {"address": "azapi_resource.route", "action": "create"}}
+
+        def draft(raw=None, checksum=None):
+            return guard.draft_from_handoff(handoff, handoff_sha, BASELINE, guard.sha256(BASELINE), snapshot,
+                                            terraform_review=raw, terraform_review_sha=checksum)
+
+        with self.assertRaisesRegex(ValueError, "requires its approved Terraform plan review"):
+            draft()
+        payload = json.dumps(review).encode()
+        with self.assertRaisesRegex(ValueError, "differs from the approved digest"):
+            draft(payload, "d" * 64)
+        for change in ({"apim_api_id": api + "-other"}, {"team_submission_review": team | {"receipt_sha256": "e" * 64}}):
+            altered = json.dumps(review | change).encode()
+            with self.assertRaisesRegex(ValueError, "different API or handoff"):
+                draft(altered, sha256(altered).hexdigest())
+        checksum = sha256(payload).hexdigest()
+        plan = draft(payload, checksum)
+        observed = guard.apply_reviewed(client, plan)
+        receipt = guard.publication_receipt(client, plan, "f" * 64, observed, "applied")
+        self.assertTrue(guard.block(guard.policy(observed["xml"])[0][0]))
+        self.assertEqual(receipt["release_evidence"]["terraform_review_sha256"], checksum)
+        self.assertEqual(receipt["release_evidence"]["team_submission_review"], team)
 
     def test_block_arriving_between_review_and_put_is_preserved_on_retry(self):
         client = FakePolicy(BASELINE)
