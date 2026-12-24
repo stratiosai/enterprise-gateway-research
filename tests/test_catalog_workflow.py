@@ -3,6 +3,7 @@
 from contextlib import redirect_stdout
 from datetime import timedelta
 from decimal import Decimal
+from hashlib import sha256
 import io
 import json
 import os
@@ -25,7 +26,8 @@ from protected_stage import stage_cleanup_receipt
 from scenario import checkpoint_once, digest, read, utc
 
 RUN = "eg-123456789abc"
-STAGE_SHA = "a" * 64
+STAGE_BYTES = b"synthetic Terraform plan bytes"
+STAGE_SHA = sha256(STAGE_BYTES).hexdigest()
 BUDGET_SHA = "b" * 64
 
 
@@ -102,12 +104,17 @@ class FreeCatalogWorkflowTest(TestCase):
                 self.assertEqual(script, "protected_stage.py")
                 if args[0] == "plan":
                     self.assertEqual(args[-2:], ("--stage", "catalog-free"))
+                    binary = directory / "infra/lab/api-center/catalog-free.tfplan"
+                    binary.parent.mkdir(parents=True, mode=0o700)
+                    binary.write_bytes(STAGE_BYTES)
+                    binary.chmod(0o600)
                     return stage | {"plan_sha256": STAGE_SHA}
                 if args[0] == "apply":
                     self.assertEqual(args[-2:], ("--plan-sha256", STAGE_SHA))
                     started = {"sha256": STAGE_SHA, "utc": utc().isoformat()}
                     checkpoint_once(directory / "catalog-free.started.json", started)
-                    checkpoint_once(directory / "catalog-free.applied.json", stage | started)
+                    checkpoint_once(directory / "catalog-free.applied.json",
+                                    {"stage": "catalog-free", "creates": stage["creates"]} | started)
                     return stage | started
                 self.assertEqual(args[0], "cleanup")
                 self.assertIn(sample, store)
@@ -201,6 +208,18 @@ class FreeCatalogWorkflowTest(TestCase):
                                    "--teardown-sha256", digest(journal / "teardown.json"))
                 self.assertTrue(closeout["evidence_verified"])
                 self.assertEqual(closeout["budget_evidence"], "scoped_readback")
+                self.assertEqual(closeout["catalog_stage_approval"]["stage_plan_sha256"], STAGE_SHA)
+                approval_path = journal / "catalog-approval.json"
+                original_approval = approval_path.read_bytes()
+                approval_path.write_text(json.dumps(read(approval_path) | {"workload_plan_sha256": "d" * 64}))
+                with self.assertRaisesRegex(ValueError, "catalog stage approval differs"):
+                    workload_plan.report(directory, "catalog-deployment", evidence_pins=pins)
+                approval_path.write_bytes(original_approval)
+                binary = directory / "infra/lab/api-center/catalog-free.tfplan"
+                binary.write_bytes(b"different synthetic plan")
+                with self.assertRaisesRegex(ValueError, "catalog stage approval differs"):
+                    workload_plan.report(directory, "catalog-deployment", evidence_pins=pins)
+                binary.write_bytes(STAGE_BYTES)
                 self.assertIsNone(closeout["resume_mode"])
                 self.assertEqual((closeout["estimated_usd"], closeout["actual_cost_usd"], closeout["cost_scope"]),
                                  ("0", "0.01", "target_and_teardown"))

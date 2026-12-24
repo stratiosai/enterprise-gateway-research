@@ -192,6 +192,8 @@ def build(directory, binding, scenario, profile, stages, owner, inputs, *, budge
         "inputs_sha256": {name: file_hash(path) for name, path in files.items()}
         | {"manifest": sha256(manifest).hexdigest()},
     }
+    if scenario == "catalog-deployment" and plan["stages"] == ["catalog-free", "replay"]:
+        plan["catalog_stage_approval_required"] = True
     checksum = sha256(json.dumps(plan, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     return plan | {"plan_sha256": checksum}
 
@@ -361,8 +363,13 @@ def verify_compound_closeout(directory, scenario, plan, index_sha, teardown_sha,
         resume_mode = mode
     if require_recollected and resume_mode != "collected_saved_sources":
         raise ValueError("no verified collection-only rebuild for this approved attempt")
-    return {"evidence_verified": True, "indexed_files_verified": observed["indexed_files_verified"],
-            "observed": observed["observed"], "resume_mode": resume_mode}
+    result = {"evidence_verified": True, "indexed_files_verified": observed["indexed_files_verified"],
+              "observed": observed["observed"], "resume_mode": resume_mode}
+    if scenario == "catalog-deployment" and plan.get("catalog_stage_approval_required") is True:
+        from catalog_run import verify_stage_approval
+
+        result["catalog_stage_approval"] = verify_stage_approval(directory, plan, started)
+    return result
 
 def report(directory, scenario, cost_receipt=None, *, evidence_pins=None, require_recollected=False):
     if require_recollected and evidence_pins is None:

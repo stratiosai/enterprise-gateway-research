@@ -54,8 +54,10 @@ class CatalogRunTest(unittest.TestCase):
         invoke = Mock(side_effect=[self.quote, self.plan, self.applied])
         with TemporaryDirectory() as tmp:
             journal = Path(tmp)
+            checkpoint_once(journal / "started.json", {"attempt": "c" * 32, "workload_plan_sha256": "e" * 64})
             catalog_run.provision(self.binding, journal, "a" * 64, invoke=invoke, approve=lambda *_: "b" * 64)
             self.assertEqual(json.loads((journal / "catalog-applied.json").read_text()), self.applied)
+            self.assertEqual(json.loads((journal / "catalog-approval.json").read_text())["stage_plan_sha256"], "b" * 64)
         self.assertEqual(invoke.call_args.args[-2:], ("--plan-sha256", "b" * 64))
 
     def test_failed_version_control_cannot_be_published_as_verified(self):

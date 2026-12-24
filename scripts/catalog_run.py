@@ -1,6 +1,7 @@
 """Run the disposable API Center deployment proof with reviewed plans and cleanup."""
 
 import argparse
+from hashlib import sha256
 import json
 import os
 import re
@@ -9,8 +10,9 @@ import subprocess
 import sys
 
 from protected_run import child, evidence_file, execute, interrupt, lease_limit, review_digest
-from protected_stage import CATALOG_FREE_ADDRESSES
-from scenario import ROOT, RUNS, digest, lab_cost, read, utc, write_once
+from protected_stage import CATALOG_FREE_ADDRESSES, STAGES
+from receipt_signatures import bounded_file
+from scenario import ROOT, RUNS, checkpoint_once, digest, lab_cost, read, utc
 from workload_evidence import catalog, private
 import workload_plan
 
@@ -67,6 +69,43 @@ def collect_saved(binding, attempt, *, invoke=None):
     return {key: digest(path) for key, path in files.items()}
 
 
+def stage_plan_checksum(plan):
+    checksum = plan.get("plan_sha256", "")
+    creates = plan.get("creates", [])
+    if (plan.get("stage") != STAGE or len(creates) != 1 or creates[0] not in CATALOG_FREE_ADDRESSES
+            or plan.get("estimated_usd") != "0" or not re.fullmatch(r"[a-f0-9]{64}", checksum)):
+        raise ValueError("catalog plan must contain one reviewed Free-tier resource")
+    return checksum
+
+
+def verify_stage_approval(directory, workload, started):
+    journal = directory / "catalog-deployment"
+    plan_path = journal / "catalog-plan.json"
+    plan = private(plan_path)
+    approval = private(journal / "catalog-approval.json")
+    stage_started = private(directory / f"{STAGE}.started.json")
+    applied = private(directory / f"{STAGE}.applied.json")
+    compound_applied = private(journal / "catalog-applied.json")
+    fixture = private(directory / "catalog-deployment-fixture.started.json")
+    checksum = stage_plan_checksum(plan)
+    binary = directory / STAGES[STAGE] / f"{STAGE}.tfplan"
+    binary_sha = sha256(bounded_file(binary, 16 * 1024 * 1024, private=True)).hexdigest()
+    expected = {"run": workload["run"], "attempt": started["attempt"],
+                "workload_plan_sha256": workload["plan_sha256"], "stage_plan_sha256": checksum,
+                "stage_summary_sha256": workload_plan.file_hash(plan_path)}
+    if (any(approval[key] != value for key, value in expected.items()) or checksum != binary_sha
+            or checksum != stage_started["sha256"] or checksum != applied["sha256"]
+            or applied["stage"] != STAGE or applied["creates"] != plan["creates"]
+            or compound_applied != (applied | {"estimated_usd": "0"})):
+        raise ValueError("catalog stage approval differs from the original workload or Terraform receipts")
+    began, approved, applying, deployed, tested = (
+        lab_cost.timestamp(row[field]) for row, field in ((started, "started_utc"), (approval, "utc"),
+                                                         (stage_started, "utc"), (applied, "utc"), (fixture, "utc")))
+    if not began <= approved <= applying <= deployed <= tested < lab_cost.timestamp(workload["expires_at"]):
+        raise ValueError("catalog stage approval, apply and test are outside the original attempt or lease")
+    return {"stage": STAGE, "stage_plan_sha256": checksum, "estimated_usd": "0"}
+
+
 def provision(binding, journal, budget_digest, *, invoke=child, approve=review_digest):
     run_scope = ("--run", binding["run"])
     if budget_digest is not None:
@@ -77,24 +116,26 @@ def provision(binding, journal, budget_digest, *, invoke=child, approve=review_d
     budget_status = workload_plan.budget_evidence(budget, binding)
     if budget_digest is not None and (budget_status != "scoped_readback" or budget["budget_plan_sha256"] != budget_digest):
         raise ValueError("fresh budget readback differs from the approved foundation")
-    write_once(journal / "budget.json", budget)
+    checkpoint_once(journal / "budget.json", budget)
 
     scope = (*run_scope, "--stage", STAGE)
     plan = invoke("protected_stage.py", "plan", *scope, timeout=lease_limit(binding, 600))
-    checksum = plan.get("plan_sha256", "")
-    creates = plan.get("creates", [])
-    if (plan.get("stage") != STAGE or len(creates) != 1 or creates[0] not in CATALOG_FREE_ADDRESSES
-            or plan.get("estimated_usd") != "0" or not re.fullmatch(r"[a-f0-9]{64}", checksum)):
-        raise ValueError("catalog plan must contain one reviewed Free-tier resource")
-    write_once(journal / "catalog-plan.json", plan)
+    checksum = stage_plan_checksum(plan)
+    plan_path = journal / "catalog-plan.json"
+    checkpoint_once(plan_path, plan)
     if approve(plan, lease_limit(binding, 600)) != checksum:
         raise ValueError("catalog plan declined or reviewed digest did not match")
+    started = private(journal / "started.json")
+    checkpoint_once(journal / "catalog-approval.json", {
+        "run": binding["run"], "attempt": started["attempt"], "workload_plan_sha256": started["workload_plan_sha256"],
+        "stage_plan_sha256": checksum, "stage_summary_sha256": workload_plan.file_hash(plan_path), "utc": utc().isoformat(),
+    })
     receipt = invoke("protected_stage.py", "apply", *scope, "--plan-sha256", checksum,
                      timeout=lease_limit(binding, 600))
     if (receipt.get("stage") != STAGE or receipt.get("sha256") != checksum
             or receipt.get("creates") != plan["creates"] or receipt.get("estimated_usd") != "0"):
         raise ValueError("catalog apply receipt does not match the approved plan")
-    write_once(journal / "catalog-applied.json", receipt)
+    checkpoint_once(journal / "catalog-applied.json", receipt)
 
 
 def main(argv):
