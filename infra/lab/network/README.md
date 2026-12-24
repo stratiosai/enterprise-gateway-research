@@ -116,6 +116,29 @@ python3 scripts/protected_stage.py apply --run "$RUN" --stage network-employee-e
   --plan-sha256 "$REVIEWED_EDGE_DIGEST"
 ```
 
+### Prepare run-owned certificate and logging prerequisites
+
+When the lab has no approved certificate or Log Analytics workspace to reuse, apply the budget and bind the whole private edge estimate first. Prepare private JSON containing the signed-in certificate issuer's Entra object ID as `issuer_principal_id` and its single public IPv4 address as `issuer_ipv4`. Run the following before applying the paid gateway stages.
+
+```bash
+python3 scripts/protected_stage.py plan --run "$RUN" --stage network-edge-support \
+  --inputs "$EDGE_SUPPORT_INPUTS"
+python3 scripts/protected_stage.py apply --run "$RUN" --stage network-edge-support \
+  --plan-sha256 "$REVIEWED_SUPPORT_PLAN"
+python3 scripts/issue_edge_lab_certificate.py --run "$RUN" --out "$CERTIFICATE_RECEIPT"
+terraform -chdir="$EDGE_SUPPORT_STATE" output -json employee_edge > "$PRIVATE_EDGE_INPUTS"
+```
+
+This stage uses one Standard Key Vault with default-deny network rules, a certificate issuer assignment scoped to that vault, a dedicated WAF identity with vault-scoped read access, and a pay-as-you-go workspace with 30-day retention and a 0.5 GB daily cap. The issuance script creates a certificate for the run's reserved `.test` hostname inside Key Vault and retains the public certificate and versionless reference. The private key is retrieved by Application Gateway through its dedicated managed identity. Keep the `.test` hostname and public certificate scoped to the lab runner. Use a trusted certificate from the enterprise owner for production.
+
+After the network foundation creates the delegated employee subnet, bind that subnet to the leased vault and verify readback before planning the WAF. The network template enables the Key Vault service endpoint on that subnet. Configure private DNS so the lab listener name resolves to the private frontend from the test client. Validate the isolated client path and trust the issued public certificate in its lab process trust bundle. [Key Vault certificate networking](https://learn.microsoft.com/en-us/azure/application-gateway/key-vault-certs)
+
+```bash
+python3 scripts/issue_edge_lab_certificate.py --run "$RUN" --bind-subnet --out "$VAULT_NETWORK_RECEIPT"
+```
+
+In the private evidence directory, keep the reviewed plan digests and the certificate and network receipts. Teardown removes the WAF before deleting the run-owned workspace, vault and identity. The synthetic vault name remains protected by the seven-day Key Vault soft-delete window.
+
 ### Prepare the private streaming runtime
 
 [Runtime foundation architecture](../../../diagrams/milestones/M04.06-private-runtime-foundation.png)

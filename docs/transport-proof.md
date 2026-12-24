@@ -100,6 +100,12 @@ Teardown finished at 21:07 UTC. The Container Apps environment stayed scheduled 
 M04.06 remains open for the private WAF path, supported native clients, and their reconnect semantics. The disposable direct probe uses a fresh request ID and nonce on retry, and verifies completed read-only results and server-side cancellation.
 
 
+## Live private edge prerequisites
+
+On December 24, East US run `eg-0aa59487535b` applied the reviewed `network-edge-support` Terraform plan with all five actual-spend notifications verified. Azure created the dedicated Standard Key Vault, 30-day pay-as-you-go Log Analytics workspace, user-assigned gateway identity and two vault-scoped assignments. Azure Authorization listed Certificates Officer for the temporary issuer and Secrets User for the gateway identity at the exact vault scope.
+
+The issuance script read the enabled certificate from Key Vault, verified the SAN for `eg-0aa59487535b.employee.test`, matched the returned public certificate bytes to the Azure thumbprint, and recorded the versionless secret URI. The private key remained in Key Vault. The lease was quoted at $17.31 for the whole three-hour streaming topology. This run applied only the prerequisite resources. At 21:48:04 UTC Terraform verified empty state, and a separate Azure read confirmed the resource group was absent and both lab subscriptions had zero remaining run resources. Private DNS, WAF certificate retrieval and TLS, traffic through Standard v2 and the runtime log join remain separate live checks. [Runbook](../infra/lab/network/README.md#prepare-run-owned-certificate-and-logging-prerequisites)
+
 ## Join the private WAF path
 
 [Private streaming evidence diagram](../diagrams/milestones/M04.06-private-streaming-evidence.png)

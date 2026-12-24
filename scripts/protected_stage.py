@@ -10,7 +10,7 @@ import subprocess
 import time
 from datetime import timedelta
 from decimal import Decimal
-from ipaddress import ip_network
+from ipaddress import ip_address, ip_network
 
 import lab_cost
 from federation import CLIENTS
@@ -157,6 +157,7 @@ TYPES["federation-publish-runtime"] = REQUIRED_TYPES["federation-publish-runtime
 NETWORK_PROFILE = "apim-standard-v2-network"
 EDGE_PROFILE = lab_cost.WAF_PROFILE
 EDGE_STAGE = "network-employee-edge"
+EDGE_SUPPORT_STAGE = "network-edge-support"
 EDGE_RUNTIME_STAGE = "network-stream-runtime"
 EDGE_IDENTITY_STAGE = "network-stream-identity"
 EDGE_TRANSPORT_STAGE = "network-stream-publish"
@@ -228,7 +229,19 @@ ROOT_FIELDS[EDGE_TRANSPORT_STAGE] = set()
 TYPES[EDGE_TRANSPORT_STAGE] = REQUIRED_TYPES[EDGE_TRANSPORT_STAGE] = TYPES[TRANSPORT_STAGE] | {
     address.split(".")[0] for address in EDGE_TRANSPORT_EXTRA
 }
-NETWORK_LAB_STAGES = {*NETWORK_STAGES, EDGE_STAGE, EDGE_RUNTIME_STAGE, EDGE_IDENTITY_STAGE, EDGE_TRANSPORT_STAGE}
+EDGE_SUPPORT_CREATES = {
+    "azurerm_key_vault.edge", "azurerm_user_assigned_identity.edge",
+    "azurerm_log_analytics_workspace.edge", "azurerm_role_assignment.issue", "azurerm_role_assignment.read",
+}
+STAGES[EDGE_SUPPORT_STAGE] = "infra/lab/edge-support"
+CLOUD_PREREQUISITE[EDGE_SUPPORT_STAGE] = None
+ROOT_FIELDS[EDGE_SUPPORT_STAGE] = {"issuer_ipv4", "issuer_principal_id"}
+TYPES[EDGE_SUPPORT_STAGE] = REQUIRED_TYPES[EDGE_SUPPORT_STAGE] = {
+    address.split(".")[0] for address in EDGE_SUPPORT_CREATES
+}
+NETWORK_LAB_STAGES = {
+    *NETWORK_STAGES, EDGE_STAGE, EDGE_RUNTIME_STAGE, EDGE_IDENTITY_STAGE, EDGE_TRANSPORT_STAGE, EDGE_SUPPORT_STAGE,
+}
 
 
 
@@ -259,7 +272,7 @@ def scoped_federation_stage(directory, manifest, stage):
     else:
         return
     if stage not in NETWORK_LAB_STAGES:
-        incompatible += ("network-foundation", EDGE_IDENTITY_STAGE)
+        incompatible += ("network-foundation", EDGE_IDENTITY_STAGE, EDGE_SUPPORT_STAGE)
     if any((directory / f"{name}.inputs.json").exists() for name in incompatible):
         raise ValueError("protected-read, foundation, federation and private-network proofs must use separate run state")
 
@@ -475,6 +488,31 @@ def review_transport_stage(address, attrs, parameters, manifest):
         raise ValueError("transport can publish only the exact probe and its metadata")
 
 
+def review_edge_support(address, attrs, manifest, parameters):
+    if address == "azurerm_key_vault.edge":
+        acl, = attrs["network_acls"]
+        require = (attrs["name"] == f"eg{manifest['run'][3:]}edge" and attrs["sku_name"] == "standard"
+                   and attrs["rbac_authorization_enabled"] is True and attrs["tenant_id"] == manifest["tenant_id"]
+                   and attrs["public_network_access_enabled"] is True and attrs["soft_delete_retention_days"] == 7
+                   and attrs["purge_protection_enabled"] is False and acl["bypass"] == "AzureServices"
+                   and acl["default_action"] == "Deny" and acl["ip_rules"] == [parameters["issuer_ipv4"]]
+                   and not acl["virtual_network_subnet_ids"])
+    elif address == "azurerm_log_analytics_workspace.edge":
+        require = (attrs["name"] == manifest["run"] + "-edge-logs" and attrs["sku"] == "PerGB2018"
+                   and attrs["retention_in_days"] == 30 and attrs["daily_quota_gb"] == 0.5)
+    elif address == "azurerm_user_assigned_identity.edge":
+        require = attrs["name"] == manifest["run"] + "-edge-certificate"
+    elif address == "azurerm_role_assignment.issue":
+        require = (attrs["role_definition_name"] == "Key Vault Certificates Officer"
+                   and attrs["principal_id"] == parameters["issuer_principal_id"])
+    elif address == "azurerm_role_assignment.read":
+        require = attrs["role_definition_name"] == "Key Vault Secrets User" and attrs["principal_type"] == "ServicePrincipal"
+    else:
+        raise ValueError("unexpected edge support resource")
+    if not require or ("tags" in attrs and attrs["tags"] != run_tags(manifest)):
+        raise ValueError("edge support resource differs from the leased certificate and logging contract")
+
+
 def review_edge_stream_runtime(address, attrs, manifest, parameters):
     run = manifest["run"]
     scope = rg_scope(manifest)
@@ -612,6 +650,8 @@ def review(plan, stage, manifest, parameters):
                 or attrs["body"] != {"properties": {"publicNetworkAccess": "Disabled"}}
             ):
                 raise ValueError("the only authorized gateway patch disables public access on the run gateway")
+        if stage == EDGE_SUPPORT_STAGE:
+            review_edge_support(item["address"], attrs, manifest, parameters)
         if stage == EDGE_RUNTIME_STAGE:
             review_edge_stream_runtime(item["address"], attrs, manifest, parameters)
         if stage == EDGE_STAGE:
@@ -695,6 +735,19 @@ def review(plan, stage, manifest, parameters):
             expected |= EDGE_FOUNDATION_CREATES
         if set(added) != expected:
             raise ValueError("network stage differs from the reviewed isolated resources")
+    if stage == EDGE_SUPPORT_STAGE:
+        if set(added) != EDGE_SUPPORT_CREATES:
+            raise ValueError("edge support differs from the leased vault, workspace, identity and roles")
+        config = {row["address"]: row["expressions"] for row in plan["configuration"]["root_module"]["resources"]
+                  if row["address"].startswith("azurerm_role_assignment.")}
+        for role in ("issue", "read"):
+            require_role = config[f"azurerm_role_assignment.{role}"]
+            if set(require_role["scope"]["references"]) != {"azurerm_key_vault.edge.id", "azurerm_key_vault.edge"}:
+                raise ValueError("edge role scope must come from the run vault")
+        if set(config["azurerm_role_assignment.read"]["principal_id"]["references"]) != {
+            "azurerm_user_assigned_identity.edge.principal_id", "azurerm_user_assigned_identity.edge",
+        }:
+            raise ValueError("secret retrieval must bind the new edge identity")
     if stage == EDGE_STAGE and set(added) != EDGE_STAGE_CREATES:
         raise ValueError("employee edge stage differs from the three approved resources")
     if stage == EDGE_RUNTIME_STAGE and set(added) != EDGE_RUNTIME_CREATES:
@@ -750,7 +803,7 @@ def outputs(directory, stage):
 
 def network_profile_for_stage(directory, stage):
     profile = read(directory / "cost-binding.json").get("profile")
-    if stage in {EDGE_STAGE, EDGE_RUNTIME_STAGE, EDGE_IDENTITY_STAGE, EDGE_TRANSPORT_STAGE, "network-client"}:
+    if stage in {EDGE_STAGE, EDGE_RUNTIME_STAGE, EDGE_IDENTITY_STAGE, EDGE_TRANSPORT_STAGE, EDGE_SUPPORT_STAGE, "network-client"}:
         expected = NETWORK_PROFILE if stage == "network-client" else EDGE_PROFILE
         if profile != expected:
             raise ValueError(f"{stage} requires its own {expected} cost reservation")
@@ -820,6 +873,13 @@ def stage_inputs(directory, manifest, stage, supplied):
     if not fields <= set(supplied) <= fields | optional:
         raise ValueError(f"{stage} accepts exactly {sorted(ROOT_FIELDS[stage])}")
     common = {"run": manifest["run"], "tenant_id": manifest["tenant_id"]}
+    if stage == EDGE_SUPPORT_STAGE:
+        issuer = ip_address(supplied["issuer_ipv4"])
+        if issuer.version != 4 or not issuer.is_global:
+            raise ValueError("the temporary issuer rule requires one public IPv4 address")
+        return common | {"subscription_id": manifest["subscription_id"], "region": manifest["region"],
+                         "expires_at": manifest["expires_at"], "issuer_ipv4": str(issuer),
+                         "issuer_principal_id": guid(supplied["issuer_principal_id"])}
     if stage in {TRANSPORT_STAGE, EDGE_TRANSPORT_STAGE}:
         private = stage == EDGE_TRANSPORT_STAGE
         identity_stage = EDGE_IDENTITY_STAGE if private else "identity"
@@ -932,6 +992,9 @@ def stage_inputs(directory, manifest, stage, supplied):
         if stage == EDGE_STAGE:
             if not params.get("edge_perimeter"):
                 raise ValueError("start the edge lifecycle in a fresh edge-specific network root")
+            if (directory / f"{EDGE_SUPPORT_STAGE}.applied.json").is_file():
+                if supplied != outputs(directory, EDGE_SUPPORT_STAGE)["employee_edge"]:
+                    raise ValueError("the employee edge inputs differ from the leased certificate and workspace")
             subscription = manifest["subscription_id"]
             for field, suffix in (("identity_id", "microsoft.managedidentity/userassignedidentities"),
                                   ("workspace_id", "microsoft.operationalinsights/workspaces")):
@@ -1368,6 +1431,22 @@ def cleanup_network(directory, manifest):
 
     if (directory / f"{EDGE_RUNTIME_STAGE}.started.json").is_file():
         check_stream_managed_group_absent(manifest, attempts=36)
+    support = directory / STAGES[EDGE_SUPPORT_STAGE]
+    if terraform_state(support):
+        filename = "cleanup-edge-support.tfplan"
+        variables = directory / f"{EDGE_SUPPORT_STAGE}.inputs.json"
+        command("terraform", "plan", "-input=false", f"-var-file={variables}", "-destroy",
+                f"-out={filename}", cwd=support)
+        plan = terraform_json(support, "show", "-json", filename)
+        for row in managed_rows(plan, "delete"):
+            rid = row["change"]["before"]["id"].lower()
+            if row["address"] not in EDGE_SUPPORT_CREATES or not rid.startswith(rg_scope(manifest).lower() + "/providers/"):
+                raise ValueError("edge support cleanup refuses a resource outside the leased scope")
+            settling.add(rid)
+        command("terraform", "apply", "-input=false", filename, cwd=support, timeout=1800)
+        if terraform_state(support):
+            raise ValueError("managed edge support resources remain after teardown")
+        completed.append(EDGE_SUPPORT_STAGE)
     from scenario import cleanup as budget_cleanup
     result = budget_cleanup(directory / "infra/lab/bootstrap", directory, manifest,
                             settling_ids=settling, settling_attempts=36)
@@ -1456,7 +1535,7 @@ def cleanup_identity_scope(manifest, identity, gateway, *, federation=False, act
 
 def cleanup_stages(directory, manifest):
     verify_account(manifest, az(manifest, "account", "show"))
-    if any((directory / f"{stage}.inputs.json").is_file() for stage in ("network-foundation", EDGE_IDENTITY_STAGE)):
+    if any((directory / f"{stage}.inputs.json").is_file() for stage in ("network-foundation", EDGE_IDENTITY_STAGE, EDGE_SUPPORT_STAGE)):
         return cleanup_network(directory, manifest)
     federation = (directory / "federation-identity.inputs.json").is_file()
     prefix = "federation-" if federation else ""
@@ -1526,7 +1605,7 @@ def stage_cleanup_receipt(directory, result=None):
     else:
         saved = unique_json(bounded_file(marker, 2 * 1024 * 1024, private=True))
     stages = saved["workload_stages_deleted"]
-    allowed = {"catalog-free", "sentinel-fixture", "detach", "runtime", "gateway", "identity", "network", TRANSPORT_STAGE, EDGE_TRANSPORT_STAGE}
+    allowed = {"catalog-free", "sentinel-fixture", "detach", "runtime", "gateway", "identity", "network", TRANSPORT_STAGE, EDGE_TRANSPORT_STAGE, EDGE_SUPPORT_STAGE}
     if (any(saved[key] != value for key, value in scope.items())
             or not lab_cost.timestamp(saved_foundation["utc"]) <= lab_cost.timestamp(saved["verified_utc"]) <= utc()
             or not isinstance(stages, list) or len(stages) != len(set(stages)) or bool(set(stages) - allowed)):

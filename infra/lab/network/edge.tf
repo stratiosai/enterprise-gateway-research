@@ -26,6 +26,7 @@ resource "azurerm_subnet" "edge" {
   resource_group_name  = local.group.name
   virtual_network_name = azurerm_virtual_network.run.name
   address_prefixes     = [local.edge_cidr]
+  service_endpoints    = ["Microsoft.KeyVault"]
 
   delegation {
     name = "application-gateway-network-isolation"

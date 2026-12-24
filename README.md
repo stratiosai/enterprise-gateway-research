@@ -4,7 +4,7 @@
 
 That is our working interpretation of the two architecture sketches. The first defines how a request reaches a service. The second defines who can do what once it gets there. The missing piece is how a team gets its service onto that path and how the enterprise proves the rules still apply after a change.
 
-**Status** · 19 December 2026 · Local demonstration passed. Cloud and corporate validation remain open.
+**Status** · The Azure lab has verified protected MCP reads and denials, Free API Center publication, private Standard v2 networking and direct MCP streaming. See the [current checkpoint](plans.md#current-checkpoint) for open private streaming and corporate acceptance work.
 
 ## Start here
 
