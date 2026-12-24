@@ -1,3 +1,4 @@
+from copy import deepcopy
 from pathlib import Path
 import sys
 from unittest import TestCase
@@ -5,7 +6,7 @@ from unittest.mock import patch
 from uuid import uuid4
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from verify_edge_lab import direct_connection_times_out, inside, reconcile
+from verify_edge_lab import direct_connection_times_out, inside, reconcile, verify_employee_route
 
 
 class EdgeLabTest(TestCase):
@@ -97,3 +98,56 @@ class EdgeLabTest(TestCase):
             with self.subTest(field=field), self.assertRaisesRegex(ValueError, "firewall record differs"):
                 reconcile(self.manifest, self.digest, self.target, self.receipts,
                           [self.log, self.denied], [self.firewall | {field: value}])
+
+    def test_requires_the_unconditional_rewrite_on_the_exact_employee_listener(self):
+        listener = self.target["edge_id"] + "/httpListeners/employee-private"
+        rewrite = self.target["edge_id"] + "/rewriteRuleSets/employee-forwarding"
+        gateway_host = self.target["gateway_host"]
+        backend = self.target["edge_id"] + "/backendHttpSettingsCollection/apim-https"
+        pool = self.target["edge_id"] + "/backendAddressPools/regional-apim"
+        probe = self.target["edge_id"] + "/probes/apim-status"
+        control = {
+            "backendHttpSettingsCollection": [{"id": backend, "properties": {
+                "hostName": gateway_host, "sniName": gateway_host, "validateSNI": True,
+                "validateCertChainAndExpiry": True, "port": 443, "protocol": "Https", "probe": {"id": probe},
+            }}],
+            "backendAddressPools": [{"id": pool, "properties": {"backendAddresses": [{"fqdn": gateway_host}]}}],
+            "probes": [{"id": probe, "properties": {
+                "host": gateway_host, "protocol": "Https", "path": "/status-0123456789abcdef",
+                "match": {"statusCodes": ["200"]},
+            }}],
+            "requestRoutingRules": [{"properties": {
+                "ruleType": "Basic",
+                "httpListener": {"id": listener},
+                "backendAddressPool": {"id": pool},
+                "backendHttpSettings": {"id": backend},
+                "rewriteRuleSet": {"id": rewrite},
+            }}],
+            "rewriteRuleSets": [{"id": rewrite, "properties": {"rewriteRules": [{
+                "actionSet": {"requestHeaderConfigurations": [
+                    {"headerName": "X-Forwarded-For", "headerValue": "{var_client_ip}"},
+                    {"headerName": "X-Forwarded-Host", "headerValue": self.target["listener_host"]},
+                    {"headerName": "X-Forwarded-Proto", "headerValue": "https"},
+                ]}
+            }]}}],
+        }
+        verify_employee_route(control, listener, self.target["listener_host"], gateway_host)
+        wrong_route = deepcopy(control)
+        wrong_route["requestRoutingRules"][0]["properties"]["rewriteRuleSet"]["id"] = rewrite + "-other"
+        with self.assertRaisesRegex(ValueError, "forwarding header rewrite"):
+            verify_employee_route(wrong_route, listener, self.target["listener_host"], gateway_host)
+        wrong_value = deepcopy(control)
+        rule = wrong_value["rewriteRuleSets"][0]["properties"]["rewriteRules"][0]
+        headers = rule["actionSet"]["requestHeaderConfigurations"]
+        headers[0]["headerValue"] = "{var_add_x_forwarded_for_proxy}"
+        with self.assertRaisesRegex(ValueError, "forwarding header rewrite"):
+            verify_employee_route(wrong_value, listener, self.target["listener_host"], gateway_host)
+        headers[0]["headerValue"] = "{var_client_ip}"
+        rule["conditions"] = [{"variable": "http_req_x_synthetic", "pattern": "true"}]
+        with self.assertRaisesRegex(ValueError, "forwarding header rewrite"):
+            verify_employee_route(wrong_value, listener, self.target["listener_host"], gateway_host)
+
+        wrong_origin = deepcopy(control)
+        wrong_origin["backendHttpSettingsCollection"][0]["properties"]["validateSNI"] = False
+        with self.assertRaisesRegex(ValueError, "TLS origin and health probe"):
+            verify_employee_route(wrong_origin, listener, self.target["listener_host"], gateway_host)

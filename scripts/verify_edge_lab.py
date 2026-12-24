@@ -43,15 +43,61 @@ def edge_binding(manifest, outputs):
                      "listener_host": edge["listener_host"], "listener_ip": str(address)}
 
 
+def verify_employee_route(properties, listener_id, listener_host, gateway_host):
+    route, = properties["requestRoutingRules"]
+    rewrite, = properties["rewriteRuleSets"]
+    backend, = properties["backendHttpSettingsCollection"]
+    pool, = properties["backendAddressPools"]
+    probe, = properties["probes"]
+    backend_properties = backend["properties"]
+    route_properties = route["properties"]
+    probe_properties = probe["properties"]
+    require(
+        route_properties["backendAddressPool"]["id"].lower() == pool["id"].lower()
+        and route_properties["backendHttpSettings"]["id"].lower() == backend["id"].lower()
+        and pool["properties"]["backendAddresses"] == [{"fqdn": gateway_host}]
+        and backend_properties["hostName"] == gateway_host
+        and backend_properties["sniName"] == gateway_host
+        and backend_properties["validateSNI"] is True
+        and backend_properties["validateCertChainAndExpiry"] is True
+        and backend_properties["protocol"] == "Https"
+        and backend_properties["port"] == 443
+        and backend_properties["probe"]["id"].lower() == probe["id"].lower()
+        and probe_properties["host"] == gateway_host
+        and probe_properties["protocol"] == "Https"
+        and probe_properties["path"] == "/status-0123456789abcdef"
+        and probe_properties["match"]["statusCodes"] == ["200"],
+        "Azure has not verified the exact TLS origin and health probe on the employee route",
+    )
+    rule, = rewrite["properties"]["rewriteRules"]
+    actions = rule["actionSet"]
+    headers = actions["requestHeaderConfigurations"]
+    header_values = {header["headerName"].lower(): header["headerValue"] for header in headers}
+    require(
+        route_properties["ruleType"] == "Basic"
+        and route_properties["httpListener"]["id"].lower() == listener_id.lower()
+        and route_properties["rewriteRuleSet"]["id"].lower() == rewrite["id"].lower()
+        and not rule.get("conditions")
+        and not actions.get("urlConfiguration")
+        and not actions.get("responseHeaderConfigurations")
+        and not any(header.get("headerValueMatcher") for header in headers)
+        and len(headers) == 3
+        and header_values == {
+            "x-forwarded-for": "{var_client_ip}",
+            "x-forwarded-host": listener_host,
+            "x-forwarded-proto": "https",
+        },
+        "Azure has not verified the employee listener's forwarding header rewrite",
+    )
+
+
 def control(manifest, target):
     network = network_control(manifest, target)
-    gateway = arm_resource(manifest, target["edge_id"], "2024-05-01")
+    gateway = arm_resource(manifest, target["edge_id"], "2025-07-01")
     properties = gateway["properties"]
     frontend, = properties["frontendIPConfigurations"]
     listener, = properties["httpListeners"]
     port, = properties["frontendPorts"]
-    backend, = properties["backendHttpSettingsCollection"]
-    pool, = properties["backendAddressPools"]
     buffers = properties["globalConfiguration"]
     listener_properties = listener["properties"]
     sku = properties["sku"]
@@ -68,11 +114,9 @@ def control(manifest, target):
             and port["properties"]["port"] == 443
             and listener_properties["firewallPolicy"]["id"].lower() == target["waf_id"]
             and properties["sslPolicy"]["policyName"] == "AppGwSslPolicy20220101S"
-            and backend["properties"]["hostName"] == target["gateway_host"]
-            and backend["properties"]["protocol"] == "Https"
-            and pool["properties"]["backendAddresses"] == [{"fqdn": target["gateway_host"]}]
             and buffers["enableRequestBuffering"] is True and buffers["enableResponseBuffering"] is False,
             "Azure has not verified the approved private WAF listener and origin")
+    verify_employee_route(properties, listener["id"], target["listener_host"], target["gateway_host"])
     firewall = arm_resource(manifest, target["waf_id"], "2024-05-01")["properties"]
     policy = firewall["policySettings"]
     require(policy["state"] == "Enabled" and policy["mode"] == "Prevention" and policy["requestBodyCheck"] is True,
@@ -91,7 +135,7 @@ def control(manifest, target):
     require(subnet["privateEndpointNetworkPolicies"] == "NetworkSecurityGroupEnabled"
             and subnet["networkSecurityGroup"]["id"].lower() == expected_nsg, "endpoint subnet lacks its edge NSG")
     return network | {"private_waf": True, "prevention": True, "response_buffering": False, "synthetic_rule": True,
-                      "endpoint_nsg_enforced": True}
+                      "endpoint_nsg_enforced": True, "forwarding_rewrite_configured": True}
 
 
 def direct_connection_times_out(address):
@@ -171,6 +215,8 @@ def reconcile(manifest, digest, target, receipts, access, firewall):
             "the WAF firewall record differs from the denied request")
     return {"edge_transaction_id": allowed_id, "blocked_transaction_id": denied_id,
             "waf_block_verified": True, "gateway_request": guid(success["gateway_request"]),
+            "forwarding_rewrite_configured": demonstrated.get("forwarding_rewrite_configured") is True,
+            "forwarding_rewrite_runtime_verified": False,
             "edge_tls": event["tls"], "inside_https": 200, "direct_apim_timeout": True, "outside_apim": 403,
             "independent_source_review_required": True}
 

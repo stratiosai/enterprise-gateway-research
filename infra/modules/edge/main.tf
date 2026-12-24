@@ -196,11 +196,36 @@ resource "azurerm_application_gateway" "employee" {
     }
   }
 
+  rewrite_rule_set {
+    name = "employee-forwarding"
+
+    rewrite_rule {
+      name          = "employee-request-context"
+      rule_sequence = 100
+
+      request_header_configuration {
+        header_name  = "X-Forwarded-For"
+        header_value = "{var_client_ip}"
+      }
+
+      request_header_configuration {
+        header_name  = "X-Forwarded-Host"
+        header_value = var.listener.hostname
+      }
+
+      request_header_configuration {
+        header_name  = "X-Forwarded-Proto"
+        header_value = "https"
+      }
+    }
+  }
+
   request_routing_rule {
     name                       = "employee-to-regional-apim"
     rule_type                  = "Basic"
     priority                   = 100
     http_listener_name         = "employee-private"
+    rewrite_rule_set_name      = "employee-forwarding"
     backend_address_pool_name  = "regional-apim"
     backend_http_settings_name = "apim-https"
   }

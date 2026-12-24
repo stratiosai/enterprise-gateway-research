@@ -53,6 +53,21 @@ run "private_frontend_with_inspected_requests_and_streaming_responses" {
     )
     error_message = "The route and probe must use the exact APIM hostname with origin certificate validation enabled."
   }
+
+  assert {
+    condition = (
+      one(azurerm_application_gateway.employee.request_routing_rule).rewrite_rule_set_name ==
+      one(azurerm_application_gateway.employee.rewrite_rule_set).name &&
+      length(one(one(azurerm_application_gateway.employee.rewrite_rule_set).rewrite_rule).condition) == 0 &&
+      tomap({ for header in one(one(azurerm_application_gateway.employee.rewrite_rule_set).rewrite_rule).request_header_configuration :
+        lower(header.header_name) => header.header_value }) == tomap({
+        "x-forwarded-for"   = "{var_client_ip}"
+        "x-forwarded-host"  = var.listener.hostname
+        "x-forwarded-proto" = "https"
+      })
+    )
+    error_message = "The employee routing rule must replace the three forwarded headers with gateway-derived values."
+  }
 }
 
 run "lab_explicitly_enables_benign_request_block" {
