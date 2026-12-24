@@ -58,3 +58,7 @@ output "name" {
 output "properties" {
   value = azapi_resource.route.body.properties
 }
+
+output "id" {
+  value = azapi_resource.route.id
+}

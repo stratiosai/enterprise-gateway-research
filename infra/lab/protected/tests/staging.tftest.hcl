@@ -251,3 +251,30 @@ run "agent365_publishes_an_independently_addressable_protected_control" {
     error_message = "The unrelated branch must have its own API and authentication policy on the same protected origin."
   }
 }
+
+run "seed_legacy_routes" {
+  command   = apply
+  state_key = "legacy_mcp_migration"
+
+  module {
+    source = "./tests/legacy-mcp-state"
+  }
+}
+
+run "move_existing_routes" {
+  command   = plan
+  state_key = "legacy_mcp_migration"
+
+  variables {
+    agent365_server_control = true
+    catalog_origin          = "https://catalog.some-environment.eastus.azurecontainerapps.io"
+  }
+
+  assert {
+    condition = (
+      module.catalog_route[0].id == run.seed_legacy_routes.catalog_id &&
+      module.agent365_control_route[0].id == run.seed_legacy_routes.agent365_control_id
+    )
+    error_message = "Both MCP resources must retain their pre-module Terraform identities."
+  }
+}
