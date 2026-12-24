@@ -13,6 +13,7 @@ roots=(
   infra/lab/runtime
   infra/modules/api-center
   infra/modules/apim-workspace-pilot
+  infra/modules/apim-catalog-reader
   infra/modules/catalog-deployment
   infra/modules/edge
   infra/modules/egress-canary
