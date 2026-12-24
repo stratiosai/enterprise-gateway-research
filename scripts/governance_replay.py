@@ -85,7 +85,8 @@ def native_release(handoff, initial, baseline):
     url = f"https://management.azure.com{resource}?api-version={APIM_API}"
     source = initial["fetch"](initial["scope"], "rest", "--method", "get", "--url", url)["properties"]
     properties = {key: source[key] for key in ("path", "protocols", "backendId", "mcpProperties")}
-    properties |= {"type": source["apiType"], "displayName": "catalog-tools", "subscriptionRequired": False}
+    properties |= {"type": source["apiType"], "displayName": handoff["terraform_inputs"]["route"]["display_name"],
+                   "subscriptionRequired": False}
     row = {"address": "module.catalog.azapi_resource.route", "mode": "managed",
            "type": "azapi_resource", "provider_name": mcp_plan_review.PROVIDER,
            "change": {"actions": ["create"], "after": {"parent_id": gateway, "name": api_name,
@@ -140,20 +141,20 @@ def discovery(promotion):
             "changed_schema_refused": refusal(lambda: verify([changed]), "schema differs")}
 
 
-def catalog_observation(run, promotion, xml, revision):
+def catalog_observation(run, promotion, handoff, xml, revision):
     key, contract = next(iter(promotion_metadata(promotion)["assets"].items()))
     subscription = fixture_id("subscription")
     scope = {"run": run, "subscription_id": subscription}
     workspace = (f"/subscriptions/{subscription}/resourceGroups/rg-{run}/providers/Microsoft.ApiCenter/"
                  f"services/{run}-inventory/workspaces/default")
-    source = (f"/subscriptions/{subscription}/resourceGroups/rg-{run}/providers/Microsoft.ApiManagement/"
-              f"service/{run}-apim/apis/catalog")
+    source = handoff["apim_api_id"]
+    route = handoff["terraform_inputs"]["route"]
     asset_id = f"{workspace}/apis/{key}"
     deployment = f"{asset_id}/deployments/pilot-{revision}"
     environment = f"{workspace}/environments/pilot"
     version = f"{asset_id}/versions/pilot-{revision}"
     definition = f"{version}/definitions/streamable"
-    reviewed = contract | {"apim_api_id": source, "apim_revision": revision, "backend_id": "catalog",
+    reviewed = contract | {"apim_api_id": source, "apim_revision": revision, "backend_id": route["backend"],
                            "policy_sha256": guard_policy.sha256(xml), "environment": "pilot",
                            "deployment": f"pilot-{revision}", "version": f"pilot-{revision}",
                            "definition": "streamable", "version_lifecycle": "preview"}
@@ -163,7 +164,7 @@ def catalog_observation(run, promotion, xml, revision):
                                                                "definitionId": definition}}]}
     responses = {
         source: {"apiType": "mcp", "isCurrent": True, "isOnline": True, "protocols": ["https"],
-                 "apiRevision": revision, "backendId": "catalog", "path": "catalog",
+                 "apiRevision": revision, "backendId": route["backend"], "path": route["path"],
                  "mcpProperties": {"endpoints": {"mcp": {"uriTemplate": "/mcp"}}}},
         source + "/policies/policy": {"format": "rawxml", "value": xml},
         environment: {}, definition: {}, version: {"lifecycleStage": "preview"},
@@ -179,8 +180,8 @@ def catalog_observation(run, promotion, xml, revision):
     return {"asset": asset, "scope": scope, "workspace": workspace, "reviewed": reviewed, "fetch": fetch}
 
 
-def catalog_lifecycle(run, promotion, initial, updated, retirement):
-    upgraded = catalog_observation(run, promotion, updated, "2")
+def catalog_lifecycle(run, promotion, handoff, initial, updated, retirement):
+    upgraded = catalog_observation(run, promotion, handoff, updated, "2")
 
     def verify(observed, reviewed):
         asset = observed["asset"]
@@ -282,25 +283,45 @@ def catalog_access(run, work, promotion):
 def main(argv):
     def prepare(args):
         run = args.run
-        manifest, registry = fixture()
+        if (args.manifest is None) != (args.registry is None):
+            raise ValueError("supply both the sandbox manifest and its separate rehearsal registry")
+        submission = {}
+        if args.manifest is not None:
+            manifest, registry = publish.load(args.manifest), publish.load(args.registry)
+            original = publish.proposal(manifest, registry)
+            if manifest["environment"] != "sandbox" or manifest["lifecycle"] != "preview":
+                raise ValueError("a team rehearsal requires a sandbox preview manifest")
+            submission["team_submission_promotion_sha256"] = publish.digest(original)
+        else:
+            manifest, registry = fixture()
         baseline = (ROOT / "examples/team-api-policy.xml").read_text()
         updated = baseline.replace("<value>pilot</value>", "<value>pilot-v2</value>", 1)
         if baseline == updated:
             raise ValueError("policy fixture no longer contains its expected version marker")
-        route = next(route for route in manifest["routes"] if route["kind"] == "mcp")
+        mcp_routes = [route for route in manifest["routes"] if route["kind"] == "mcp"]
+        if len(mcp_routes) != 1:
+            raise ValueError("the offline governance fixture requires one MCP route")
+        route, = mcp_routes
+        if (route["authorization"].get("claim") != "Catalog.Invoke" or len(route["authorization"].get("clients", [])) != 1
+                or route.get("tools") != [{"name": TOOL["name"], "effect": "read",
+                                         "schema_sha256": schema_digest(TOOL["inputSchema"])}]):
+            raise ValueError("the offline governance fixture requires the synthetic Catalog read contract")
         subscription = fixture_id("subscription")
         gateway = (f"/subscriptions/{subscription}/resourceGroups/rg-{run}/providers/Microsoft.ApiManagement/"
                    f"service/{run}-apim")
         registry["hosts"][route["host"]]["apim_by_environment"] = {manifest["environment"]: gateway}
-        registry["backends"][route["backend"]]["apim_backends"] = {gateway.lower(): "catalog"}
+        api_name = manifest["service"]
+        registry["backends"][route["backend"]]["apim_backends"] = {gateway.lower(): route["backend"] if submission else "catalog"}
         registry["native_mcp"] = {manifest["environment"]: {manifest["service"]: {
-            route["name"]: {"api_name": "catalog", "policy_sha256": guard_policy.sha256(updated)},
+            route["name"]: {"api_name": api_name, "policy_sha256": guard_policy.sha256(updated)},
         }}}
         promotion = publish.proposal(manifest, registry)
         handoff = publish.render_mcp(manifest, registry, promotion, publish.digest(promotion),
                                      route["name"], updated.encode())
-        initial = catalog_observation(run, promotion, baseline, "1")
+        initial = catalog_observation(run, promotion, handoff, baseline, "1")
         candidate = manifest | {"routes": [row for row in manifest["routes"] if row["name"] != route["name"]]}
+        if not candidate["routes"]:
+            candidate["lifecycle"] = "retired"
         proposed = publish.proposal(candidate, registry)
         diff = publish.release_diff(manifest, promotion, publish.digest(promotion),
                                     candidate, proposed, publish.digest(proposed))
@@ -312,18 +333,18 @@ def main(argv):
                                        updated_policy_sha256=guard_policy.sha256(updated),
                                        catalog_access_fixture=True,
                                        retirement_sha256=publish.digest(retirement),
-                                       mcp_handoff_sha256=publish.digest(handoff))
+                                       mcp_handoff_sha256=publish.digest(handoff), **submission)
 
         def catalog(work):
-            lifecycle = catalog_lifecycle(run, promotion, initial, updated, retirement)
+            lifecycle = catalog_lifecycle(run, promotion, handoff, initial, updated, retirement)
             return lifecycle | {"local_access": catalog_access(run, work, promotion)}
 
         def approve_publication(_):
             result = publication(manifest, registry, promotion)
-            return result | {"native_release": native_release(handoff, initial, baseline)}
+            return result | {"native_release": native_release(handoff, initial, baseline)} | submission
 
         actions = (approve_publication, lambda _: policy_controls(baseline, updated),
                    lambda _: discovery(promotion), catalog)
         return approved, tuple(zip(NAMES, actions, strict=True))
 
-    return local_scenario.main(argv, scenario="governance", names=NAMES, prepare=prepare)
+    return local_scenario.main(argv, scenario="governance", names=NAMES, prepare=prepare, inputs=("manifest", "registry"))

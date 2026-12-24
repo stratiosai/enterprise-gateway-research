@@ -12,6 +12,8 @@ That is our working interpretation of the two architecture sketches. The first d
 
 [One-page architect status](ARCHITECT-STATUS.md) · [Implementation plan and checkboxes](plans.md) · [All 23 upgrade decisions](PLATFORM-UPGRADES.md) · [Local proof](docs/local-proof.md)
 
+Product teams can start with the [publishing quickstart](docs/team-quickstart.md) and run the sample release without Azure.
+
 Run these commands from the repository root with Python 3.11 or newer. They need no Azure account, external services or paid infrastructure.
 
 ```sh

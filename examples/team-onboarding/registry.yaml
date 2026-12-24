@@ -1,0 +1,46 @@
+# Fictional platform-owned approvals. In the live workflow the platform manages this file.
+owners:
+  example-service-desk-team:
+    support_queue: service-desk-support
+    grant_owner: service-desk-data-owner
+    suspension_contact: service-desk-on-call
+    processing_regions:
+    - eastus
+    limits:
+      monthly_usd: 50
+      requests_per_minute: 12
+      concurrency: 2
+workspaces:
+  service-desk-lab-workspace:
+    owner: example-service-desk-team
+    region: eastus
+    max_retention_days: 30
+hosts:
+  service-desk.internal.example.com:
+    owner: example-service-desk-team
+    gateway: federated
+    exposure:
+    - employee
+    transports:
+    - streamable-http
+backends:
+  service-desk-catalog:
+    owner: example-service-desk-team
+    kind: mcp
+    regions:
+    - eastus
+    authorization:
+      mode: delegated
+      tenant: 1762a4b0-0feb-55cc-ace1-4581c92486ea
+      audience: 2679cb2d-765f-526a-aff2-df998871018b
+      clients:
+      - f2f41bd7-dd09-5c5a-b76a-e55ea2590d67
+      claim: Catalog.Invoke
+      downstream_audience: c1f5a1ff-a2a6-5395-b571-f4cc3ddcf6e7
+      backend_permission: per-record
+    tools:
+      read_record:
+        effect: read
+        schema_sha256: 209b1cf64aa82f1858eccc446f11c2507fb0af5dc36a029fc38b13fb71d7ea6e
+        name: read_record
+routes: []
