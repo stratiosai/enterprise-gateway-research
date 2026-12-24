@@ -357,6 +357,8 @@ Local run `eg-0a17e71bc4d7` exercised the Records handlers with simulated identi
 
 A separate in-process model capped two product reservations, routed to an eligible secondary when the primary was lost, refused traffic when no healthy eligible origin remained, and preserved reservations and the suspension hold on restore. The model provides no Azure RTO or RPO measurement. Both local receipts were rehashed and scratch removal was verified. No Azure resources were created.
 
+Local run `eg-778ada7cbd22` raced eight busy-product requests plus one peer request using independent SQLite connections for two logical regions. Two busy requests reserved capacity, six reached the concurrency limit, and the peer reserved its own capacity. The model rejected a cross-region repeat, a conflicting reuse of the request ID and an ineligible region. After releasing the busy stream slots, the secondary used the remaining four tokens and refused another request. The saved receipt reverified and the scratch database was removed. SQLite serializes these synthetic reservations locally. Live gateway counters, latency, distributed consistency, load and failure isolation remain open.
+
 ## Review an archive after an interrupted index write
 
 When a closed compound run has complete archived sources but no original `evidence.json`, a reviewer can pin a private source index. The JSON uses `run`, the original journal `attempt`, and a `sha256` map of paths relative to `evidence/<run>/`. Retain the original journal start and verified teardown receipts. Use the source index digest supplied by the reviewer.

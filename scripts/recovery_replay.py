@@ -1,9 +1,12 @@
 """Rehearse dependency faults and regional routing locally with synthetic traffic."""
 
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 import json
 import secrets
-from sqlite3 import IntegrityError, OperationalError
+from sqlite3 import IntegrityError, OperationalError, connect
+from threading import Barrier
 from uuid import uuid4
 
 import local_scenario
@@ -11,6 +14,7 @@ import local_scenario
 NAMES = ("dependency-faults.json", "regional-model.json")
 REGIONS = ("primary", "secondary")
 SHARES = {"busy": 2, "peer": 1}
+TOKEN_BUDGETS = {"busy": 12, "peer": 4}
 
 
 def regional_model():
@@ -47,6 +51,70 @@ def regional_model():
             "busy_throttled": True, "unrelated_product_served": True, "failover_destination": "secondary",
             "no_target_outside_eligible_regions": True, "rollback_preserved_hold": True,
             "rto_seconds": None, "rpo_seconds": None}
+
+
+def concurrent_reservations(path):
+    """Exercise independent regional workers against one transactional synthetic counter."""
+    with closing(connect(path)) as connection:
+        connection.execute("CREATE TABLE usage (request TEXT PRIMARY KEY, product TEXT, tokens INTEGER, active INTEGER)")
+
+    def admit(region, product, request, tokens):
+        if region not in REGIONS:
+            return "ineligible_region"
+        with closing(connect(path, timeout=5)) as connection, connection:
+            connection.execute("BEGIN IMMEDIATE")
+            prior = connection.execute("SELECT product, tokens FROM usage WHERE request = ?", (request,)).fetchone()
+            if prior is not None:
+                return "duplicate" if prior == (product, tokens) else "conflict"
+            spent, active = connection.execute(
+                "SELECT COALESCE(SUM(tokens), 0), COALESCE(SUM(active), 0) FROM usage WHERE product = ?",
+                (product,),
+            ).fetchone()
+            if active >= SHARES[product]:
+                return "concurrency_limit"
+            if spent + tokens > TOKEN_BUDGETS[product]:
+                return "token_limit"
+            connection.execute("INSERT INTO usage VALUES (?, ?, ?, 1)", (request, product, tokens))
+            return "admitted"
+
+    # Synchronize independent workers before they compete for the same busy pool.
+    attempts = 8
+    barrier = Barrier(attempts + 1, timeout=5)
+
+    def compete(region, product, request):
+        barrier.wait()
+        return request, admit(region, product, request, 4)
+
+    regional_requests = {f"busy-{index}": REGIONS[index % len(REGIONS)] for index in range(attempts)}
+    with ThreadPoolExecutor(max_workers=attempts + 1) as pool:
+        busy = [pool.submit(compete, region, "busy", request) for request, region in regional_requests.items()]
+        peer = pool.submit(compete, "secondary", "peer", "peer")
+        busy_results = dict(future.result() for future in busy)
+        peer_result = peer.result()[1]
+    counts = Counter(busy_results.values())
+    if counts != {"admitted": 2, "concurrency_limit": 6} or peer_result != "admitted":
+        raise ValueError("regional workers exceeded busy concurrency or starved the peer")
+
+    first = next(request for request, result in busy_results.items() if result == "admitted")
+    retry_region = next(region for region in REGIONS if region != regional_requests[first])
+    if (admit(retry_region, "busy", first, 4) != "duplicate"
+            or admit(retry_region, "peer", first, 4) != "conflict"
+            or admit("outside", "busy", "out-of-region", 4) != "ineligible_region"):
+        raise ValueError("a retry, conflicting operation or ineligible worker acquired capacity")
+
+    with closing(connect(path)) as connection, connection:
+        connection.execute("UPDATE usage SET active = 0 WHERE product = ?", ("busy",))
+    if (admit("secondary", "busy", "after-failover-1", 4) != "admitted"
+            or admit("secondary", "busy", "after-failover-2", 4) != "token_limit"):
+        raise ValueError("failover reset the cumulative token budget")
+    with closing(connect(path)) as connection:
+        spent = dict(connection.execute("SELECT product, SUM(tokens) FROM usage GROUP BY product"))
+    if spent != TOKEN_BUDGETS:
+        raise ValueError("accepted usage differs from the synthetic token budgets")
+    return {"region_workers": list(REGIONS), "busy_burst_outcomes": dict(counts), "peer_outcome": peer_result,
+            "cross_region_retry_charged_again": False, "conflicting_retry_admitted": False,
+            "ineligible_region_admitted": False, "secondary_token_limit_enforced": True,
+            "tokens_reserved": spent}
 
 
 def records_faults(work):
@@ -148,12 +216,16 @@ def stream_fault():
 def main(argv):
     def prepare(args):
         approved = local_scenario.plan(args.run, args.expires_at, "recovery", ("dependency-faults", "regional-model"),
-                                       eligible_regions=list(REGIONS), product_reservations=SHARES)
+                                       eligible_regions=list(REGIONS), product_reservations=SHARES,
+                                       product_token_budgets=TOKEN_BUDGETS)
 
         def faults(work):
             records = records_faults(work)
             return {"records": records, "writes": write_fault(work), "stream": stream_fault()}
 
-        return approved, tuple(zip(NAMES, (faults, lambda _: regional_model()), strict=True))
+        def regional(work):
+            return regional_model() | {"concurrent_reservations": concurrent_reservations(work / "quota.sqlite3")}
+
+        return approved, tuple(zip(NAMES, (faults, regional), strict=True))
 
     return local_scenario.main(argv, scenario="recovery", names=NAMES, prepare=prepare)
