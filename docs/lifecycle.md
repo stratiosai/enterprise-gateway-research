@@ -11,6 +11,37 @@ python3 scripts/lifecycle.py --inventory examples/lifecycle-inventory.json \
 
 The fixture reports one orphaned route, two stale grants and one stale group link. Exit 0 means the supplied inventory yielded zero findings, exit 1 means it found drift, and exit 2 means the input or report could not be processed. Reports include both source references, the inventory hash and the assessment time. Store real snapshots and reports in the permitted evidence location.
 
+## Verify one scoped transfer or retirement
+
+![Numbered offboarding workflow across Entra and Graph, Azure API Management, Container Apps and the private review workspace, with JSON intent and receipt excerpts](../diagrams/milestones/M02.06-offboarding-service-architecture.png)
+
+
+Use separately captured private before and after snapshots from the approved directory tenant and route scope. The following intent requests a transfer. For retirement, set `action` to `retire` and `new_owner` to `null`. Use a fresh departure alias and the operator-approved expiry.
+
+```json
+{
+  "departure": "eg-0123456789ab",
+  "route": "catalog",
+  "principal": "departed-owner",
+  "action": "transfer",
+  "new_owner": "control-owner",
+  "expires_at": "2026-12-24T18:00:00Z"
+}
+```
+
+```sh
+python3 scripts/lifecycle.py plan-departure --before "$PRIVATE_BEFORE" \
+  --intent "$PRIVATE_INTENT" --out "$PRIVATE_PLAN"
+python3 scripts/lifecycle.py verify-departure --before "$PRIVATE_BEFORE" --after "$PRIVATE_AFTER" \
+  --plan "$PRIVATE_PLAN" --plan-sha256 "$REVIEWED_PLAN_SHA256" --out "$PRIVATE_TRANSITION_RECEIPT"
+```
+
+The plan records the before digest and the exact grant bindings and group links selected for withdrawal. Transfer changes the route owner and withdraws the departing principal's entitlements for that route. Retirement disables the route and withdraws its entitlements. The verifier requires two complete after captures within the approved window and compares both the observed inventory and approved declarations. It checks the departure, successor and unrelated inventory independently. Existing out-of-scope findings remain visible in the receipt.
+
+The proposed service owners operate Microsoft Entra ID and Microsoft Graph for directory grants and groups, Azure API Management for publication and ownership, and Catalog and Records on Azure Container Apps for the active-session retest. The offline verifier only reads the private plan and receipts. Ownership updates, directory revocation and the live session retest require the [owning operators](#complete-the-departure-exercise-under-the-owners).
+
+Offline transfer `eg-ed6bec13cf22` and retirement `eg-48de0c0d122b` each verified one grant and one group-link removal. Both preserved the peer route and its grants. An unrelated expired grant remained visible. A separate local handler replay repeated the refusal of the still-valid Catalog and Records credentials with zero additional Records releases.
+
 ## Replay a blocked subject locally
 
 With the service dependencies installed, run:

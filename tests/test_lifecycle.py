@@ -1,4 +1,5 @@
-from datetime import datetime, timezone
+from copy import deepcopy
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
@@ -7,7 +8,7 @@ from unittest import TestCase
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
-from lifecycle import audit
+from lifecycle import audit, plan_departure, verify_transition
 from lifecycle_replay import replay
 from scenario import read
 
@@ -53,6 +54,64 @@ class LifecycleTest(TestCase):
         self.inventory["observed"]["principals"] *= 2
         with self.assertRaisesRegex(ValueError, "duplicate"):
             audit(self.inventory, self.now)
+
+    def test_departure_verifies_only_the_reviewed_transfer_or_retirement(self):
+        for action in ("transfer", "retire"):
+            with self.subTest(action=action):
+                before = self.inventory
+                intent = {"departure": "eg-afe012345678", "route": "catalog", "principal": "departed-owner",
+                          "action": action, "new_owner": "control-owner" if action == "transfer" else None,
+                          "expires_at": (self.now + timedelta(minutes=10)).isoformat()}
+                before_sha = "a" * 64
+                plan = plan_departure(before, before_sha, intent, self.now)
+                self.assertEqual([row["grant"] for row in plan["expected_removals"]["grants"]], ["catalog-grant"])
+                self.assertEqual(len(plan["expected_removals"]["group_links"]), 1)
+
+                after = deepcopy(before)
+                observed_at = self.now + timedelta(minutes=1)
+                for system, source in after["sources"].items():
+                    source.update(reference="after-" + system, observed_at=observed_at.isoformat())
+                for section in ("approved", "observed"):
+                    after[section]["grants"] = after[section]["grants"][1:]
+                    after[section]["group_links"] = []
+                    if action == "transfer":
+                        after[section]["routes"][0]["owner"] = "control-owner"
+                if action == "retire":
+                    after["observed"]["routes"][0]["active"] = False
+
+                review_time = self.now + timedelta(days=1)
+                receipt = verify_transition(before, before_sha, after, plan, review_time)
+                self.assertTrue(receipt["transition_verified"])
+                self.assertTrue(receipt["unrelated_inventory_preserved"])
+                self.assertEqual(receipt["observed_removals"], {"grants": 1, "group_links": 1})
+                self.assertEqual(receipt["remaining_findings"],
+                                 {"orphaned_routes": 0, "stale_grants": 1, "stale_group_links": 0})
+                self.assertFalse(receipt["live_collection_performed"])
+
+                with self.assertRaisesRegex(ValueError, "reviewed before snapshot"):
+                    verify_transition(before, "b" * 64, after, plan, review_time)
+                changed = deepcopy(after)
+                changed["observed"]["grants"].pop()
+                with self.assertRaisesRegex(ValueError, "transition differs in observed grants"):
+                    verify_transition(before, before_sha, changed, plan, review_time)
+                changed = deepcopy(after)
+                changed["approved"]["grants"][-1]["sponsor"] = "control-reader"
+                with self.assertRaisesRegex(ValueError, "transition differs in approved grants"):
+                    verify_transition(before, before_sha, changed, plan, review_time)
+                changed = deepcopy(after)
+                changed["sources"]["directory"]["observed_at"] = intent["expires_at"]
+                with self.assertRaisesRegex(ValueError, "within the approved window"):
+                    verify_transition(before, before_sha, changed, plan, review_time)
+
+    def test_departure_refuses_inactive_successor_or_mismatched_grant_binding(self):
+        intent = {"departure": "eg-afe012345678", "route": "catalog", "principal": "departed-owner",
+                  "action": "transfer", "new_owner": "wrong-owner",
+                  "expires_at": (self.now + timedelta(minutes=10)).isoformat()}
+        with self.assertRaisesRegex(ValueError, "active successor"):
+            plan_departure(self.inventory, "a" * 64, intent, self.now)
+        self.inventory["observed"]["grants"][0]["route"] = "control"
+        with self.assertRaisesRegex(ValueError, "grant binding differs"):
+            plan_departure(self.inventory, "a" * 64, intent | {"new_owner": "control-owner"}, self.now)
 
     def test_signed_stale_credentials_are_denied_at_both_handlers(self):
         with TemporaryDirectory() as directory:
