@@ -428,6 +428,14 @@ class WorkloadPlanTest(unittest.TestCase):
         self.assertEqual((receipt["committed_writes"], receipt["delivered_unique_events"], receipt["pending_events"]),
                          (3, 3, 0))
 
+    def test_approved_write_stops_when_the_current_policy_is_unavailable(self):
+        receipt = recovery_replay.policy_lease_fault(self.root)
+        self.assertEqual(receipt["http"]["expired_policy_new_operation"], 503)
+        self.assertEqual(receipt["http"]["expired_policy_prior_receipt"], 503)
+        self.assertEqual(receipt["http"]["current_policy_holds_writes"], 403)
+        self.assertTrue(receipt["stale_policy_refused"])
+        self.assertEqual((receipt["committed_writes"], receipt["duplicate_commits"]), (2, 0))
+
     def test_local_evidence_rehash_refuses_tampering_and_links(self):
         journal = self.root / "local-governance"
         journal.mkdir(mode=0o700)

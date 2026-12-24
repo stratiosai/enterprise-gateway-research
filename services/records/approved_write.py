@@ -35,6 +35,12 @@ CREATE TABLE IF NOT EXISTS write_audit_config (
     slot INTEGER PRIMARY KEY CHECK (slot = 1),
     queue_limit INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS write_policy (
+    slot INTEGER PRIMARY KEY CHECK (slot = 1),
+    revision INTEGER NOT NULL,
+    expires_at REAL NOT NULL,
+    allow_writes INTEGER NOT NULL CHECK (allow_writes IN (0, 1))
+);
 """
 
 
@@ -47,6 +53,10 @@ class AlreadyCommitted(ValueError):
 
 
 class AuditQueueFull(RuntimeError):
+    pass
+
+
+class WritePolicyUnavailable(RuntimeError):
     pass
 
 
@@ -100,9 +110,10 @@ class Intent:
 
 
 class ApprovalStore:
-    def __init__(self, path, clock=time.time, *, audit_queue_limit=None):
+    def __init__(self, path, clock=time.time, *, audit_queue_limit=None, require_write_policy=False):
         self.path = Path(path)
         self.clock = clock
+        self.require_write_policy = require_write_policy
         if audit_queue_limit is not None and (type(audit_queue_limit) is not int or not 1 <= audit_queue_limit <= 1000):
             raise ValueError("audit queue limit must be between 1 and 1000")
         try:
@@ -142,6 +153,22 @@ class ApprovalStore:
                              (nonce, intent.intent_hash, approver, self.clock() + lifetime))
         return nonce
 
+    def set_write_policy(self, *, expected_revision, lifetime, allow_writes):
+        """Install an operator-provided lease in the local synthetic policy store."""
+        if (type(expected_revision) is not int or expected_revision < 0 or type(lifetime) is not int
+                or not 1 <= lifetime <= 300 or type(allow_writes) is not bool):
+            raise ValueError("invalid write policy revision or lease")
+        with self.transaction(write=True) as database:
+            row = database.execute("SELECT revision FROM write_policy").fetchone()
+            if (row[0] if row else 0) != expected_revision:
+                raise ValueError("write policy revision changed")
+            revision = expected_revision + 1
+            database.execute("INSERT INTO write_policy VALUES (1, ?, ?, ?) ON CONFLICT(slot) DO UPDATE "
+                             "SET revision = excluded.revision, expires_at = excluded.expires_at, "
+                             "allow_writes = excluded.allow_writes",
+                             (revision, self.clock() + lifetime, allow_writes))
+        return revision
+
     def execute(self, intent, nonce):
         identifier(nonce)
         with self.transaction(write=True) as database:
@@ -149,6 +176,12 @@ class ApprovalStore:
                                         (nonce,)).fetchone()
             if approved is None or approved[0] != intent.intent_hash:
                 raise ApprovalDenied("the approval does not match the current identity and command")
+            now = self.clock()
+            policy = database.execute("SELECT expires_at, allow_writes FROM write_policy").fetchone()
+            if (policy is None and self.require_write_policy) or (policy is not None and policy[0] <= now):
+                raise WritePolicyUnavailable("the current write policy lease is missing or expired")
+            if policy is not None and not policy[1]:
+                raise ApprovalDenied("the current write policy suspends writes")
             committed = database.execute(
                 "SELECT nonce, receipt_id FROM committed_writes WHERE operation_id = ?", (intent.operation_id,)
             ).fetchone()
@@ -156,7 +189,6 @@ class ApprovalStore:
                 if committed[0] != nonce:
                     raise AlreadyCommitted("this business operation has already committed")
                 return committed[1]
-            now = self.clock()
             if approved[1] <= now:
                 raise ApprovalDenied("approval expired before execution")
             config = database.execute("SELECT queue_limit FROM write_audit_config").fetchone()

@@ -273,6 +273,70 @@ def audit_outbox_fault(work):
             "delivered_unique_events": len(events), "pending_events": 0}
 
 
+def policy_lease_fault(work):
+    from demo import post, serve
+    from services.records.approved_write import ACTION, DESTINATION, ApprovalDenied, ApprovalStore, Intent, WritePolicyUnavailable
+
+    now = 1000
+    path = work / "write-policy.sqlite3"
+    store = ApprovalStore(path, clock=lambda: now, require_write_policy=True)
+    actor, client, approver = (str(uuid4()) for _ in range(3))
+    token = secrets.token_urlsafe(32)
+    requests = []
+    for status in ("reviewed", "ready"):
+        intent = Intent(actor, client, str(uuid4()), ACTION, DESTINATION, status)
+        requests.append({"intent": {"action": ACTION, "destination": DESTINATION, "operation_id": intent.operation_id,
+                                    "arguments": {"status": status}}, "approval": store.approve(intent, approver, 60)})
+
+    def invoke(bearer, request):
+        if bearer != token:
+            return 401, {"error": "unauthenticated"}
+        try:
+            intent = Intent.from_request(actor, client, request["intent"])
+            return 200, {"receipt": store.execute(intent, request["approval"])}
+        except WritePolicyUnavailable:
+            return 503, {"error": "write_policy_unavailable"}
+        except ApprovalDenied:
+            return 403, {"error": "approval_denied"}
+
+    statuses = {}
+
+    def check(label, request, expected):
+        status, response = post(port, token, request)
+        if status != expected or (("receipt" in response) != (status == 200)):
+            raise ValueError(f"unexpected policy lease outcome for {label}")
+        statuses[label] = status
+        return response
+
+    with serve(invoke) as port:
+        check("missing_policy", requests[0], 503)
+        revision = store.set_write_policy(expected_revision=0, lifetime=2, allow_writes=True)
+        original = check("fresh_policy", requests[0], 200)
+        now += 2
+        check("expired_policy_new_operation", requests[1], 503)
+        check("expired_policy_prior_receipt", requests[0], 503)
+        # Reopen the store to verify that a separate receiver enforces the same policy.
+        store = ApprovalStore(path, clock=lambda: now, require_write_policy=True)
+        revision = store.set_write_policy(expected_revision=revision, lifetime=5, allow_writes=False)
+        try:
+            store.set_write_policy(expected_revision=revision - 1, lifetime=5, allow_writes=True)
+        except ValueError as error:
+            if str(error) != "write policy revision changed":
+                raise
+        else:
+            raise ValueError("stale policy publication replaced the current suspension")
+        check("current_policy_holds_writes", requests[1], 403)
+        if store.evidence() != {"commits": 1, "record_status": "reviewed"}:
+            raise ValueError("a missing, expired or held policy allowed a record change")
+        store.set_write_policy(expected_revision=revision, lifetime=5, allow_writes=True)
+        check("current_allow_restored", requests[1], 200)
+        if check("original_receipt_restored", requests[0], 200) != original:
+            raise ValueError("policy restoration changed the original committed write receipt")
+    if store.evidence() != {"commits": 2, "record_status": "ready"}:
+        raise ValueError("policy lease rehearsal changed the number of expected writes")
+    return {"http": statuses, "committed_writes": 2, "duplicate_commits": 0, "stale_policy_refused": True}
+
+
 def stream_fault():
     from services.transport_mcp.app import timed_response
 
@@ -304,7 +368,7 @@ def main(argv):
         def faults(work):
             records = records_faults(work)
             return {"records": records, "writes": write_fault(work), "stream": stream_fault(),
-                    "audit_outbox": audit_outbox_fault(work)}
+                    "audit_outbox": audit_outbox_fault(work), "write_policy_lease": policy_lease_fault(work)}
 
         def regional(work):
             return regional_model() | {"concurrent_reservations": concurrent_reservations(work / "quota.sqlite3"),
