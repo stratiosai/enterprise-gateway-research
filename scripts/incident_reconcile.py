@@ -20,6 +20,7 @@ RESULTS = {
 WRITES = {"timeout_after_commit", "write_replay"}
 SOURCES = {"client": "case_ref", "gateway": "case_ref", "backend": "request_id",
            "agent": "request_id", "commits": "operation_id"}
+AUDIT_FIELDS = {"run", "utc", "source_ref", "sink", "operation_id", "receipt_id", "commit_utc"}
 
 
 def bind_plan(plan):
@@ -57,12 +58,15 @@ def bind_plan(plan):
                 or sum(row["expected"] == "write_replay" for row in related) < 1
                 or len({(row["actor_id"], row["client_id"], row["tool"]) for row in related}) != 1):
             raise ValueError("a write group needs one primary timeout and same-caller retries")
+    if "audit_sink" in plan and (not operations or not re.fullmatch(r"[a-z0-9][a-z0-9_.-]{0,79}", plan["audit_sink"])):
+        raise ValueError("an audit sink must be an approved alias bound to a write operation")
     return gateway, start, end, attempts
 
 
-def by_source(packet, run, start, end):
+def by_source(packet, run, start, end, *, audit_delivery=False):
     indexes = {}
-    for source, field in SOURCES.items():
+    sources = SOURCES | ({"audit_delivery": "operation_id"} if audit_delivery else {})
+    for source, field in sources.items():
         rows = packet.get(source, [])
         if not isinstance(rows, list) or len(rows) > 300:
             raise ValueError("unsupported source evidence size")
@@ -71,12 +75,21 @@ def by_source(packet, run, start, end):
             if (row["run"] != run or not start <= timestamp(row["utc"]) < end
                     or not isinstance(row["source_ref"], str) or not row["source_ref"].strip()):
                 raise ValueError(f"{source} evidence is outside the run boundary or lacks its source reference")
+            if source == "audit_delivery" and set(row) != AUDIT_FIELDS:
+                raise ValueError("audit delivery must use the reviewed metadata-only projection")
             indexed[guid(row[field])].append(row)
         indexes[source] = indexed
     return indexes
 
 
-def check_attempt(wanted, gateway_id, client, edge, backend, agent, ledger):
+def audit_matches_commit(sink, delivered, commit):
+    return (delivered["sink"] == sink and guid(delivered["operation_id"]) == guid(commit["operation_id"])
+            and guid(delivered["receipt_id"]) == guid(commit["receipt_id"])
+            and timestamp(delivered["commit_utc"]) == timestamp(commit["utc"]) <= timestamp(delivered["utc"])
+            and delivered["source_ref"] != commit["source_ref"])
+
+
+def check_attempt(wanted, gateway_id, client, edge, backend, agent, ledger, *, delivery=None, sink=None):
     expected = wanted["expected"]
     http, protocol, outcome = RESULTS[expected]
     forwarded = expected != "denied_before_forward"
@@ -93,7 +106,8 @@ def check_attempt(wanted, gateway_id, client, edge, backend, agent, ledger):
     if (backend["outcome"] != outcome or backend["window_complete"] is not True
             or type(backend["calls"]) is not int or backend["calls"] != int(forwarded)):
         return "backend_count_or_result_disagrees"
-    if len({row["source_ref"] for row in (client, edge, backend, agent, ledger) if row}) != 3 + bool(agent) + bool(ledger):
+    rows = [row for row in (client, edge, backend, agent, ledger, delivery) if row is not None]
+    if len({row["source_ref"] for row in rows}) != len(rows):
         return "independent_sources_required"
     if agent and (agent["status"] != "matched" or guid(agent["agent_id"]) != wanted.get("agent_id")
                   or not agent.get("tool_record_id") or not agent.get("invocation_record_id")
@@ -117,13 +131,18 @@ def check_attempt(wanted, gateway_id, client, edge, backend, agent, ledger):
         elif (request == original or committed_at > timestamp(edge["utc"])
               or guid(client["receipt_id"]) != guid(ledger["receipt_id"])):
             return "retry_reused_request_or_returned_different_receipt"
+        if delivery is not None and not audit_matches_commit(sink, delivery, ledger):
+            return "audit_delivery_differs_from_the_durable_commit"
     return None
 
 
 def reconcile(plan, packet):
     gateway_id, start, end, wanted = bind_plan(plan)
-    indexes = by_source(packet, plan["run"], start, end)
-    used = {name: set() for name in SOURCES}
+    require_audit = "audit_sink" in plan
+    if not require_audit and "audit_delivery" in packet:
+        raise ValueError("audit delivery requires a sink in the reviewed incident binding")
+    indexes = by_source(packet, plan["run"], start, end, audit_delivery=require_audit)
+    used = {name: set() for name in indexes}
     apim_requests = Counter()
     spans = Counter()
     request_spans = {}
@@ -136,6 +155,8 @@ def reconcile(plan, packet):
             request_spans[request] = span
     agent_tools = Counter(guid(row["tool_record_id"]) for rows in indexes["agent"].values() for row in rows
                           if row.get("tool_record_id"))
+    commit_receipts = Counter(guid(row["receipt_id"]) for rows in indexes["commits"].values() for row in rows)
+    delivery_refs = Counter(row["source_ref"] for rows in indexes.get("audit_delivery", {}).values() for row in rows)
 
     results = []
     for case, attempt in wanted.items():
@@ -149,6 +170,8 @@ def reconcile(plan, packet):
                 keys["agent"] = request
         if attempt["expected"] in WRITES:
             keys["commits"] = attempt["operation_id"]
+            if require_audit:
+                keys["audit_delivery"] = attempt["operation_id"]
         for name, key in keys.items():
             used[name].add(key)
             selected[name] = indexes[name][key]
@@ -160,12 +183,17 @@ def reconcile(plan, packet):
         else:
             edge = gateway_rows[0]
             agent = selected.get("agent", [None])[0]
+            commit = selected.get("commits", [None])[0]
+            delivery = selected.get("audit_delivery", [None])[0]
             if (apim_requests[request] != 1 or spans[request_spans[request]] != 1
                     or (agent and agent.get("tool_record_id") and agent_tools[guid(agent["tool_record_id"])] != 1)):
                 result |= {"status": "ambiguous", "reason": "reused_gateway_request_span_or_agent_tool"}
+            elif ((commit and commit_receipts[guid(commit["receipt_id"])] != 1)
+                  or (delivery and delivery_refs[delivery["source_ref"]] != 1)):
+                result |= {"status": "ambiguous", "reason": "reused_commit_receipt_or_audit_source"}
             else:
-                reason = check_attempt(attempt, gateway_id, selected["client"][0], edge, selected["backend"][0],
-                                       agent, selected.get("commits", [None])[0])
+                reason = check_attempt(attempt, gateway_id, selected["client"][0], edge, selected["backend"][0], agent,
+                                       commit, delivery=delivery, sink=plan.get("audit_sink"))
                 result |= {"status": "conflict" if reason else "matched", "request_id": request}
                 if reason:
                     result["reason"] = reason

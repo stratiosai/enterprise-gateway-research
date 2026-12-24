@@ -2,6 +2,7 @@
 from base64 import b64encode
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from datetime import datetime, timezone
 import os
 from secrets import token_bytes
 import signal
@@ -17,6 +18,7 @@ from azure.core.credentials import AzureNamedKeyCredential
 from azure.core.exceptions import AzureError, ResourceExistsError
 from azure.data.tables import TableClient, TableTransactionError
 
+from incident_reconcile import audit_matches_commit
 from services.records.approved_write import (
     ACTION, DESTINATION, AlreadyCommitted, ApprovalDenied, AuditQueueFull, Intent, WritePolicyUnavailable,
 )
@@ -178,7 +180,7 @@ def sink_delivery(client, run, event):
     row = {"PartitionKey": run, "RowKey": event.receipt_id, "OperationId": event.operation_id,
            "Action": event.action, "CommittedAt": event.committed_at}
     try:
-        client.create_entity(row)
+        client.create_entity(row | {"DeliveredUtc": datetime.now(timezone.utc).isoformat()})
     except ResourceExistsError:
         existing = client.get_entity(run, event.receipt_id)
         if any(existing[key] != value for key, value in row.items()):
@@ -247,13 +249,26 @@ def verify_restarted_audit(source, sink, run, approvals, receipts):
     if reopened.deliver_pending_audit(send) != 1 or reopened.deliver_pending_audit(send) != 0:
         raise RuntimeError("the outbox did not drain exactly one newly admitted event")
     results = sink.query_entities("PartitionKey eq @run", parameters={"run": run})
-    observed = {row["RowKey"]: (row["OperationId"], row["Action"]) for row in results}
+    observed = {row["RowKey"]: row for row in results}
     expected = {receipt: (intent.operation_id, intent.action)
                 for receipt, (intent, _) in zip(receipts + [last_receipt], approvals, strict=True)}
-    if observed != expected or reopened.evidence() != {"commits": 3, "record_status": "reviewed"}:
+    if observed.keys() != expected.keys() or reopened.evidence() != {"commits": 3, "record_status": "reviewed"}:
         raise RuntimeError("the idempotent sink does not match the committed operations")
+    for receipt, (operation, action) in expected.items():
+        durable = reopened.find("commit-" + operation)
+        delivered = observed[receipt]
+        commit_row = {"operation_id": operation, "receipt_id": durable["ReceiptId"],
+                      "utc": datetime.fromtimestamp(durable["CommittedAt"], timezone.utc).isoformat(),
+                      "source_ref": "write-fixture/" + durable["RowKey"]}
+        sink_row = {"operation_id": delivered["OperationId"], "receipt_id": delivered["RowKey"],
+                    "commit_utc": datetime.fromtimestamp(delivered["CommittedAt"], timezone.utc).isoformat(),
+                    "utc": delivered["DeliveredUtc"], "sink": "local-write-audit",
+                    "source_ref": "write-audit-sink/" + delivered["RowKey"]}
+        if delivered["Action"] != action or not audit_matches_commit("local-write-audit", sink_row, commit_row):
+            raise RuntimeError("the delivered event differs from the independently read commit receipt")
     return {"queue_limit": 2, "audit_collision_rolled_back": True, "lost_ack_recovered_after_restart": True,
-            "committed_writes": 3, "unique_delivered_events": len(observed), "pending_events": 0}
+            "committed_writes": 3, "unique_delivered_events": len(observed), "pending_events": 0,
+            "delivered_commit_receipts_matched": len(observed)}
 
 
 def replay_azurite(binary, work, replay):

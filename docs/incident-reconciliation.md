@@ -12,6 +12,8 @@ python3 scripts/reconcile.py incident --binding "$PRIVATE_INCIDENT_BINDING" \
 
 The binding contains `run`, `gateway_id`, an exact UTC `start` and `end`, and `attempts`. Give each attempt its own `case_ref`, the expected signed `actor_id` and `client_id`, the `tool`, and the approved `policy_revision`. The gateway's case reference connects the client attempt to APIM. It carries no authority by itself. For an attempt requiring the Agent 365 join, include its expected `agent_id`. For an approved write recovery, include the same `operation_id` on the original and its retries.
 
+Set `audit_sink` to the reviewed sink alias when the write proof also requires durable audit delivery. The same window must cover the expected sink delivery. Resolve the alias to the approved regional sink during source review. A proof with this setting requires one independently observed sink event per operation, even if several client attempts share the same write receipt.
+
 | `expected` | Required result |
 |---|---|
 | `read_result` | One gateway forward, one backend arrival and a tool result in the HTTP 200 response. Two identical queries retain distinct request IDs and spans. |
@@ -31,7 +33,10 @@ Every packet row includes the same `run`, the source event's UTC `utc` within th
 | `backend` | `request_id`, `window_complete`, integer `calls` and `outcome` (`result`, `tool_error`, `not_invoked`, `committed` or `replayed`). Add `operation_id` and `receipt_id` for writes. Use an independently queried arrival and outcome ledger even for a zero-call control. |
 | `agent` | For bound agent cases, `request_id`, `status`, `agent_id`, `actor_id`, `gateway_decision`, `invocation_record_id` and `tool_record_id`. Retain the approved agent binding and underlying [exact agent-audit match](agent365-readback.md#match-a-delegated-agent-call-to-apim). |
 | `commits` | For each write operation, `operation_id`, `receipt_id`, integer `commits` and `original_request_id`. Set `utc` to the actual transaction time. Query the committed state independently of app and client logs. |
+| `audit_delivery` | For a binding with `audit_sink`, include `sink`, `operation_id`, `receipt_id` and `commit_utc` alongside the common fields. Set `utc` to observed receipt at the durable sink and `commit_utc` to the commit time carried in the delivered event. Export exactly these metadata fields. |
 
 The report records matched, missing, ambiguous and conflicting attempts. It also counts unassigned source rows. It refuses to reconcile a run with any unresolved attempt, a reused APIM request or HTTP span, or a reused agent tool record. Only a same-operation retry can share the durable commit receipt. The existing two-call gateway command still supports the legacy transport workflow.
 
 Local tests exercise identical concurrent invocations through the synthetic backend, an HTTP 200 tool error, a gateway denial with a zero backend count, and conflicting normalized receipts. The existing loopback write proof closes the connection after committing and verifies exactly one durable change across concurrent retries. Live APIM, Agent 365 and write-ledger evidence remains required for M05.05.
+
+The normalized incident tests refuse missing or duplicate sink events, a wrong receipt or sink, and delivery observed before the commit. Azurite run `local-write-90a1724289fa4bb1b2a89af484f8a06c` used the same audit join to match three independently read Table commits to three durable sink events after a simulated lost acknowledgement and emulator restart. That run verifies the Table-to-sink portion. Hosted APIM and the deployed audit sink still need their own evidence.

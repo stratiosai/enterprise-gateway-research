@@ -82,3 +82,31 @@ class IncidentTest(unittest.TestCase):
         result = reconcile(self.plan, self.packet)
         self.assertEqual(result["counts"], {"ambiguous": 1, "missing": 1})
         self.assertEqual(result["unmatched"]["backend"], 1)
+
+    def test_audit_delivery_joins_the_original_commit_across_write_retries(self):
+        operation, receipt = str(uuid4()), str(uuid4())
+        original = self.attempt("timeout_after_commit", business=operation, receipt=receipt)
+        self.attempt("write_replay", business=operation, receipt=receipt)
+        committed_at = "2026-12-20T15:01:00Z"
+        self.observation("commits", operation_id=operation, receipt_id=receipt, commits=1,
+                         original_request_id=original, utc=committed_at)
+        self.plan["audit_sink"] = "regional-audit"
+        self.packet["audit_delivery"] = []
+        self.assertEqual(reconcile(self.plan, self.packet)["counts"], {"missing": 2})
+        delivered = self.observation("audit_delivery", sink="regional-audit", operation_id=operation,
+                                     receipt_id=receipt, commit_utc=committed_at, utc="2026-12-20T15:09:00Z")
+        self.assertTrue(reconcile(self.plan, self.packet)["reconciled"])
+        self.packet["audit_delivery"].append(delivered.copy())
+        self.assertEqual(reconcile(self.plan, self.packet)["counts"], {"ambiguous": 2})
+        self.packet["audit_delivery"].pop()
+        for changed in ({"receipt_id": str(uuid4())}, {"sink": "another-audit"},
+                        {"utc": "2026-12-20T15:00:40Z"}, {"commit_utc": "2026-12-20T15:00:40Z"}):
+            with self.subTest(changed=changed):
+                self.packet["audit_delivery"] = [delivered | changed]
+                self.assertEqual(reconcile(self.plan, self.packet)["counts"], {"conflict": 2})
+        self.packet["audit_delivery"] = [delivered | {"prompt": "unapproved field"}]
+        with self.assertRaisesRegex(ValueError, "metadata-only"):
+            reconcile(self.plan, self.packet)
+        del self.plan["audit_sink"]
+        with self.assertRaisesRegex(ValueError, "reviewed incident binding"):
+            reconcile(self.plan, self.packet)
