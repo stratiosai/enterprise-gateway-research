@@ -1,0 +1,30 @@
+{
+  "destination_module": "module.gateway_model[\"model-router-model\"]",
+  "children": {
+    "api": {
+      "source": "module.model-router-model.azurerm_api_management_api.api",
+      "id": "fixture-api"
+    },
+    "chat-completions": {
+      "source": "module.model-router-model.azurerm_api_management_api_operation.chat-completions",
+      "id": "fixture-chat-completions"
+    },
+    "responses": {
+      "source": "module.model-router-model.azurerm_api_management_api_operation.responses",
+      "id": "fixture-responses"
+    },
+    "diagnostic": {
+      "source": "module.model-router-model.azapi_resource.diagnostic",
+      "id": "fixture-diagnostic"
+    },
+    "policy": {
+      "source": "module.model-router-model.azurerm_api_management_api_policy.policy",
+      "id": "fixture-policy"
+    }
+  },
+  "role": {
+    "application_object_id": "10000000-0000-0000-0000-000000000001",
+    "role_id": "10000000-0000-0000-0000-000000000002",
+    "value": "model.router.access"
+  }
+}

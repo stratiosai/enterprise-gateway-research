@@ -1,0 +1,5 @@
+# Add alongside the existing root-to-module moves in the internal workspace.
+moved {
+  from = module.model-router-model
+  to   = module.gateway_model["model-router-model"]
+}
