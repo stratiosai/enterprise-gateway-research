@@ -23,6 +23,22 @@ python3 -m venv .local/service-tests
 
 The Records tests use signed tokens and local fixture keys to check audience, tenant, scope, client, expiry and record ACL. They verify concurrent isolation, audit access and fail-closed evidence writes. Catalog tests verify that the original bearer stays out of the downstream HTTP request, unknown tools never reach Records, and a Records refusal returns no data. A synthetic A/B replay asserts the four span IDs and the parent chain for both outcomes. A separate collector test rejects a mismatched parent, trace or app. Azure Entra, gateway enforcement, private reachability, telemetry ingestion and OBO issuance still need the live run.
 
+### Rehearse delegated Catalog-to-Records reads over TLS
+
+![A Catalog user bearer and a separate gateway credential reach Catalog, which obtains a Records token before sending an HTTPS request to Records](../diagrams/milestones/M02.02-delegated-catalog-records.png)
+
+The diagram shows the Azure flow. In the local rehearsal, the test client supplies the signed gateway and user credentials directly to Catalog.
+
+
+```sh
+python3 -m unittest discover -s tests -p test_delegated_tls.py
+```
+
+The rehearsal starts the real Catalog and Records handlers on separate loopback HTTPS listeners. Their token validators use a local signing key, and a fixture supplies the OBO response. Both callers have the same Catalog scope and see the same tool list. Records grants A and denies B, and its independent SQLite ledger records both outcomes.
+
+The fixture checks a signed token with the wrong audience and the expected role text, a missing scope, an expired token, a missing gateway credential, and an unapproved tool. The Catalog refuses an OBO result that repeats the inbound assertion or contains an invalid bearer value before it opens a Records connection. Direct Records calls using the Catalog bearer, gateway bearer or wrong authorized party are denied. A later Records suspension also denies A while the original signed tokens are still valid.
+
+The test uses disposable TLS keys and deletes the temporary ledger on exit. Azure APIM policy, live Entra exchange and consent, and managed-identity inference remain separate acceptance checks.
 
 ## Package the shared lab image
 

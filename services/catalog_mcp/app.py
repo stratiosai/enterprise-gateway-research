@@ -1,5 +1,5 @@
 """Read-only MCP handler for the disposable lab, with a delegated Records API call."""
-import http.client
+from http.client import HTTPException, HTTPSConnection
 import json
 import logging
 import os
@@ -12,7 +12,7 @@ from azure.core.exceptions import AzureError
 from opentelemetry.trace import SpanKind, StatusCode
 
 from services.shared.entra import (
-    DelegatedTokens, Forbidden, GatewayTokens, SigningKeysUnavailable, Unauthorized, app_id,
+    MAX_AUTHORIZATION_LENGTH, DelegatedTokens, Forbidden, GatewayTokens, SigningKeysUnavailable, Unauthorized, app_id,
 )
 from services.shared.tracing import TRACE_CONTEXT, incoming_context, span
 
@@ -29,6 +29,7 @@ TOOL = {
     },
 }
 MAX_BYTES = 16_384
+BEARER_VALUE = re.compile(r"[A-Za-z0-9._~+/-]+=*")
 LOG = logging.getLogger("catalog_mcp")
 
 
@@ -200,15 +201,16 @@ class RecordsClient:
             try:
                 exchange = self.client.acquire_token_on_behalf_of(user_assertion=assertion, scopes=[self.scope])
                 access_token = exchange.get("access_token")
-            except (OSError, http.client.HTTPException, ValueError, TypeError, KeyError, AttributeError) as error:
+            except (OSError, HTTPException, ValueError, TypeError, KeyError, AttributeError) as error:
                 exchange_span.set_status(StatusCode.ERROR)
                 raise DownstreamUnavailable() from error
-            if not access_token:
+            if (not isinstance(access_token, str) or not 0 < len(access_token) <= MAX_AUTHORIZATION_LENGTH - len("Bearer ")
+                    or not BEARER_VALUE.fullmatch(access_token) or access_token == assertion):
                 exchange_span.set_status(StatusCode.ERROR)
                 raise DownstreamUnavailable()
 
         with span("catalog.records_http", kind=SpanKind.CLIENT) as request_span:
-            connection = http.client.HTTPSConnection(self.host, self.port, timeout=8)
+            connection = HTTPSConnection(self.host, self.port, timeout=8)
             try:
                 headers = {"Authorization": "Bearer " + access_token, "Accept": "application/json"}
                 TRACE_CONTEXT.inject(headers)
@@ -229,7 +231,7 @@ class RecordsClient:
                 if record["id"] != "R" or not isinstance(record["value"], str):
                     raise DownstreamUnavailable()
                 return {"id": "R", "value": record["value"]}, request_id
-            except (DownstreamUnavailable, OSError, http.client.HTTPException, ValueError,
+            except (DownstreamUnavailable, OSError, HTTPException, ValueError,
                     TypeError, KeyError, AttributeError) as error:
                 request_span.set_status(StatusCode.ERROR)
                 raise DownstreamUnavailable() from error

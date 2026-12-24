@@ -107,7 +107,7 @@ class CatalogTest(unittest.TestCase):
         self.assertTrue(call["result"]["isError"])
         self.assertEqual(call["result"]["content"][0]["text"], "Record access denied.")
 
-    @unittest.mock.patch("services.catalog_mcp.app.http.client.HTTPSConnection")
+    @unittest.mock.patch("services.catalog_mcp.app.HTTPSConnection")
     def test_backend_only_receives_exchanged_credential(self, connection):
         client = Mock()
         client.acquire_token_on_behalf_of.return_value = {"access_token": "records-audience-token"}
@@ -123,7 +123,7 @@ class CatalogTest(unittest.TestCase):
         actual = connection.return_value.request.call_args.kwargs["headers"]["Authorization"]
         self.assertEqual(actual, "Bearer records-audience-token")
 
-    @unittest.mock.patch("services.catalog_mcp.app.http.client.HTTPSConnection")
+    @unittest.mock.patch("services.catalog_mcp.app.HTTPSConnection")
     def test_delegated_calls_keep_one_trace_through_exchange_and_records(self, connection):
         client = Mock()
         client.acquire_token_on_behalf_of.side_effect = [

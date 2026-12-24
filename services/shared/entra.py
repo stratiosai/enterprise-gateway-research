@@ -10,6 +10,7 @@ from jwt.exceptions import PyJWKClientConnectionError
 TLS_CONTEXT = ssl.create_default_context()
 TLS_CONTEXT.load_verify_locations(cafile=certifi.where())
 
+MAX_AUTHORIZATION_LENGTH = 32_768
 BEARER = re.compile(r"(?i:Bearer) ([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)")
 
 
@@ -42,7 +43,7 @@ class AccessTokens:
         )
 
     def validated_claims(self, authorization):
-        match = BEARER.fullmatch(authorization) if len(authorization) <= 32_768 else None
+        match = BEARER.fullmatch(authorization) if len(authorization) <= MAX_AUTHORIZATION_LENGTH else None
         if match is None:
             raise Unauthorized("bearer token required")
         token = match[1]
