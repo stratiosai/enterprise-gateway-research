@@ -91,9 +91,10 @@ def validate_declaration(manifest):
 
 
 def promotion(manifest, registry):
-    if manifest["open_decisions"] or manifest["lifecycle"] not in {"preview", "production"}:
-        raise ValueError("resolve open controls and select preview or production before promotion")
-    if (manifest["environment"] == "production") != (manifest["lifecycle"] == "production"):
+    lifecycle = manifest["lifecycle"]
+    if manifest["open_decisions"] or lifecycle not in {"preview", "production", "retired"}:
+        raise ValueError("resolve open controls and select preview, production or retired before review")
+    if lifecycle != "retired" and (manifest["environment"] == "production") != (lifecycle == "production"):
         raise ValueError("production lifecycle and environment must agree")
     owner = manifest["owner"]
     policy = registry["owners"][owner]
@@ -189,8 +190,8 @@ def release_diff(previous_manifest, previous, previous_sha, manifest, proposed, 
                        "audit", "residency", "budget", "recovery")
     controls = {key: {"before": previous[key], "after": proposed[key]} for key in governed_fields
                 if previous[key] != proposed[key]}
-    prior_inventory = promotion_metadata(previous)["assets"]
-    intended_inventory = promotion_metadata(proposed)["assets"]
+    prior_inventory = promotion_metadata(previous, allow_empty=True)["assets"]
+    intended_inventory = promotion_metadata(proposed, allow_empty=True)["assets"]
     return {"scope": {key: manifest[key] for key in scope}, "previous_promotion_sha256": previous_sha,
             "proposed_promotion_sha256": reviewed_sha, "routes": changes(former_routes, next_routes),
             "governance_changes": controls, "catalog_changes": changes(prior_inventory, intended_inventory),
@@ -199,8 +200,11 @@ def release_diff(previous_manifest, previous, previous_sha, manifest, proposed, 
 
 def retirement_intent(diff, route_name):
     routes = diff["routes"]
+    governance = diff["governance_changes"]
+    lifecycle = governance.get("lifecycle", {})
+    final_route = set(governance) == {"lifecycle"} and lifecycle.get("after") == "retired"
     if (set(routes["removed"]) != {route_name} or routes["added"] or routes["changed"]
-            or diff["governance_changes"]):
+            or (governance and not final_route)):
         raise ValueError("withdraw requires one selected route removal and no other release changes")
     route = routes["removed"][route_name]
     catalog = diff["catalog_changes"]
@@ -213,6 +217,7 @@ def retirement_intent(diff, route_name):
         "proposed_promotion_sha256": diff["proposed_promotion_sha256"],
         "release_diff_sha256": digest(diff),
         "retiring_route": route,
+        "service_retired": final_route,
         "catalog_assets_to_withdraw": catalog["removed"],
         "catalog_assets_to_preserve": diff["catalog_inventory"],
         "required_live_checks": [

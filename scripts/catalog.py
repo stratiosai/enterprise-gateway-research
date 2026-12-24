@@ -42,7 +42,7 @@ def endpoint(url):
     return url
 
 
-def expected_routes(plan):
+def expected_routes(plan, *, allow_empty=False):
     service = plan["service"]
     owner = plan["owner"]
     support = plan["support_queue"]
@@ -56,7 +56,7 @@ def expected_routes(plan):
         if key in output or not re.fullmatch(r"[a-z0-9-]{3,90}", key):
             raise ValueError("duplicate or invalid MCP inventory key")
         output[key] = {"endpoint": endpoint(route["endpoint"]), "owner": owner, "support": support}
-    if not output:
+    if not output and not allow_empty:
         raise ValueError("promotion plan has no MCP route")
     return output
 

@@ -13,7 +13,7 @@
     "environment": {"enum": ["sandbox", "development", "test", "production"]},
     "gateway": {"enum": ["central", "federated"]},
     "lifecycle": {"enum": ["design", "preview", "production", "deprecated", "retired"]},
-    "routes": {"type": "array", "minItems": 1, "maxItems": 25, "items": {"$ref": "#/$defs/route"}},
+    "routes": {"type": "array", "maxItems": 25, "items": {"$ref": "#/$defs/route"}},
     "residency": {
       "type": "object", "additionalProperties": false, "required": ["processing", "logs", "fail_closed"],
       "properties": {
@@ -43,6 +43,9 @@
     "retirement_days": {"type": "integer", "minimum": 1},
     "open_decisions": {"type": "array", "uniqueItems": true, "items": {"$ref": "#/$defs/key"}}
   },
+  "if": {"properties": {"lifecycle": {"const": "retired"}}},
+  "then": {"properties": {"routes": {"maxItems": 0}}},
+  "else": {"properties": {"routes": {"minItems": 1}}},
   "$defs": {
     "key": {"type": "string", "pattern": "^[a-z][a-z0-9-]{0,62}$"},
     "keys": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"$ref": "#/$defs/key"}},

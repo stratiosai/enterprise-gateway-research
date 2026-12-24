@@ -23,8 +23,8 @@ def document_hash(value):
     return sha256(json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()).hexdigest()
 
 
-def promotion_metadata(plan):
-    assets = expected_routes(plan)
+def promotion_metadata(plan, *, allow_empty=False):
+    assets = expected_routes(plan, allow_empty=allow_empty)
     for route in plan["routes"]:
         if route["kind"] != "mcp":
             continue

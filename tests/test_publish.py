@@ -152,6 +152,38 @@ class ManifestTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "no other release changes"):
             publish.retirement_intent(diff_for(updated), "tools")
 
+    def test_withdraws_last_route_through_explicit_retirement_and_keeps_live_catalog_strict(self):
+        from catalog_release import promotion_metadata
+
+        tools = next(route for route in self.manifest["routes"] if route["name"] == "tools")
+        self.manifest.update(environment="production", lifecycle="production", routes=[tools])
+        previous = publish.proposal(self.manifest, self.registry)
+        retired = self.manifest | {"lifecycle": "retired", "routes": []}
+        with self.assertRaises(ValidationError):
+            publish.proposal(self.manifest | {"routes": []}, self.registry)
+        with self.assertRaises(ValidationError):
+            publish.proposal(retired | {"routes": [tools]}, self.registry)
+        proposed = publish.proposal(retired, self.registry)
+        diff = publish.release_diff(self.manifest, previous, publish.digest(previous),
+                                    retired, proposed, publish.digest(proposed))
+        intent = publish.retirement_intent(diff, "tools")
+        self.assertTrue(intent["service_retired"])
+        self.assertEqual(set(intent["catalog_assets_to_withdraw"]), {"catalog-tools"})
+        self.assertEqual(intent["catalog_assets_to_preserve"], {})
+        with self.assertRaisesRegex(ValueError, "no MCP route"):
+            promotion_metadata(proposed)
+
+    def test_withdraws_last_mcp_route_while_preserving_the_web_service(self):
+        previous = publish.proposal(self.manifest, self.registry)
+        candidate = self.manifest | {"routes": [route for route in self.manifest["routes"] if route["kind"] != "mcp"]}
+        proposed = publish.proposal(candidate, self.registry)
+        diff = publish.release_diff(self.manifest, previous, publish.digest(previous),
+                                    candidate, proposed, publish.digest(proposed))
+        intent = publish.retirement_intent(diff, "tools")
+        self.assertFalse(intent["service_retired"])
+        self.assertEqual(set(intent["catalog_assets_to_withdraw"]), {"catalog-tools"})
+        self.assertEqual(set(diff["routes"]["removed"]), {"tools"})
+
     def test_refuses_route_overlap_and_raw_logging(self):
         self.manifest["routes"][1]["host"] = self.manifest["routes"][0]["host"]
         with self.assertRaisesRegex(ValueError, "overlapping"):

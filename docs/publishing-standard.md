@@ -87,7 +87,7 @@ The offline example detected an MCP path update, the corresponding catalog URL c
 
 ## Prepare a single-route retirement for review
 
-Use the previous reviewed promotion and a proposed promotion that removes exactly the selected route. Separate policy, budget, ownership and other route changes into their own reviews.
+Use the previous reviewed promotion and a proposed promotion that removes exactly the selected route. Separate policy, budget, ownership and other route changes into their own reviews. For a service's final route, use `lifecycle: retired` and `routes: []` in the proposed declaration. Preserve its owner, environment and other controls. When web or API routes survive the final MCP withdrawal, keep the service's existing lifecycle. The review records whether the whole service retires and which MCP asset to withdraw.
 
 ```sh
 python3 scripts/publish.py withdraw "$MANIFEST" --registry "$APPROVED_REGISTRY" \
@@ -96,7 +96,7 @@ python3 scripts/publish.py withdraw "$MANIFEST" --registry "$APPROVED_REGISTRY" 
   --route "$ROUTE" --out "$PRIVATE_RETIREMENT_INTENT"
 ```
 
-The output pins the two promotions and their diff. It identifies the previous endpoint and authorization contract, the expected catalog asset to retire for an MCP route, and the remaining assets in this service. One synthetic CLI rehearsal selected `catalog-tools`, preserved `catalog-other-tools`, and refused to select the surviving route. The CLI writes a review file locally.
+The output pins the two promotions and their diff. It identifies the previous endpoint and authorization contract, the expected catalog asset to retire for an MCP route, and the remaining assets in this service. One synthetic CLI rehearsal selected `catalog-tools`, preserved `catalog-other-tools`, and refused to select the surviving route. Two additional offline CLI runs verified withdrawal of the final MCP asset when a web route remained and when the whole service retired. The CLI writes a review file locally.
 
 For live retirement, bind the selected logical route to the installed APIM revision and any exact API Center deployment. Establish a baseline for unrelated assets in the shared catalog. Prove the gateway and backend block current and fresh requests with zero downstream effects before removing the route through the owning pipeline. Verify the catalog withdraws the selected deployment and surviving assets still work. Retain the approval, before and after evidence, and rollback inputs. See [M03.15 in the implementation plan](../plans.md).
 
