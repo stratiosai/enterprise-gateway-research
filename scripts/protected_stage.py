@@ -1579,6 +1579,57 @@ def recover_unrecorded_employee_gateway(directory, manifest, state, *, pause=tim
     raise ValueError("the unrecorded WAF did not finish deleting in the scoped recovery window")
 
 
+def absent_subject_bindings(state, identity_ids, subjects, graph):
+    if any(graph("GET", f"/users/{subject}", absent_ok=True) is not None for subject in sorted(subjects)):
+        raise ValueError("early-retirement recovery requires both disposable users to be absent")
+    grants_by_client = {}
+    absent = []
+    for address, resource in state.items():
+        values = resource["values"]
+        if resource["type"] == "azuread_service_principal_delegated_permission_grant":
+            client = guid(values["service_principal_object_id"])
+            destination = guid(values["resource_service_principal_object_id"])
+            grant_id = values["id"].removeprefix("/oauth2PermissionGrants/")
+            if (guid(values["user_object_id"]) not in subjects
+                    or not {client, destination} <= identity_ids["principals"]
+                    or values["id"] == grant_id or not re.fullmatch(r"[A-Za-z0-9_-]{20,180}", grant_id)):
+                raise ValueError("early-retirement recovery refuses an unbound delegated grant")
+            if client not in grants_by_client:
+                inventory = graph("GET", f"/servicePrincipals/{client}/oauth2PermissionGrants")
+                if inventory.get("@odata.nextLink") or not isinstance(inventory.get("value"), list):
+                    raise ValueError("early-retirement recovery requires complete grant inventory")
+                grants_by_client[client] = {row["id"] for row in inventory["value"]}
+            if grant_id not in grants_by_client[client]:
+                absent.append(address)
+        elif resource["type"] == "azuread_app_role_assignment":
+            principal = guid(values["principal_object_id"])
+            destination = guid(values["resource_object_id"])
+            assignment_path = values["id"]
+            if (principal not in subjects or destination not in identity_ids["principals"]
+                    or not re.fullmatch(rf"/servicePrincipals/{destination}/appRoleAssignedTo/[A-Za-z0-9_-]{{20,180}}",
+                                        assignment_path, re.I)):
+                raise ValueError("early-retirement recovery refuses an unbound app role assignment")
+            if graph("GET", assignment_path, absent_ok=True) is None:
+                absent.append(address)
+    return sorted(absent)
+
+
+def prune_absent_subject_bindings(directory, manifest, work, variables, identity_ids):
+    from azure.identity import AzureCliCredential
+    from protected_subjects import graph_request
+
+    fixture = read(variables)["subjects"]
+    recorded = read(directory / "subjects/identity-inputs.json")["subjects"]
+    if set(fixture) != {"A", "B"} or fixture != recorded or len(set(fixture.values())) != 2:
+        raise ValueError("early-retirement recovery requires the original two run subjects")
+    with AzureCliCredential(tenant_id=manifest["tenant_id"], process_timeout=15) as credential:
+        def graph(method, path, *, absent_ok=False):
+            return graph_request(credential, method, path, absent_ok=absent_ok)
+        addresses = absent_subject_bindings(terraform_state(work), identity_ids, {guid(value) for value in fixture.values()}, graph)
+    if addresses:
+        command("terraform", "state", "rm", *addresses, cwd=work)
+
+
 def cleanup_network(directory, manifest):
     work = directory / STAGES["network-foundation"]
     active = terraform_state(work)
@@ -1592,7 +1643,16 @@ def cleanup_network(directory, manifest):
             continue
         variables = directory / f"{root}.inputs.json"
         filename = f"cleanup-{root}.tfplan"
-        command("terraform", "plan", "-input=false", f"-var-file={variables}", "-destroy",
+        subject_retirement = directory / "subjects/cleanup.json"
+        destroy_flags = ("-destroy",)
+        if stage == "identity" and subject_retirement.is_file():
+            receipt = read(subject_retirement)
+            if (receipt.get("run") != manifest["run"] or receipt.get("active_subjects_remaining") != 0
+                    or receipt.get("local_credential_files_removed") is not True):
+                raise ValueError("identity cleanup refuses a mismatched or incomplete subject retirement")
+            prune_absent_subject_bindings(directory, manifest, applied_root, variables, identity_ids)
+            destroy_flags += ("-refresh=false",)
+        command("terraform", "plan", "-input=false", f"-var-file={variables}", *destroy_flags,
                 f"-out={filename}", cwd=applied_root)
         options = {"transport": read(variables)} if stage == EDGE_TRANSPORT_STAGE else {}
         rows = review_removal(terraform_json(applied_root, "show", "-json", filename),
@@ -1842,7 +1902,10 @@ def main():
                 federation_boundary(manifest)
                 result = release_unused_cost(directory, manifest)
             else:
-                if args.stage == "catalog-free":
+                profile = None
+                if args.stage == "catalog-free" or (
+                    args.stage == EDGE_IDENTITY_STAGE and not (directory / "cost-binding.json").exists()
+                ):
                     amount = 0
                 elif args.stage == "sentinel-fixture":
                     amount = sentinel_fixture.cost_check(directory, manifest)

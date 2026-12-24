@@ -177,7 +177,7 @@ Use `scripts/edge_client_live.py --run "$RUN" --as-subject A --timing-targets "$
 
 ### Stage the authenticated private stream
 
-Use a fresh `edge-waf` lease. Confirm access to the approved internal runner, employee DNS name, Key Vault certificate, and Log Analytics workspace before applying paid stages. Apply the budget foundation, bind the estimate covering the whole batch, and verify the $50, $75, $100, $125 and $150 notifications. Use two distinct disposable Entra subjects as in the [Developer transport proof](../transport/README.md). Pass only the `subjects` map to the private identity stage. Verify a signed token before applying Standard v2 or WAF.
+Use a fresh `edge-waf` lease. Confirm access to the approved internal runner, employee DNS name, Key Vault certificate, and Log Analytics workspace before applying paid stages. Apply the budget foundation and verify the $50, $75, $100, $125 and $150 notifications. The identity-only stages can run before binding the Azure cost estimate. Bind the reviewed estimate covering the whole batch before any paid stage. Use two distinct disposable Entra subjects as in the [Developer transport proof](../transport/README.md). Pass only the `subjects` map to the private identity stage. Verify a signed token before applying Standard v2 or WAF.
 
 ```bash
 python3 scripts/protected_stage.py plan --run "$RUN" --stage network-stream-identity \

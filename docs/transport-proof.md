@@ -100,6 +100,10 @@ Teardown finished at 21:07 UTC. The Container Apps environment stayed scheduled 
 M04.06 remains open for the private WAF path, supported native clients, and their reconnect semantics. The disposable direct probe uses a fresh request ID and nonce on retry, and verifies completed read-only results and server-side cancellation.
 
 
+## Live private stream identity preflight
+
+In run `eg-6dbd14d4af13`, the identity stage created the scoped Entra app registrations and principal-specific grants in the lab tenant. Subject A completed Entra password rotation and MFA. The probe verified the signed access token's tenant, resource audience, exact authorized public client, user object ID, delegated `Transport.Probe` scope and `Lab.Caller` role at 22:55:05 UTC on December 24. The receipt contains the run, subject alias, verification flag and timestamp. The only Azure resources in the lease were the budget and its resource group. At 23:00 UTC, Terraform verified empty state and Azure confirmed the group was absent. Graph confirmed both synthetic users had been retired, and a separate directory read found zero active run-owned app registrations or service principals. The next evidence gate is a signed call through the deployed private gateway. [Private stream stages](../infra/lab/network/README.md#stage-the-authenticated-private-stream)
+
 ## Live private edge prerequisites
 
 On December 24, East US run `eg-0aa59487535b` applied the reviewed `network-edge-support` Terraform plan with all five actual-spend notifications verified. Azure created the dedicated Standard Key Vault, 30-day pay-as-you-go Log Analytics workspace, user-assigned gateway identity and two vault-scoped assignments. Azure Authorization listed Certificates Officer for the temporary issuer and Secrets User for the gateway identity at the exact vault scope.

@@ -253,6 +253,32 @@ class TransportTests(unittest.TestCase):
             self.assertEqual(read(first_result)["threshold_ms"]["hold"], 8000)
             self.assertEqual(read(second_result)["threshold_ms"]["hold"], 24000)
 
+    def test_private_identity_preflight_can_use_budget_without_paid_reservation(self):
+        run = "eg-123456789abc"
+        identity = {"transport": {"app_id": "app", "public_client": "client"}}
+        with TemporaryDirectory() as temporary:
+            runs = Path(temporary)
+            directory = runs / run
+            directory.mkdir(mode=0o700)
+            binding = {"run": run, "tenant_id": "tenant"}
+            checkpoint_once(directory / "binding.json", binding)
+            checkpoint_once(directory / f"{transport_live.EDGE_IDENTITY_STAGE}.inputs.json", {"subjects": {"A": "actor"}})
+            path = directory / "signed.json"
+            argv = ["transport_live.py", "--run", run, "--private-edge", "--identity-only", "--as-subject", "A",
+                    "--out", str(path)]
+            with (patch.object(sys, "argv", argv), patch.object(transport_live, "RUNS", runs),
+                  patch.object(transport_live, "federation_boundary") as boundary,
+                  patch.object(transport_live, "cost_check") as cost, patch.object(transport_live, "cloud_preflight") as budget,
+                  patch.object(transport_live, "outputs", return_value=identity) as outputs,
+                  patch.object(transport_live, "sign_in", return_value="transient-token"), patch("builtins.print")):
+                self.assertEqual(transport_live.main(), 0)
+            cost.assert_not_called()
+            budget.assert_called_once_with(binding)
+            boundary.assert_called_once_with(binding)
+            outputs.assert_called_once_with(directory, transport_live.EDGE_IDENTITY_STAGE)
+            self.assertTrue(read(path)["delegated_transport_token_verified"])
+            self.assertNotIn("transient-token", path.read_text())
+
     def test_https_uses_bundled_trust_when_python_has_no_system_bundle(self):
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         empty_paths = ssl.DefaultVerifyPaths(None, None, "SSL_CERT_FILE", "/missing/cert.pem",

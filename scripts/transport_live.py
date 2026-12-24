@@ -7,7 +7,7 @@ import re
 
 from collect_transport_path import private_binding
 from protected_login import sign_in
-from protected_stage import EDGE_IDENTITY_STAGE, EDGE_PROFILE, EDGE_TRANSPORT_STAGE, TRANSPORT_STAGE, cloud_preflight, cost_check, outputs
+from protected_stage import EDGE_IDENTITY_STAGE, EDGE_PROFILE, EDGE_TRANSPORT_STAGE, TRANSPORT_STAGE, cloud_preflight, cost_check, federation_boundary, outputs
 from receipt_signatures import bounded_file, unique_json
 from lab_cost import timestamp
 from scenario import RUNS, checkpoint_once, run_lock, utc
@@ -100,7 +100,9 @@ def main():
             if binding["run"] != args.run or (directory / "cleanup.json").exists():
                 raise ValueError("run is outside its approved live scope")
             if args.private_edge:
-                cost_check(directory, binding, EDGE_PROFILE)
+                federation_boundary(binding)
+                if not args.identity_only or (directory / "cost-binding.json").exists():
+                    cost_check(directory, binding, EDGE_PROFILE)
             else:
                 cost_check(directory, binding)
             cloud_preflight(binding)
