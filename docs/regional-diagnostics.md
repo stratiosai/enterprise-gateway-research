@@ -72,3 +72,17 @@ python3 scripts/regional_access.py verify --binding "$PRIVATE_BINDING" --receipt
 ```
 
 Run `locations` with the approved metadata reader, then run `reader` once from each role's own signed-in Azure CLI context. These count-only queries execute independently per workspace. The verifier accepts an explicit `InsufficientAccessError` as a denial, a single matching row as visibility, and the independent regional-owner receipt as proof that the restricted test event exists. Review the effective Log Analytics access mode and any other exports as separate evidence for the regional data boundary. [Workspace access controls](https://learn.microsoft.com/en-us/azure/azure-monitor/logs/manage-access) · [Logs API authorization errors](https://learn.microsoft.com/en-us/azure/azure-monitor/logs/api/timeouts#insufficient-permissions)
+
+### Verify one approved cross-workspace count query
+
+Use the central investigator's delegated session with the same binding. The query uses explicit workspace IDs and returns a count for each of the team and shared scopes. The independent per-workspace matrix still supplies the restricted denial and regional-owner control. [Azure Monitor cross-workspace queries](https://learn.microsoft.com/en-us/azure/azure-monitor/logs/cross-workspace-query)
+
+```sh
+python3 scripts/regional_access.py cross-workspace --binding "$PRIVATE_BINDING" \
+  --out "$RECEIPTS/cross-workspace.json"
+python3 scripts/regional_access.py verify --binding "$PRIVATE_BINDING" --receipts "$RECEIPTS" \
+  --cross-workspace-receipt "$RECEIPTS/cross-workspace.json" \
+  --out "$RECEIPTS/regional-cross-workspace-verified.json"
+```
+
+The verifier checks the central principal, query digest, same binding and one match in each approved workspace. It rejects partial responses and extra result columns or scopes. The receipt verifies only this count projection and the bound reader matrix. Review retention and other evidence exports separately before closing Q16.

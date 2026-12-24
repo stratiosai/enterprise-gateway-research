@@ -2,6 +2,7 @@
 import argparse
 import base64
 from datetime import timedelta
+from hashlib import sha256
 import http.client
 import json
 import os
@@ -89,15 +90,16 @@ def reader_token(tenant, subscription, principal, query=call):
     return token
 
 
-def query_row(token, scope, start, end):
-    statement = f"""AppRequests
-| where TimeGenerated >= datetime({start.isoformat()}) and TimeGenerated < datetime({end.isoformat()})
+def scope_filter(scope, start, end):
+    return f"""| where TimeGenerated >= datetime({start.isoformat()}) and TimeGenerated < datetime({end.isoformat()})
 | where _ResourceId =~ '{scope["insights_id"]}'
-| where OperationId == '{scope["trace_id"]}' and Id == '{scope["span_id"]}'
-| summarize matches=count()"""
+| where OperationId == '{scope["trace_id"]}' and Id == '{scope["span_id"]}'"""
+
+
+def query_payload(token, workspace, statement):
     connection = http.client.HTTPSConnection(HOST, timeout=30)
     try:
-        connection.request("POST", f"/v1/workspaces/{scope['workspace_guid']}/query",
+        connection.request("POST", f"/v1/workspaces/{workspace}/query",
                            json.dumps({"query": statement}),
                            {"Authorization": "Bearer " + token, "Content-Type": "application/json"})
         response = connection.getresponse()
@@ -106,7 +108,12 @@ def query_row(token, scope, start, end):
         connection.close()
     if len(raw) > 65536:
         raise ValueError("unexpected response size for a count-only query")
-    document = json.loads(raw)
+    return status, json.loads(raw)
+
+
+def query_row(token, scope, start, end):
+    statement = f"AppRequests\n{scope_filter(scope, start, end)}\n| summarize matches=count()"
+    status, document = query_payload(token, scope["workspace_guid"], statement)
     code = document.get("error", {}).get("code")
     if status == 403 and code == "InsufficientAccessError":
         return "denied"
@@ -120,6 +127,43 @@ def query_row(token, scope, start, end):
     return "visible" if matches == 1 else "missing" if matches == 0 else "duplicate"
 
 
+def cross_workspace_query(scopes, start, end):
+    branches = []
+    for alias in ("team", "shared"):
+        scope = scopes[alias]
+        branches.append(
+            f'(workspace("{scope["workspace_guid"]}").AppRequests\n{scope_filter(scope, start, end)}'
+            f'\n| summarize matches=count() | extend scope="{alias}" | project scope, matches)'
+        )
+    return "union " + ",\n".join(branches)
+
+
+def cross_workspace_counts(document):
+    if set(document) != {"tables"}:
+        raise ValueError("cross-workspace evidence must consist solely of a complete count table")
+    table, = document["tables"]
+    if [column["name"] for column in table["columns"]] != ["scope", "matches"]:
+        raise ValueError("cross-workspace query returned fields outside the count projection")
+    counts = {}
+    for alias, matches in table["rows"]:
+        if alias not in ("team", "shared") or alias in counts or type(matches) is not int or matches < 0:
+            raise ValueError("cross-workspace query returned an unexpected scope or count")
+        counts[alias] = matches
+    return counts
+
+
+def run_cross_workspace(binding, now, token_reader=reader_token, query=query_payload):
+    tenant, subscription, principals, scopes, start, end = approved_scope(binding, now)
+    statement = cross_workspace_query(scopes, start, end)
+    token = token_reader(tenant, subscription, principals["central"])
+    status, document = query(token, scopes["team"]["workspace_guid"], statement)
+    if status != 200:
+        raise ValueError("cross-workspace query did not return a complete success response")
+    counts = cross_workspace_counts(document)
+    return {"run": binding["run"], "principal_id": principals["central"], "counts": counts,
+            "query_sha256": sha256(statement.encode()).hexdigest(), "passed": counts == {"team": 1, "shared": 1}}
+
+
 def run_reader(binding, role, now, token_reader=reader_token, query=query_row):
     tenant, subscription, principals, scopes, start, end = approved_scope(binding, now)
     principal = principals[role]
@@ -129,8 +173,8 @@ def run_reader(binding, role, now, token_reader=reader_token, query=query_row):
             "passed": observed == MATRIX[role]}
 
 
-def reconcile(binding, binding_hash, locations, readers, now):
-    _, _, principals, scopes, _, end = approved_scope(binding, now)
+def reconcile(binding, binding_hash, locations, readers, now, *, cross_workspace=None):
+    _, _, principals, scopes, start, end = approved_scope(binding, now)
     expected_regions = {alias: scope["region"] for alias, scope in scopes.items()}
     if (locations["binding_sha256"] != binding_hash or locations["regions"] != expected_regions
             or locations["verified"] is not True or not end <= timestamp(locations["utc"]) <= now):
@@ -144,19 +188,31 @@ def reconcile(binding, binding_hash, locations, readers, now):
                 or receipt["observed"] != expected or receipt["passed"] is not True
                 or not end <= timestamp(receipt["utc"]) <= now):
             raise ValueError(f"{role} did not prove the reviewed visibility and denial matrix")
+    coverage = {}
+    if cross_workspace is not None:
+        query_hash = sha256(cross_workspace_query(scopes, start, end).encode()).hexdigest()
+        counts = cross_workspace["counts"]
+        if (cross_workspace["run"] != binding["run"] or cross_workspace["binding_sha256"] != binding_hash
+                or cross_workspace["principal_id"] != principals["central"]
+                or cross_workspace["query_sha256"] != query_hash or set(counts) != {"team", "shared"}
+                or any(type(value) is not int or value != 1 for value in counts.values())
+                or cross_workspace["passed"] is not True or not end <= timestamp(cross_workspace["utc"]) <= now):
+            raise ValueError("cross-workspace receipt differs from the approved count query")
+        coverage = {"scoped_queries": 1, "workspaces": len(counts), "count_projection_verified": True}
     return {"run": binding["run"], "binding_sha256": binding_hash, "passed": True,
             "tested_visibility": MATRIX, "workspace_regions": expected_regions,
-            "independent_source_review_required": True}
+            "independent_source_review_required": True} | coverage
 
 
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("locations", "reader", "verify"))
+    parser.add_argument("action", choices=("locations", "reader", "cross-workspace", "verify"))
     parser.add_argument("--binding", required=True, type=Path)
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--role", choices=MATRIX)
     parser.add_argument("--receipts", type=Path)
+    parser.add_argument("--cross-workspace-receipt", type=Path)
     args = parser.parse_args()
     try:
         binding, binding_hash = load_private(args.binding)
@@ -169,12 +225,15 @@ def main():
             if not args.role:
                 raise ValueError("reader mode requires an approved role")
             receipt = run_reader(binding, args.role, now)
+        elif args.action == "cross-workspace":
+            receipt = run_cross_workspace(binding, now)
         else:
             if not args.receipts:
                 raise ValueError("verification requires the location and role receipts")
             locations = load_private(args.receipts / "locations.json")[0]
             readers = {role: load_private(args.receipts / f"{role}.json")[0] for role in MATRIX}
-            receipt = reconcile(binding, binding_hash, locations, readers, now)
+            cross_workspace = load_private(args.cross_workspace_receipt)[0] if args.cross_workspace_receipt else None
+            receipt = reconcile(binding, binding_hash, locations, readers, now, cross_workspace=cross_workspace)
         write_once(args.out, receipt | {"utc": now.isoformat(), "binding_sha256": binding_hash})
         print(args.out)
         return 0 if receipt.get("passed", True) else 2
