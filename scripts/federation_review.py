@@ -78,6 +78,8 @@ def prepare(args):
     raw = {name: bounded_file(path, 8_000_000, private=True) for name, path in paths.items() if path is not None}
     sources = {name: unique_json(value) for name, value in raw.items()}
     fingerprints = {name: sha256(value).hexdigest() for name, value in raw.items()}
+    if sources["bundle"].get("review_mode") == "progress":
+        raise ValueError("progress evidence cannot close the federation matrix")
     matrix = make_plan(sources["bindings"])
     approved = local_scenario.plan(args.run, args.expires_at, "federation", ("verify-two-gateway-matrix",),
                                    source_sha256=fingerprints, input_environment=matrix["environment"],

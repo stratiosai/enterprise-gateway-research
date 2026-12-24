@@ -272,7 +272,8 @@ def windows(pair, start, end, now):
     }
 
 
-def assemble(binding_file, attempts_file, azure_file, backend_file, *, selected_slots=None, load=read_with_hash):
+def assemble(binding_file, attempts_file, azure_file, backend_file, *, selected_slots=None, progress=False,
+             load=read_with_hash):
     binding, binding_hash = load(binding_file)
     attempts, attempts_hash = load(attempts_file)
     azure, azure_hash = load(azure_file)
@@ -286,6 +287,15 @@ def assemble(binding_file, attempts_file, azure_file, backend_file, *, selected_
     bundle = {"environment": "lab", "attempts": attempts["attempts"],
               "gateway": azure["gateway"], "backend": backend["backend"]}
     plan = make_plan(binding)
+    require(progress == (attempts.get("review_mode") == "progress"),
+            "progress collection must remain marked as progress through assembly")
+    if progress:
+        require(selected_slots is None, "derive progress scope from the journal primary selection")
+        selected_slots = {row["slot"] for row in bundle["attempts"] if row["primary"]}
+        bundle |= {"review_mode": "progress", "missing_primary_slots": attempts["missing_primary_slots"],
+                   "pending_attempt_ids": attempts["pending_attempt_ids"]}
+        require(set(attempts["missing_primary_slots"]) == set(plan["cases"]) - selected_slots,
+                "progress journal omits or changes its missing-primary roster")
     if selected_slots is not None:
         require(bool(selected_slots), "select at least one planned case")
         plan["cases"] = {slot: plan["cases"][slot] for slot in selected_slots}
@@ -314,6 +324,7 @@ def main():
     assembled = actions.add_parser("assemble")
     for name in ("bindings", "attempts", "azure", "backend", "out"):
         assembled.add_argument(f"--{name}", type=Path, required=True)
+    assembled.add_argument("--progress", action="store_true")
     args = parser.parse_args()
     try:
         if args.action == "prepare":
@@ -341,7 +352,7 @@ def main():
             for kind, config in configs.items():
                 write_once(args.out_dir / f"{kind}.json", config)
         else:
-            write_once(args.out, assemble(args.bindings, args.attempts, args.azure, args.backend))
+            write_once(args.out, assemble(args.bindings, args.attempts, args.azure, args.backend, progress=args.progress))
         destination = args.out if args.action == "assemble" else args.out_dir
         print(json.dumps({"result": args.action, "output": str(destination)}))
     except (ValueError, OSError, KeyError, TypeError, AttributeError,

@@ -313,3 +313,11 @@ python3 scripts/federation_access.py --binding "$PRIVATE_ACCESS_BINDING" \
 ```
 
 Add `--access-review "$PRIVATE_EFFECTIVE_ACCESS_RECEIPT"` to the federation offline-review plan and apply commands. This binds both Terraform state lineages and the operator checks to the exact gateways in the federation matrix. The rehearsal verified 12 synthetic operator observations. Live operator actions, source provenance and Q01 acceptance remain open.
+
+### Review native client evidence during the replay
+
+Use the same private journal and approved native connection settings. Select completed primary attempts in the regular `--primary` file and add `--progress` to `federation journal export`. The progress export preserves outstanding attempt IDs and shows the primary cases outside the current selection. Keep the same journal for the remaining calls and any collection-only recovery.
+
+Collect gateway and backend receipts for the selected calls, then add `--progress` to `federation_handoff.py assemble` and `federation_native.py`. For the live collectors, include a successful control in each gateway so the backend windows have independent positive witnesses. The progress report records exact native matches, missing gateway primaries, missing native receipts, unmatched retries and pending attempts. It retains the same source and identity checks for every supplied match.
+
+The offline command-chain rehearsal used two synthetic gateway primaries, one native receipt and a separate pending attempt. The final verification commands require the regular complete export, all 18 native calls and no unresolved retries. Progress artifacts cannot close Q20.

@@ -66,6 +66,21 @@ class FederationJournalTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "reviewed identity"):
             journal.export(self.plan, intents, receipts, selection)
 
+    def test_progress_retains_pending_attempts_and_cannot_replace_the_full_export(self):
+        slots = list(self.plan["cases"])
+        accepted, row = self.call(slots[0], 11)
+        pending, _ = self.call(slots[1], 12)
+        intents = {item["attempt_id"]: item for item in (accepted, pending)}
+        receipts = {accepted["attempt_id"]: journal.normalize(accepted, row, "fixture", self.pair,
+                                                               self.now + timedelta(seconds=1))}
+        selected = {slots[0]: accepted["attempt_id"]}
+        bundle = journal.export(self.plan, intents, receipts, selected, progress=True)
+        self.assertEqual(bundle["review_mode"], "progress")
+        self.assertEqual(bundle["pending_attempt_ids"], [pending["attempt_id"]])
+        self.assertEqual(len(bundle["missing_primary_slots"]), 17)
+        with self.assertRaisesRegex(ValueError, "record every started"):
+            journal.export(self.plan, intents, receipts, selected)
+
     def test_cli_creates_private_attempt_then_refuses_to_overwrite_it(self):
         with TemporaryDirectory() as folder:
             root = Path(folder)

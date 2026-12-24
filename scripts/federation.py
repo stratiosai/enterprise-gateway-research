@@ -182,6 +182,8 @@ def read(path):
 
 
 def verify_native(result, bundle, binding_digest, bundle_digest, native, native_digest):
+    require(native.get("review_mode") != "progress" and bundle.get("review_mode") != "progress",
+            "progress evidence cannot close the native matrix")
     require(result["environment"] == "lab" and native["binding_sha256"] == binding_digest
             and native["bundle_sha256"] == bundle_digest and native["verified_primary_receipts"] == 18
             and native["independent_source_review_required"] is True,
@@ -251,6 +253,7 @@ def main(argv):
             incomplete = bool(result["gaps"])
         if args.action == "verify":
             bundle, bundle_digest = read(args.bundle)
+            require(bundle.get("review_mode") != "progress", "progress evidence cannot close the federation matrix")
             result = reconcile(result, bundle)
             result["bundle_sha256"] = bundle_digest
             if args.native_receipt is not None:

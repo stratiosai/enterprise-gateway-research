@@ -54,6 +54,19 @@ class FederationNativeTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "distinct receipt"):
             native.verify_calls(self.binding, self.pair, settings, bad, self.bundle, self.identify)
 
+    def test_progress_distinguishes_a_missing_gateway_call_from_missing_native_receipt(self):
+        settings = native.verify_settings(self.binding, self.pair, self.settings, self.identify)
+        subset = self.bundle | {key: self.bundle[key][:2] for key in ("attempts", "gateway", "backend")}
+        subset |= {"review_mode": "progress", "pending_attempt_ids": [test_federation.ident(990)]}
+        progress = native.verify_calls(self.binding, self.pair, settings, self.invocations[:1], subset, self.identify,
+                                       progress=True)
+        self.assertEqual(progress["verified_primary_receipts"], 1)
+        self.assertEqual(len(progress["missing_gateway_primary_slots"]), 16)
+        self.assertEqual(progress["missing_native_receipt_slots"], [self.invocations[1]["slot"]])
+        self.assertEqual(progress["pending_attempt_ids"], subset["pending_attempt_ids"])
+        with self.assertRaisesRegex(ValueError, "progress evidence cannot close"):
+            native.verify_calls(self.binding, self.pair, settings, self.invocations[:1], subset, self.identify)
+
     def test_wrong_runtime_and_shared_session_are_rejected(self):
         bad = deepcopy(self.settings)
         bad[0]["runtime"] = "protocol-harness"

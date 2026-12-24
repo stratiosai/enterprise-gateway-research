@@ -57,11 +57,18 @@ def verify_settings(binding, pair, rows, identify):
     return verified
 
 
-def verify_calls(binding, pair, settings, native, bundle, identify):
+def verify_calls(binding, pair, settings, native, bundle, identify, *, progress=False):
     plan = make_plan(binding)
-    summary = reconcile(plan, bundle)
-    require(summary["unmatched_retries"] == 0, "reconcile unmatched retry evidence separately before native acceptance")
     primary = {row["slot"]: row for row in bundle["attempts"] if row["primary"]}
+    roster = set(plan["cases"])
+    if progress:
+        require(bool(primary) and set(primary) <= roster, "progress review needs reconciled planned primary calls")
+        plan["cases"] = {slot: plan["cases"][slot] for slot in primary}
+    else:
+        require(bundle.get("review_mode") != "progress", "progress evidence cannot close the native matrix")
+    summary = reconcile(plan, bundle)
+    require(progress or summary["unmatched_retries"] == 0,
+            "reconcile unmatched retry evidence separately before native acceptance")
     decisions = {guid(row["request_id"]): row for row in bundle["gateway"]}
     results, sessions = {}, {}
     for row in native:
@@ -96,9 +103,15 @@ def verify_calls(binding, pair, settings, native, bundle, identify):
         results[slot] = {"request_id": request, "runtime": row["runtime"], "source_sha256": runtime_hash,
                          "bridge_sha256": bridge_hash, "agent_observed": bool(row.get("agent_ref")),
                          "model_observed": bool(row.get("model_ref"))}
-    require(set(results) == set(primary), "expected a matching native invocation for all 18 primary cases")
-    return {"verified_primary_receipts": len(results), "native": results,
-            "basis": "operator_normalized_and_hash_linked", "independent_source_review_required": True}
+    require(progress or set(results) == set(primary), "expected a matching native invocation for all 18 primary cases")
+    result = {"verified_primary_receipts": len(results), "native": results,
+              "basis": "operator_normalized_and_hash_linked", "independent_source_review_required": True}
+    if progress:
+        result |= {"review_mode": "progress", "missing_gateway_primary_slots": sorted(roster - set(primary)),
+                   "missing_native_receipt_slots": sorted(set(primary) - set(results)),
+                   "pending_attempt_ids": bundle.get("pending_attempt_ids", []),
+                   "unmatched_retries": summary["unmatched_retries"]}
+    return result
 
 
 def main():
@@ -110,9 +123,11 @@ def main():
     parser.add_argument("--invocations", type=Path)
     parser.add_argument("--bundle", type=Path)
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--progress", action="store_true")
     args = parser.parse_args()
     try:
         require(bool(args.invocations) == bool(args.bundle), "supply both the native invocation projection and the reconciled bundle")
+        require(not args.progress or args.bundle is not None, "progress review requires a collected bundle")
         binding, binding_hash = load_private(args.pair_dir / "bindings.json")
         pair, pair_hash = load_private(args.pair_dir / "pair.json")
         rows, settings_hash = load_private(args.settings)
@@ -128,7 +143,7 @@ def main():
         if args.invocations:
             native, native_hash = load_private(args.invocations)
             bundle, bundle_hash = load_private(args.bundle)
-            result.update(verify_calls(binding, pair, settings, native, bundle, identify) |
+            result.update(verify_calls(binding, pair, settings, native, bundle, identify, progress=args.progress) |
                           {"invocations_sha256": native_hash, "bundle_sha256": bundle_hash})
         checkpoint_once(args.out, result)
     except (OSError, KeyError, ValueError, TypeError, AttributeError) as error:

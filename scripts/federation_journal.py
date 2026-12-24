@@ -69,9 +69,13 @@ def normalize(intent, observed, observed_sha, pair, now):
             "started_utc": start.isoformat(), "finished_utc": end.isoformat()}
 
 
-def export(plan, intents, records, selected, recoveries=None):
-    require(set(selected) == set(plan["cases"]) and set(intents) == set(records),
-            "record every started attempt and choose one primary per planned case")
+def export(plan, intents, records, selected, recoveries=None, *, progress=False):
+    if progress:
+        require(bool(selected) and set(selected) <= set(plan["cases"]) and set(records) <= set(intents),
+                "progress needs a recorded primary selection from planned cases")
+    else:
+        require(set(selected) == set(plan["cases"]) and set(intents) == set(records),
+                "record every started attempt and choose one primary per planned case")
     choices = {slot: guid(attempt) for slot, attempt in selected.items()}
     recoveries = recoveries or {}
     require(len(set(choices.values())) == len(choices) and set(choices.values()) <= set(records),
@@ -108,8 +112,13 @@ def export(plan, intents, records, selected, recoveries=None):
             require(choices[slot] == attempt_id and request is not None and attempt["status"] == case["status"]
                     and attempt["protocol_result"] == ("tool_result" if case["status"] == 200 else "tool_denied"),
                     "primary must contain the expected native outcome and exact gateway request")
-        attempts.append(attempt | {"primary": primary})
-    return {"environment": plan["environment"], "attempts": attempts, "setup_interruptions": interruptions}
+        if not progress or slot in choices:
+            attempts.append(attempt | {"primary": primary})
+    bundle = {"environment": plan["environment"], "attempts": attempts, "setup_interruptions": interruptions}
+    if progress:
+        bundle |= {"review_mode": "progress", "missing_primary_slots": sorted(set(plan["cases"]) - set(choices)),
+                   "pending_attempt_ids": sorted(set(intents) - set(records))}
+    return bundle
 
 
 def entries(directory):
@@ -140,6 +149,7 @@ def main(argv=None):
     seal = actions.add_parser("export")
     seal.add_argument("--primary", type=Path, required=True)
     seal.add_argument("--out", type=Path, required=True)
+    seal.add_argument("--progress", action="store_true")
     args = parser.parse_args(argv)
     try:
         plan, pair, native, hashes = inputs(args.pair_dir, args.native_settings_receipt)
@@ -184,7 +194,7 @@ def main(argv=None):
             else:
                 selected, selected_sha = load_private(args.primary)
                 result = export(plan, entries(journal / "intents"), entries(journal / "results"), selected,
-                                entries(journal / "recoveries"))
+                                entries(journal / "recoveries"), progress=args.progress)
                 checkpoint_once(args.out, result | {"journal_inputs": hashes, "primary_selection_sha256": selected_sha})
     except ReadFailure as error:
         parser.exit(2, f"Federation journal Azure read stopped: {error.state}\n")
