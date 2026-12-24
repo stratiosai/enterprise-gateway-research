@@ -128,6 +128,20 @@ def inventory(manifest, fetch=az, *, details=False):
     return entries
 
 
+def retirement_snapshot(assets):
+    """Keep deployment identity and routing metadata without transient ARM fields."""
+    fields = ("state", "isDefault", "definitionId", "environmentId", "server")
+    return [
+        {key: asset[key] for key in ("key", "kind", "owner", "support", "endpoints", "metadata")} | {
+            "deployments": sorted(
+                [{"id": row["id"], **{key: row["properties"][key] for key in fields if key in row["properties"]}}
+                 for row in asset["deployments"]], key=lambda row: row["id"].lower()
+            ),
+        }
+        for asset in sorted(assets, key=lambda row: row["key"])
+    ]
+
+
 def indexed_snapshot(snapshot, workspace):
     if snapshot["workspace_id"].lower() != workspace.lower():
         raise ValueError("catalog snapshot is from a different workspace")
@@ -185,6 +199,7 @@ def main():
     parser.add_argument("--before", type=Path)
     parser.add_argument("--after", type=Path)
     parser.add_argument("--workspace-id")
+    parser.add_argument("--include-deployments", action="store_true", help="Capture the retirement inventory projection")
     parser.add_argument("--release", type=Path, help="Protected deployment binding for verify")
     for name in ("binding", "handoff", "policy-plan", "policy-publication", "policy-readback", "catalog-target"):
         parser.add_argument(f"--{name}", type=Path)
@@ -287,7 +302,9 @@ def main():
             if not args.out:
                 raise ValueError("snapshot requires --out")
             verify_account(manifest, az(manifest, "account", "show"))
-            assets = inventory(manifest)
+            assets = inventory(manifest, details=args.include_deployments)
+            if args.include_deployments:
+                assets = retirement_snapshot(assets)
             workspace = rg_scope(manifest) + (
                 f"/providers/Microsoft.ApiCenter/services/{manifest['run']}-inventory/workspaces/default"
             )
