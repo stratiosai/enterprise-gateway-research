@@ -1,0 +1,9 @@
+# Replace the existing gateway_app_roles output body in the import phase.
+# Preserve its original keys as part of the state-only cutover.
+output "gateway_app_roles" {
+  description = "App role value created on the gateway app registration for each managed gateway endpoint"
+  value = {
+    for name, role in azuread_application_app_role.gateway-endpoint : name => role.value
+    if var.gateway_endpoint_manifest[name].compatibility_output
+  }
+}

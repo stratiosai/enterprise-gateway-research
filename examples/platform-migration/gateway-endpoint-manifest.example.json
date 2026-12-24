@@ -1,0 +1,27 @@
+{
+  "gateway_endpoint_manifest": {
+    "model-router-model": {
+      "lane": "model-router",
+      "compatibility_output": false,
+      "role": {
+        "value": "model.router.access",
+        "existing_role_id": "10000000-0000-0000-0000-000000000002",
+        "allowed_member_types": ["Application", "User"],
+        "display_name": "Example Model Router Access",
+        "description": "Synthetic example. Use the role owner's verified existing description.",
+        "enabled": true
+      }
+    },
+    "high-spot-mcp": {
+      "lane": "retain-role-only",
+      "compatibility_output": true,
+      "role": {
+        "value": "high.spot.mcp.access",
+        "allowed_member_types": ["Application"],
+        "display_name": "High Spot Mcp Access",
+        "description": "Call the high-spot-mcp endpoint on the platform gateway.",
+        "enabled": true
+      }
+    }
+  }
+}

@@ -1,0 +1,53 @@
+# Replace the legacy directory scan and role declaration. This manifest is for
+# the state-only migration. Broader publication goes through the team intake.
+variable "gateway_endpoint_manifest" {
+  type = map(object({
+    lane                 = string
+    compatibility_output = bool
+    role = object({
+      value                = string
+      allowed_member_types = set(string)
+      display_name         = string
+      description          = string
+      enabled              = bool
+      existing_role_id     = optional(string)
+    })
+  }))
+
+  validation {
+    condition = try(
+      length(var.gateway_endpoint_manifest) == 2 &&
+      var.gateway_endpoint_manifest["model-router-model"].lane == "model-router" &&
+      !var.gateway_endpoint_manifest["model-router-model"].compatibility_output &&
+      var.gateway_endpoint_manifest["model-router-model"].role.value == "model.router.access" &&
+      var.gateway_endpoint_manifest["model-router-model"].role.enabled &&
+      can(regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", var.gateway_endpoint_manifest["model-router-model"].role.existing_role_id)) &&
+      var.gateway_endpoint_manifest["model-router-model"].role.existing_role_id != "00000000-0000-0000-0000-000000000000" &&
+      var.gateway_endpoint_manifest["high-spot-mcp"].lane == "retain-role-only" &&
+      var.gateway_endpoint_manifest["high-spot-mcp"].compatibility_output &&
+      var.gateway_endpoint_manifest["high-spot-mcp"].role.value == "high.spot.mcp.access" &&
+      var.gateway_endpoint_manifest["high-spot-mcp"].role.enabled &&
+      var.gateway_endpoint_manifest["high-spot-mcp"].role.existing_role_id == null,
+      false
+    )
+    error_message = "This cutover requires the imported model-router role and the legacy Highspot role-only declaration."
+  }
+}
+
+data "azuread_application" "gateway" {
+  client_id = local.gateway_app_id
+}
+
+resource "azuread_application_app_role" "gateway-endpoint" {
+  for_each = var.gateway_endpoint_manifest
+
+  application_id = data.azuread_application.gateway.id
+  role_id = coalesce(
+    each.value.role.existing_role_id,
+    uuidv5("dns", "${local.gateway_app_id}/role/${each.value.role.value}")
+  )
+  value                = each.value.role.value
+  allowed_member_types = each.value.role.allowed_member_types
+  display_name         = each.value.role.display_name
+  description          = each.value.role.description
+}

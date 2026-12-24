@@ -1,0 +1,23 @@
+# Replace only the legacy explicit model-router module block. Retain the APIM
+# foundation and all historical moved blocks.
+module "gateway_model" {
+  for_each = {
+    for key, endpoint in var.gateway_endpoint_manifest : key => endpoint
+    if endpoint.lane == "model-router"
+  }
+
+  source = "./gateway-endpoints/model-router-model"
+
+  env                     = var.env
+  api_management_name     = azapi_resource.amsv2.name
+  resource_group_name     = var.resource_group_name
+  logger_id               = azurerm_api_management_logger.amsv2_appi.id
+  backend_id              = azapi_resource.model-router-bepool.name
+  allowed_group_object_id = local.allowed_group_object_id
+  gateway_app_id          = local.gateway_app_id
+
+  depends_on = [
+    azurerm_api_management_policy.amsv2_global_policy,
+    azapi_resource.model-router-bepool,
+  ]
+}
