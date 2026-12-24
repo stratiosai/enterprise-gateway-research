@@ -25,6 +25,14 @@ PLANES = ("control", "inside", "outside")
 PROBE_RULE = "DenySyntheticEdgeProbe"
 PROBE_HEADER = "x-enterprise-edge-proof"
 PROBE_VALUE = "deny-synthetic"
+FORWARDING_PROOF_HEADER = "x-network-proof-forwarding"
+SYNTHETIC_PEER = "192.0.2.99"
+SYNTHETIC_HOST = "synthetic.invalid"
+SYNTHETIC_FORWARDING_HEADERS = (
+    ("X-Forwarded-For", SYNTHETIC_PEER),
+    ("X-Forwarded-Host", SYNTHETIC_HOST),
+    ("X-Forwarded-Proto", "http"),
+)
 
 
 def edge_binding(manifest, outputs):
@@ -146,23 +154,35 @@ def direct_connection_times_out(address):
         return True
 
 
-def inside(target):
+def inside(target, expected_peer):
+    expected_peer = str(IPv4Address(expected_peer))
+    require(expected_peer != SYNTHETIC_PEER
+            and target["listener_host"] != SYNTHETIC_HOST,
+            "the expected peer or listener overlaps a synthetic test value")
     require(resolve(target["listener_host"]) == {target["listener_ip"]}
             and resolve(target["gateway_host"]) == {target["gateway_private_ip"]},
             "inside DNS did not resolve the bound private listener and APIM addresses")
     require(direct_connection_times_out(target["gateway_private_ip"]),
             "the inside client can reach APIM directly over TCP 443")
-    marker = uuid4().hex
-    route = target["probe_path"] + "?edge_proof=" + marker
-    result = synthetic_response(*request(target["listener_host"], route, target["listener_ip"]))
+    expectations = (("x-edge-proof-expected-peer", expected_peer), ("x-edge-proof-expected-host", target["listener_host"]))
+    reads = {}
+    for case, headers in (("clean", expectations), ("synthetic", expectations + SYNTHETIC_FORWARDING_HEADERS)):
+        marker = uuid4().hex
+        route = target["probe_path"] + "?edge_proof=" + marker
+        status, response, body = request(target["listener_host"], route, target["listener_ip"], headers=headers)
+        result = synthetic_response(status, response, body)
+        require(response.get(FORWARDING_PROOF_HEADER, "").strip() == "matched",
+                f"APIM did not confirm the three forwarding header values for the {case} request")
+        reads[case] = result | {"marker": marker}
     block_marker = uuid4().hex
     block_route = target["probe_path"] + "?edge_proof=" + block_marker
     status, headers, _ = request(target["listener_host"], block_route, target["listener_ip"],
                                  headers=((PROBE_HEADER, PROBE_VALUE),))
-    require(status == 403 and "x-network-proof-request" not in headers,
+    require(status == 403 and "x-network-proof-request" not in headers and FORWARDING_PROOF_HEADER not in headers,
             "the synthetic control did not return a 403 before the APIM response")
-    return result | {"marker": marker, "block_marker": block_marker, "block_status": status,
-                     "listener_dns": target["listener_ip"], "direct_apim_timeout": True}
+    return reads["clean"] | {"block_marker": block_marker, "block_status": status,
+                             "listener_dns": target["listener_ip"], "direct_apim_timeout": True,
+                             "forwarding_peer": expected_peer, "forwarding_control": reads["synthetic"]}
 
 
 def access_event(target, access, marker, observed, status):
@@ -196,10 +216,15 @@ def reconcile(manifest, digest, target, receipts, access, firewall):
             and outside["status"] == 403 and outside["public_network_denial"] is True,
             "inside or outside network evidence is incomplete")
     marker, block_marker = success["marker"], success["block_marker"]
-    require(marker != block_marker and all(re.fullmatch(r"[a-f0-9]{32}", value) for value in (marker, block_marker)),
+    forwarding = success.get("forwarding_control")
+    markers = [marker, block_marker]
+    if forwarding is not None:
+        markers.append(forwarding["marker"])
+    require(len(set(markers)) == len(markers) and all(re.fullmatch(r"[a-f0-9]{32}", value) for value in markers),
             "invalid or reused synthetic edge markers")
     observed = timestamp(receipts["inside"]["utc"])
-    require(isinstance(access, list) and len(access) == 2, "one scoped WAF access record is required per request")
+    require(isinstance(access, list) and len(access) == len(markers),
+            "one scoped WAF access record is required per request")
     event = access_event(target, access, marker, observed, 200)
     denied = access_event(target, access, block_marker, observed, 403)
     allowed_id, denied_id = guid(event["transaction_id"]), guid(denied["transaction_id"])
@@ -213,10 +238,31 @@ def reconcile(manifest, digest, target, receipts, access, firewall):
             and guid(block["transaction_id"]) == denied_id
             and abs(timestamp(block["utc"]) - timestamp(denied["utc"])) <= timedelta(seconds=60),
             "the WAF firewall record differs from the denied request")
+    forwarding_result = {"forwarding_rewrite_runtime_verified": False}
+    if forwarding is not None:
+        forwarded = access_event(target, access, forwarding["marker"], observed, 200)
+        forwarding_id = guid(forwarded["transaction_id"])
+        forwarding_request = guid(forwarding["gateway_request"])
+        peer = IPv4Address(success["forwarding_peer"])
+        require(
+            demonstrated.get("forwarding_rewrite_configured") is True
+            and str(peer) != SYNTHETIC_PEER
+            and target["listener_host"] != SYNTHETIC_HOST
+            and forwarding["status"] == 200 and forwarding["empty_synthetic_container"] is True
+            and forwarding_request != guid(success["gateway_request"])
+            and forwarding_id not in {allowed_id, denied_id} and forwarded["origin_status"] == 200
+            and IPv4Address(event["client_ip"]) == peer == IPv4Address(forwarded["client_ip"]),
+            "forwarding proof does not match the independent WAF peer, APIM request or origin receipts",
+        )
+        forwarding_result = {
+            "forwarding_rewrite_runtime_verified": True,
+            "forwarding_control_transaction_id": forwarding_id,
+            "forwarding_control_gateway_request": forwarding_request,
+        }
     return {"edge_transaction_id": allowed_id, "blocked_transaction_id": denied_id,
             "waf_block_verified": True, "gateway_request": guid(success["gateway_request"]),
             "forwarding_rewrite_configured": demonstrated.get("forwarding_rewrite_configured") is True,
-            "forwarding_rewrite_runtime_verified": False,
+            **forwarding_result,
             "edge_tls": event["tls"], "inside_https": 200, "direct_apim_timeout": True, "outside_apim": 403,
             "independent_source_review_required": True}
 
@@ -229,9 +275,15 @@ def main():
     parser.add_argument("--outputs", required=True, type=Path)
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--receipts", type=Path)
+    parser.add_argument("--expected-peer", type=IPv4Address)
+    parser.add_argument("--require-forwarding", action="store_true")
     parser.add_argument("--access-log", type=Path)
     parser.add_argument("--firewall-log", type=Path)
     args = parser.parse_args()
+    if (args.plane == "inside") != (args.expected_peer is not None):
+        parser.error("--expected-peer is required for inside only")
+    if args.require_forwarding and args.plane != "verify":
+        parser.error("--require-forwarding is supported by verify only")
     try:
         require(re.fullmatch(r"eg-[a-f0-9]{12}", args.run), "invalid run alias")
         directory = RUNS / args.run
@@ -249,10 +301,12 @@ def main():
             result = reconcile(manifest, digest, target, receipts, access, firewall) | {
                 "access_log_sha256": access_hash, "firewall_log_sha256": firewall_hash,
             }
+            require(not args.require_forwarding or result["forwarding_rewrite_runtime_verified"],
+                    "these receipts do not prove runtime forwarding")
         else:
             require(not (directory / "cleanup.json").exists() and utc() < timestamp(manifest["expires_at"]),
                     "edge run has expired or was cleaned up")
-            result = {"control": lambda: control(manifest, target), "inside": lambda: inside(target),
+            result = {"control": lambda: control(manifest, target), "inside": lambda: inside(target, args.expected_peer),
                       "outside": lambda: network_public(target)}[args.plane]()
         write_once(args.out, {"run": args.run, "utc": utc().isoformat(), "plane": args.plane,
                               "bindings_sha256": digest, "observed": result})

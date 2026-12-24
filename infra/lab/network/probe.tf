@@ -60,6 +60,21 @@ resource "azurerm_api_management_api_policy" "probe" {
   xml_content         = <<-XML
     <policies>
       <inbound>
+        <choose>
+          <when condition="@(System.Text.RegularExpressions.Regex.IsMatch(context.Request.Url.Query.GetValueOrDefault(&quot;edge_proof&quot;, &quot;&quot;), &quot;^[a-f0-9]{32}$&quot;))">
+            <set-variable name="edgeForwardingMatches" value="@{
+              var headers = context.Request.Headers;
+              var peer = headers.GetValueOrDefault(&quot;x-edge-proof-expected-peer&quot;, &quot;&quot;);
+              var host = headers.GetValueOrDefault(&quot;x-edge-proof-expected-host&quot;, &quot;&quot;);
+              return peer.Length > 0 &amp;&amp; host.Length > 0
+                &amp;&amp; headers.GetValueOrDefault(&quot;X-Forwarded-For&quot;, &quot;&quot;) == peer
+                &amp;&amp; headers.GetValueOrDefault(&quot;X-Forwarded-Host&quot;, &quot;&quot;) == host
+                &amp;&amp; headers.GetValueOrDefault(&quot;X-Forwarded-Proto&quot;, &quot;&quot;) == &quot;https&quot;;
+            }" />
+          </when>
+        </choose>
+        <set-header name="x-edge-proof-expected-peer" exists-action="delete" />
+        <set-header name="x-edge-proof-expected-host" exists-action="delete" />
         <set-backend-service base-url="https://${local.storage_host}" />
         <rewrite-uri template="/synthetic?restype=container&amp;comp=list" copy-unmatched-params="false" />
         <set-header name="x-ms-date" exists-action="override"><value>@(DateTime.UtcNow.ToString("R"))</value></set-header>
@@ -71,6 +86,12 @@ resource "azurerm_api_management_api_policy" "probe" {
       <outbound>
         <set-header name="Cache-Control" exists-action="override"><value>no-store</value></set-header>
         <set-header name="x-network-proof-request" exists-action="override"><value>@(context.RequestId.ToString())</value></set-header>
+        <set-header name="x-network-proof-forwarding" exists-action="delete" />
+        <choose>
+          <when condition="@(context.Variables.ContainsKey(&quot;edgeForwardingMatches&quot;) &amp;&amp; (bool)context.Variables[&quot;edgeForwardingMatches&quot;])">
+            <set-header name="x-network-proof-forwarding" exists-action="override"><value>matched</value></set-header>
+          </when>
+        </choose>
       </outbound>
       <on-error />
     </policies>

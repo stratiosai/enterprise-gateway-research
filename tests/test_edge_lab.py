@@ -6,7 +6,9 @@ from unittest.mock import patch
 from uuid import uuid4
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from verify_edge_lab import direct_connection_times_out, inside, reconcile, verify_employee_route
+from verify_edge_lab import (
+    SYNTHETIC_FORWARDING_HEADERS, direct_connection_times_out, inside, reconcile, verify_employee_route,
+)
 
 
 class EdgeLabTest(TestCase):
@@ -54,14 +56,22 @@ class EdgeLabTest(TestCase):
 
     def test_inside_refuses_direct_access_and_requires_a_successful_waf_response(self):
         xml = b'<EnumerationResults ContainerName="synthetic"><Blobs /></EnumerationResults>'
+        expected_peer = "10.84.25.140"
+        forwarding_request = str(uuid4())
         with (
             patch("verify_edge_lab.resolve", side_effect=[{"10.84.25.126"}, {"10.84.25.36"}]),
             patch("verify_edge_lab.direct_connection_times_out", return_value=True),
             patch("verify_edge_lab.request", side_effect=[
-                (200, {"x-network-proof-request": self.request}, xml), (403, {}, b""),
+                (200, {"x-network-proof-request": self.request, "x-network-proof-forwarding": "matched"}, xml),
+                (200, {"x-network-proof-request": forwarding_request, "x-network-proof-forwarding": "matched"}, xml),
+                (403, {}, b""),
             ]) as send,
         ):
-            self.assertEqual(inside(self.target)["gateway_request"], self.request)
+            observed = inside(self.target, expected_peer)
+            self.assertEqual(observed["gateway_request"], self.request)
+            self.assertEqual(observed["forwarding_control"]["gateway_request"], forwarding_request)
+            self.assertEqual(observed["forwarding_peer"], expected_peer)
+            self.assertEqual(send.call_args_list[1].kwargs["headers"][-3:], SYNTHETIC_FORWARDING_HEADERS)
             self.assertEqual(send.call_args.kwargs["headers"], (("x-enterprise-edge-proof", "deny-synthetic"),))
         with (
             patch("verify_edge_lab.resolve", side_effect=[{"10.84.25.126"}, {"10.84.25.36"}]),
@@ -69,7 +79,7 @@ class EdgeLabTest(TestCase):
             patch("verify_edge_lab.request") as send,
         ):
             with self.assertRaisesRegex(ValueError, "reach APIM directly"):
-                inside(self.target)
+                inside(self.target, expected_peer)
             send.assert_not_called()
         with patch("verify_edge_lab.socket.create_connection", side_effect=ConnectionRefusedError):
             with self.assertRaises(ConnectionRefusedError):
@@ -82,6 +92,7 @@ class EdgeLabTest(TestCase):
         self.assertEqual(result["edge_transaction_id"], self.log["transaction_id"])
         self.assertEqual(result["blocked_transaction_id"], self.denied["transaction_id"])
         self.assertTrue(result["waf_block_verified"])
+        self.assertFalse(result["forwarding_rewrite_runtime_verified"])
         for field, value in (("tls", "TLSv1.0"), ("utc", "2026-12-20T16:20:00Z"), ("host", "other.example.com")):
             with self.subTest(field=field), self.assertRaisesRegex(ValueError, "exact HTTPS probe"):
                 reconcile(self.manifest, self.digest, self.target, self.receipts,
@@ -151,3 +162,39 @@ class EdgeLabTest(TestCase):
         wrong_origin["backendHttpSettingsCollection"][0]["properties"]["validateSNI"] = False
         with self.assertRaisesRegex(ValueError, "TLS origin and health probe"):
             verify_employee_route(wrong_origin, listener, self.target["listener_host"], gateway_host)
+
+    def test_requires_apim_confirmation_before_collecting_any_positive_forwarding_receipt(self):
+        xml = b'<EnumerationResults ContainerName="synthetic"><Blobs /></EnumerationResults>'
+        with (
+            patch("verify_edge_lab.resolve", side_effect=[{"10.84.25.126"}, {"10.84.25.36"}]),
+            patch("verify_edge_lab.direct_connection_times_out", return_value=True),
+            patch("verify_edge_lab.request", return_value=(200, {"x-network-proof-request": self.request}, xml)) as send,
+        ):
+            with self.assertRaisesRegex(ValueError, "APIM did not confirm"):
+                inside(self.target, "10.84.25.140")
+            send.assert_called_once()
+
+    def test_forwarding_proof_requires_independent_waf_peers_and_request_ids(self):
+        self.receipts["control"]["observed"]["forwarding_rewrite_configured"] = True
+        synthetic_marker = "d" * 32
+        peer = "10.84.25.140"
+        synthetic_request = str(uuid4())
+        self.receipts["inside"]["observed"].update(forwarding_peer=peer, forwarding_control={
+            "marker": synthetic_marker, "status": 200, "empty_synthetic_container": True,
+            "gateway_request": synthetic_request,
+        })
+        clean = self.log | {"client_ip": peer}
+        synthetic = clean | {"uri": self.proof_path + "?edge_proof=" + synthetic_marker,
+                             "transaction_id": str(uuid4())}
+        result = reconcile(self.manifest, self.digest, self.target, self.receipts,
+                           [clean, self.denied, synthetic], [self.firewall])
+        self.assertTrue(result["forwarding_rewrite_runtime_verified"])
+        self.assertEqual(result["forwarding_control_gateway_request"], synthetic_request)
+        self.assertNotIn("forwarding_peer", result)
+        for field, value in (("client_ip", "10.84.25.141"), ("transaction_id", clean["transaction_id"]),
+                             ("origin_status", 502)):
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "independent WAF peer"):
+                reconcile(self.manifest, self.digest, self.target, self.receipts,
+                          [clean, self.denied, synthetic | {field: value}], [self.firewall])
+        with self.assertRaisesRegex(ValueError, "one scoped WAF access record"):
+            reconcile(self.manifest, self.digest, self.target, self.receipts, [clean, self.denied], [self.firewall])

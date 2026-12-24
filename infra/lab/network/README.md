@@ -118,6 +118,8 @@ python3 scripts/protected_stage.py apply --run "$RUN" --stage network-employee-e
 
 ### Verify the employee edge
 
+The [proof sequence diagram](../../../diagrams/milestones/M04.02-forwarding-proof.png) shows which requests reach APIM and how the receipt verifier joins the WAF evidence.
+
 From the Terraform work directory, combine the two output objects into one private snapshot. Give each approved test host the same snapshot and run manifest. Preserve the exact bytes.
 
 ```sh
@@ -125,25 +127,29 @@ umask 077
 terraform output -json | jq '{network:.network_proof.value,edge:.employee_edge_proof.value}' > "$EDGE_OUTPUTS"
 ```
 
-Run these commands from the repository root. Use the control reader for `control`, the approved employee-path host for `inside` and a host with public DNS and no route into the VNet for `outside`.
+Run these commands from the repository root. Use the control reader for `control`, the approved employee-path host for `inside` and a host with public DNS and no route into the VNet for `outside`. Set `EXPECTED_WAF_PEER_IPV4` to the approved immediate IPv4 peer of Application Gateway for the inside host. For a routed or NATed path, use the expected post-routing address from the connectivity owner.
 
 ```sh
 python3 scripts/verify_edge_lab.py control --run "$RUN" --outputs "$EDGE_OUTPUTS" --out "$RECEIPTS/control.json"
-python3 scripts/verify_edge_lab.py inside --run "$RUN" --outputs "$EDGE_OUTPUTS" --out "$RECEIPTS/inside.json"
+python3 scripts/verify_edge_lab.py inside --run "$RUN" --outputs "$EDGE_OUTPUTS" \
+  --expected-peer "$EXPECTED_WAF_PEER_IPV4" --out "$RECEIPTS/inside.json"
 python3 scripts/verify_edge_lab.py outside --run "$RUN" --outputs "$EDGE_OUTPUTS" --out "$RECEIPTS/outside.json"
 ```
 
-The inside test uses an exact private DNS match for the listener and APIM. It requires a direct TCP timeout and a successful TLS-verified WAF call that returns the expected empty-container response with an APIM request ID. It repeats the same read-only operation with the harmless header value that matches the disposable WAF rule. The second request must return 403 with no APIM proof header. The outside test requires the specific APIM public-network-disabled rejection. Query the approved workspace with `observed.marker` and `observed.block_marker` from the inside receipt. Use a window spanning both calls. Keep duplicate records so the verifier can detect ambiguous results.
+The inside test verifies private DNS and requires direct APIM TCP access to time out. It then sends a clean read, the same read with three distinct synthetic forwarded-header values, and a separate request that must receive a WAF 403 before APIM. The first two requests must each return the expected empty-container response and a distinct APIM request ID. On the marked disposable operation, APIM compares the incoming headers to the expected peer, approved hostname and HTTPS, and returns a match flag. It removes both test expectation headers before forwarding to Storage. The flag reports equality only. The outside test requires the specific APIM public-network-disabled rejection. [APIM request header expressions](https://learn.microsoft.com/en-us/azure/api-management/api-management-policy-expressions)
+
+Query the approved workspace with `observed.marker`, `observed.forwarding_control.marker` and `observed.block_marker` from the inside receipt. Use a time window spanning all three calls. Keep duplicate records so the verifier can detect ambiguous results. The two allowed WAF rows must independently report the expected peer. Keep the peer-bearing receipt and access projection in private evidence storage. The final verification receipt carries correlation IDs and flags without the peer address.
 
 ```kusto
 AGWAccessLogs
 | where TimeGenerated between (datetime(<start>) .. datetime(<end>))
 | where _ResourceId =~ "<application-gateway-arm-id>"
 | where OriginalRequestUriWithArgs in ("/network-proof/probe?edge_proof=<marker>",
+                                        "/network-proof/probe?edge_proof=<forwarding-marker>",
                                         "/network-proof/probe?edge_proof=<block-marker>")
 | project resource_id=_ResourceId, listener=ListenerName, host=OriginalHost,
           uri=OriginalRequestUriWithArgs, status=HttpStatus, origin_status=ServerStatus,
-          origin_routed=ServerRouted, method=HttpMethod, tls=SslProtocol,
+          origin_routed=ServerRouted, method=HttpMethod, tls=SslProtocol, client_ip=ClientIp,
           utc=TimeGenerated, transaction_id=TransactionId
 ```
 
@@ -161,7 +167,9 @@ AGWFirewallLogs
 ```sh
 python3 scripts/verify_edge_lab.py verify --run "$RUN" --outputs "$EDGE_OUTPUTS" \
   --receipts "$RECEIPTS" --access-log "$EDGE_ACCESS_PROJECTION" \
-  --firewall-log "$EDGE_FIREWALL_PROJECTION" --out "$RECEIPTS/verified.json"
+  --firewall-log "$EDGE_FIREWALL_PROJECTION" --require-forwarding --out "$RECEIPTS/verified.json"
 ```
+
+To replay a saved proof collected before the forwarding test existed, omit `--require-forwarding`. The result records `forwarding_rewrite_runtime_verified: false` for that older proof.
 
 Collect evidence and run scoped `cleanup` even if an intermediate stage failed. The standalone runner for the direct Standard v2 proof does its own teardown and remains a separate command. The employee edge still needs live receipts for this probe and separate certificate renewal and streaming evidence.
