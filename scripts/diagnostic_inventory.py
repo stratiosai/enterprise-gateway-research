@@ -9,13 +9,15 @@ from scenario import guid, utc, verify_account, write_once
 from tenant_preflight import ARM, ReadFailure, WORKSPACE, call, read_list
 
 API_VERSION = "2021-05-01-preview"
+CONTAINER_ENVIRONMENT = "microsoft.app/managedenvironments"
+CONTAINER_LOGS = ("ContainerAppConsoleLogs", "ContainerAppSystemLogs")
 RESOURCE = re.compile(r"/subscriptions/([a-f0-9-]{36})/resourcegroups/[a-z0-9_.()-]{1,90}"
                       r"/providers/([a-z.]+/[a-z0-9]+/[a-z0-9_.()-]{1,90})(/(?:table|blob)services/default)?")
 PROFILES = {
     "microsoft.apimanagement/service": ("Dedicated", {"GatewayLogs"}),
     "microsoft.network/applicationgateways": ("Dedicated", {"ApplicationGatewayAccessLog", "ApplicationGatewayFirewallLog"}),
     "microsoft.network/azurefirewalls": ("Dedicated", {"AZFWApplicationRule", "AZFWNetworkRule", "AZFWDnsQuery"}),
-    "microsoft.app/managedenvironments": ("Dedicated", {"ContainerAppConsoleLogs", "ContainerAppSystemLogs"}),
+    CONTAINER_ENVIRONMENT: ("Dedicated", set(CONTAINER_LOGS)),
     "microsoft.keyvault/vaults": ("AzureDiagnostics", {"AuditEvent"}),
     "microsoft.cognitiveservices/accounts": ("AzureDiagnostics", {"Audit", "AzureOpenAIRequestUsage"}),
     "microsoft.storage/storageaccounts/tableservices/default": ("AzureDiagnostics", {"StorageWrite", "StorageDelete"}),
@@ -80,6 +82,23 @@ def routing(categories, settings, workspace, destination, requested):
             "unknown_category_groups": sorted(unknown_groups)}
 
 
+def container_log_route(resource, environment, workspace_customer_id):
+    if environment["id"].lower() != resource:
+        raise ValueError("Container Apps environment readback differs from the approved resource")
+    logs = environment["properties"].get("appLogsConfiguration") or {}
+    mode = logs.get("destination")
+    if mode == "log-analytics":
+        target = (logs.get("logAnalyticsConfiguration") or {}).get("customerId")
+        return {"mode": mode,
+                "state": ("configured_direct_workspace" if target and guid(target) == workspace_customer_id
+                          else "different_or_unverified_direct_workspace"),
+                "tables": [name + "_CL" for name in CONTAINER_LOGS]}
+    if mode == "azure-monitor":
+        return {"mode": mode, "state": "inspect_diagnostic_routes", "tables": list(CONTAINER_LOGS)}
+    return {"mode": mode if mode == "none" else None,
+            "state": "disabled" if mode == "none" else "unverified", "tables": []}
+
+
 def inspect(config, query=call):
     workspace = config["workspace_id"].lower()
     match = WORKSPACE.fullmatch(workspace)
@@ -103,15 +122,23 @@ def inspect(config, query=call):
         def fetch(url):
             return query("rest", "--method", "get", "--url", url, "--subscription", subscription)
 
+        report = {"destination_mode": destination}
+        if f"/providers/{CONTAINER_ENVIRONMENT}/" in resource:
+            try:
+                environment = fetch(ARM + resource + "?api-version=2025-07-01")
+                report["container_apps_log_route"] = container_log_route(
+                    resource, environment, guid(metadata["properties"]["customerId"]))
+            except ReadFailure as error:
+                report["container_apps_log_route"] = {"state": error.state}
         base = ARM + resource + "/providers/Microsoft.Insights/"
         try:
             categories = list(read_list(fetch, base + "diagnosticSettingsCategories?api-version=" + API_VERSION))
             settings = list(read_list(fetch, base + "diagnosticSettings?api-version=" + API_VERSION))
             result = routing(categories, settings, workspace, destination, requested)
         except ReadFailure as error:
-            reports[resource] = {"state": error.state}
+            reports[resource] = report | {"state": error.state}
             continue
-        reports[resource] = {"state": "inventory_read", "destination_mode": destination} | result
+        reports[resource] = report | {"state": "inventory_read"} | result
     return {"workspace_id": workspace, "workspace_region": config["workspace_region"], "resources": reports,
             "owner_review_required": True, "native_mcp_source": "AppRequests via the per-API Application Insights logger"}
 
