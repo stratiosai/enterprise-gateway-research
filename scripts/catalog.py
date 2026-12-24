@@ -15,8 +15,8 @@ API = "2024-03-01"
 ARM = "https://management.azure.com"
 
 
-def pages(manifest, resource, fetch=az):
-    link = f"{ARM}{resource}?api-version={API}"
+def pages(manifest, resource, fetch=az, *, api=API):
+    link = f"{ARM}{resource}?api-version={api}"
     seen = set()
     for _ in range(12):
         target = urlsplit(link)
