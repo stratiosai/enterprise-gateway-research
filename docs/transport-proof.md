@@ -12,6 +12,29 @@ From the root, use the service test environment with the requirements installed.
 
 The suite starts real loopback HTTP servers. It runs the fixture application with stubbed auth, uses a challenge control, rejects an intentionally buffered response and rejects a progress notification that belongs to a different request. It joins the actual runtime terminal events for the first call, disconnect and fresh call. Authenticating against Entra and the managed gateway is part of the live run.
 
+## Verify effective SSE settings before probing
+
+The [service-level diagram](../diagrams/milestones/M04.05-sse-configuration.png) shows which Azure resources forward the stream and which settings apply at each boundary.
+
+M04.05 first checks the approved operation inventory and its effective controls. Record the APIM API and operation IDs, the transport modes the operation supports, and the actual ingress hops from client-facing edge to runtime. List JSON and SSE together for MCP operations that negotiate both. A Front Door web or JSON route can appear in the inventory. SSE uses a direct APIM path or a dedicated Application Gateway listener path with private APIM ingress.
+
+| Evidence | Required SSE configuration |
+| --- | --- |
+| Application Gateway ARM and listener WAF policy | Approved WAF_v2 and exact HTTPS/SNI listener, request buffering and WAF body inspection enabled, response buffering disabled, Prevention mode, and the exact backend APIM TLS host with chain and SNI checks. The buffer setting applies gateway-wide. Review other listeners before changing it. [Application Gateway proxy buffers](https://learn.microsoft.com/en-us/azure/application-gateway/proxy-buffers) |
+| APIM effective XML | Export the effective policy for the exact operation, including inherited scopes and expanded fragments. Require explicit `buffer-response="false"` on its single backend `forward-request`. The verifier rejects unresolved inheritance, known response buffering and transformation policies, response caching, Event Hub logging, and response-body expressions. It permits direct request-body access in inbound policy for MCP authorization. [Effective policy and fragments](https://learn.microsoft.com/en-us/azure/api-management/policy-fragments) · [APIM SSE configuration](https://learn.microsoft.com/en-us/azure/api-management/how-to-server-sent-events) |
+| APIM effective diagnostics | List the diagnostics that actually apply after the API-level overrides. Project the effective Frontend and Backend request and response body byte counts as explicit zero values. Omit inactive global settings after confirming the override. Keep payloads and credential headers out of the evidence. [APIM diagnostic properties](https://learn.microsoft.com/en-us/rest/api/apimanagement/api-diagnostic/create-or-update) |
+
+Save a private binding and a private packet using the [test fixture](../tests/test_verify_sse_path.py) as the field reference. Bind the tenant, operation inventory, exact APIM/runtime and optional Application Gateway IDs, and diagnostic IDs. Keep the timestamped source references and original exports for independent review. The verifier rejects incomplete inventory, mismatched readbacks, unexpected diagnostics and known buffering controls. Use an already-reviewed packet rather than rewriting its policy or log settings to pass the check.
+
+```bash
+python3 scripts/verify_sse_path.py \
+  --binding "$PRIVATE_SSE_BINDING" --reviewed-binding-sha256 "$REVIEWED_BINDING_SHA" \
+  --packet "$PRIVATE_SSE_PACKET" --reviewed-packet-sha256 "$REVIEWED_PACKET_SHA" \
+  --out "$PRIVATE_SSE_CONFIGURATION_RECEIPT"
+```
+
+The receipt records configuration checks. M04.06 supplies live delivery, idle-time and cancellation evidence from the runtime and client.
+
 ## Wire the disposable cloud lane
 
 1. After the protected-read gate, attach the fixture to a separately reviewed Standard v2 network run. Apply the budget-first procedure and the $25, $50, and $100 alerts. Follow the [private network runbook](../infra/lab/network/README.md) and verify both endpoint approvals and the public gateway readback. The synthetic streaming deployment needs its own reviewed runtime and route changes.
