@@ -87,6 +87,19 @@ python3 scripts/catalog.py verify-observation --binding "$PRIVATE_RUN_BINDING" -
 
 The offline command reconstructs the exact scoped read sequence from the approved observation. It checks the advertised deployment, version, definition, current source revision and policy through the same validators used for live verification. An extra or missing read, a changed subscription, or a policy mismatch fails review. The local Service Desk fixture reverified 10 control-plane reads and remains labeled as fixture evidence. Reader permissions and a fresh client invocation still require their own proof.
 
+### Review reader discovery and invocation together
+
+Keep six private source files in one evidence directory. Use `promotion.json`, `release.json`, `catalog_review.json`, `discovery.json`, `incident_binding.json` and `incident_packet.json`. Create an index mapping each filename stem to its exact SHA-256. Approve the index digest after reviewing the underlying source records.
+
+```sh
+python3 scripts/catalog_journey.py --index "$PRIVATE_JOURNEY_INDEX" \
+  --index-sha256 "$REVIEWED_JOURNEY_SHA256" --out "$PRIVATE_JOURNEY_RECEIPT"
+```
+
+Use a saved catalog observation review for `catalog_review.json`. The discovery projection records `run`, `tenant_id`, `reader_id`, `workspace_id`, `deployment_id`, `asset`, `endpoint`, `owner`, `support`, `observed_at`, `observation_source_mode` and `source_ref`. The runtime binding follows the [incident evidence contract](../../../docs/incident-reconciliation.md) with `tenant_id`, `release_sha256` and the same `observation_source_mode`. For each client row include the `endpoint`, `sent_utc` and reviewed `credential_class` of `catalog_only` or `runtime_granted`. Gateway rows include the exact `source_api_id` to distinguish APIs that share a gateway.
+
+The verifier requires the same reader to discover the advertised endpoint and then make two distinct calls in order. The catalog-only probe must receive HTTP 403 with zero backend arrivals. The authorized probe must receive HTTP 200 through the discovered API with one backend result. The Service Desk fixture passed this offline join. Live portal evidence, client credential grants and hosted gateway results still need independent source review.
+
 ## Rehearse deployment readback and withdrawal
 
 Use a fresh, disposable Free catalog under the checked budget. This fixture writes three metadata schemas, one test environment and one asset. It creates and verifies two successive version and definition references and withdraws each deployment. The URL uses the reserved `.invalid` domain. The fixture never contacts it. It preserves the catalog's original sample and checks that it can no longer see each deployment after withdrawal.

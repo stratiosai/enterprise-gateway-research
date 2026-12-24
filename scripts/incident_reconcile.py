@@ -27,12 +27,18 @@ AUDIT_FIELDS = {"run", "utc", "source_ref", "sink", "operation_id", "receipt_id"
 MAX_EVIDENCE_BYTES = 8_000_000
 
 
-def bind_plan(plan):
+def bind_plan(plan, *, approved_source_api=None):
     run = plan["run"]
     start, end = (timestamp(plan[key]) for key in ("start", "end"))
     gateway = plan["gateway_id"].lower()
     scope = re.fullmatch(rf"/subscriptions/([a-f0-9-]{{36}})/resourcegroups/rg-{run}"
                          rf"/providers/microsoft\.apimanagement/service/{run}-apim", gateway)
+    if approved_source_api is not None:
+        from catalog_release import APIM_ROUTE
+
+        scope = APIM_ROUTE.fullmatch(approved_source_api)
+        if not scope or gateway != approved_source_api.rsplit("/", 2)[0].lower():
+            raise ValueError("incident gateway differs from its approved catalog source API")
     if (not re.fullmatch(r"eg-[a-f0-9]{12}", run) or not scope
             or not timedelta(0) < end - start <= timedelta(hours=2) or end > utc()
             or not 1 <= len(plan["attempts"]) <= 100):
@@ -140,8 +146,8 @@ def check_attempt(wanted, gateway_id, client, edge, backend, agent, ledger, *, d
     return None
 
 
-def reconcile(plan, packet):
-    gateway_id, start, end, wanted = bind_plan(plan)
+def reconcile(plan, packet, *, approved_source_api=None):
+    gateway_id, start, end, wanted = bind_plan(plan, approved_source_api=approved_source_api)
     require_audit = "audit_sink" in plan
     if not require_audit and "audit_delivery" in packet:
         raise ValueError("audit delivery requires a sink in the reviewed incident binding")
