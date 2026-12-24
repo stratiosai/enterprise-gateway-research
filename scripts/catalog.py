@@ -176,7 +176,7 @@ def verify_withdrawal(intent, reviewed_sha, before, after, workspace):
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["diff", "plan", "verify", "snapshot", "verify-withdrawal"])
+    parser.add_argument("command", choices=["diff", "plan", "plan-release", "verify", "snapshot", "verify-withdrawal"])
     parser.add_argument("--run")
     parser.add_argument("--plan", type=Path)
     parser.add_argument("--intent", type=Path)
@@ -185,12 +185,16 @@ def main():
     parser.add_argument("--after", type=Path)
     parser.add_argument("--workspace-id")
     parser.add_argument("--release", type=Path, help="Protected deployment binding for verify")
+    for name in ("binding", "handoff", "policy-plan", "policy-publication", "policy-readback", "catalog-target"):
+        parser.add_argument(f"--{name}", type=Path)
+    parser.add_argument("--reviewed-handoff-sha256")
+    parser.add_argument("--reviewed-policy-publication-sha256")
     parser.add_argument("--out", type=Path, help="New private verification receipt")
     args = parser.parse_args()
     if args.command in {"snapshot", "diff", "verify"} and not re.fullmatch(r"eg-[0-9a-f]{12}", args.run or ""):
         parser.error("invalid run alias")
     try:
-        if args.command in {"diff", "plan", "verify"} and not args.plan:
+        if args.command in {"diff", "plan", "plan-release", "verify"} and not args.plan:
             raise ValueError("this catalog command requires --plan")
         if args.command == "verify-withdrawal":
             if not all((args.intent, args.reviewed_sha256, args.before, args.after, args.workspace_id, args.out)):
@@ -212,6 +216,24 @@ def main():
             write_once(args.out, result)
             print(json.dumps({"assets": len(result["assets"]), "plan": str(args.out)}))
             return 0
+        if args.command == "plan-release":
+            from catalog_release import document_hash, draft_team_release
+
+            if not all((args.binding, args.handoff, args.reviewed_handoff_sha256, args.policy_plan, args.policy_publication,
+                        args.reviewed_policy_publication_sha256, args.policy_readback, args.catalog_target, args.out)):
+                raise ValueError("plan-release requires the binding, approved handoff, policy plan and publication, readback, target and output")
+            inputs = {name: bounded_file(getattr(args, name), 2 * 1024 * 1024, private=True) for name in
+                      ("binding", "plan", "handoff", "policy_plan", "policy_publication", "policy_readback", "catalog_target")}
+            publication_sha = sha256(inputs["policy_publication"]).hexdigest()
+            if publication_sha != args.reviewed_policy_publication_sha256:
+                raise ValueError("policy publication receipt differs from its approved digest")
+            values = {name: unique_json(raw) for name, raw in inputs.items()}
+            result = draft_team_release(values["binding"], values["plan"], values["handoff"], args.reviewed_handoff_sha256,
+                                        values["policy_plan"], sha256(inputs["policy_plan"]).hexdigest(),
+                                        values["policy_publication"], publication_sha, values["policy_readback"], values["catalog_target"])
+            checkpoint_once(args.out, result)
+            print(json.dumps({"release": str(args.out), "sha256": document_hash(result), "publication_performed": False}))
+            return 0
         manifest = read(RUNS / args.run / "binding.json")
         if manifest["run"] != args.run:
             raise ValueError("run binding differs from the requested run")
@@ -227,10 +249,13 @@ def main():
             print(json.dumps({"snapshot": str(args.out), "assets": len(assets)}))
             return 0
         if args.command == "verify":
-            from catalog_release import verify
+            from catalog_release import document_hash, verify
             if not args.release or not args.out:
                 raise ValueError("release verification requires --release and --out")
-            result = verify(manifest, read(args.plan), read(args.release))
+            release = read(args.release)
+            if (args.reviewed_sha256 is not None or "release_evidence" in release) and document_hash(release) != args.reviewed_sha256:
+                raise ValueError("catalog release differs from its approved digest")
+            result = verify(manifest, read(args.plan), release)
             write_once(args.out, result)
             print(json.dumps({"verified": len(result["verified"]), "receipt": str(args.out),
                               "unreviewed_assets": len(result["unreviewed_assets"])}))

@@ -6,7 +6,8 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from catalog_release import document_hash, verify
+from catalog_release import document_hash, draft_team_release, promotion_metadata, verify
+import guard_policy
 
 
 class CatalogReleaseTest(unittest.TestCase):
@@ -127,3 +128,43 @@ class CatalogReleaseTest(unittest.TestCase):
         self.release["unrelated_assets"] = []
         with self.assertRaisesRegex(ValueError, "unexpected unrelated"):
             verify(self.manifest, self.plan, self.release, self.fetch)
+
+    def test_catalog_binding_preserves_the_reviewed_team_publication_chain(self):
+        xml = "<policies><inbound><base /></inbound><backend><base /></backend><outbound><base /></outbound><on-error><base /></on-error></policies>"
+        team = {"receipt_sha256": "a" * 64}
+        handoff = {"deployment_performed": False, "promotion_sha256": document_hash(self.plan),
+                   "catalog": promotion_metadata(self.plan)["assets"], "scope": {"tenant": self.tenant},
+                   "team_submission_review": team, "apim_api_id": self.apim, "policy_sha256": guard_policy.sha256(xml),
+                   "terraform_inputs": {"route": {"backend": "catalog"}}}
+        handoff_sha = document_hash(handoff)
+        evidence = {"handoff_sha256": handoff_sha, "team_submission_review": team,
+                    "terraform_review_sha256": "b" * 64, "terraform_plan_json_sha256": "c" * 64}
+        plan = guard_policy.draft(self.policy, xml, {"xml": xml, "etag": '"old"'}, xml) | {"release_evidence": evidence}
+        policy_plan_sha = "d" * 64
+        readback = {"resource": self.policy, "xml": xml, "etag": '"new"'}
+        publication = guard_policy.publication_receipt(MockPolicy(self.policy), plan, policy_plan_sha, readback, "applied")
+        target = {key: self.release["routes"]["catalog-tools"][key]
+                  for key in ("apim_revision", "deployment", "environment", "version", "definition")}
+        target["unrelated_assets"] = self.release["unrelated_assets"]
+
+        def prepare(receipt=publication, snapshot=readback):
+            return draft_team_release(self.manifest, self.plan, handoff, handoff_sha, plan, policy_plan_sha,
+                                      receipt, "e" * 64, snapshot, target)
+
+        release = prepare()
+        self.assertEqual(release["release_evidence"]["terraform_review_sha256"], "b" * 64)
+        self.assertEqual(release["routes"]["catalog-tools"]["policy_sha256"], guard_policy.sha256(xml))
+        self.assertEqual(self.read, [])
+        self.azure[self.policy]["properties"]["value"] = xml
+        self.assertEqual(verify(self.manifest, self.plan, release, self.fetch)["release_evidence"], release["release_evidence"])
+        with self.assertRaisesRegex(ValueError, "does not match this team release"):
+            prepare(publication | {"plan_sha256": "f" * 64})
+        with self.assertRaisesRegex(ValueError, "published policy readback differs"):
+            prepare(snapshot=readback | {"etag": '"different"'})
+        with self.assertRaisesRegex(ValueError, "active security hold"):
+            prepare(publication | {"preserved_server_blocks": 1})
+
+
+class MockPolicy:
+    def __init__(self, resource):
+        self.resource = resource

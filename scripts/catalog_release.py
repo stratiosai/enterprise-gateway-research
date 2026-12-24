@@ -76,6 +76,52 @@ def binding(manifest, plan, release):
     return workspace, reviewed
 
 
+def draft_team_release(manifest, plan, handoff, handoff_sha, policy_plan, policy_plan_sha,
+                       publication, publication_sha, snapshot, target):
+    """Prepare a read-only catalog verification binding from a guarded team publication."""
+    from guard_policy import block, etag, policy, tree
+
+    promotion = promotion_metadata(plan)
+    if (document_hash(handoff) != handoff_sha or handoff.get("deployment_performed") is not False
+            or handoff["promotion_sha256"] != promotion["promotion_sha256"]
+            or handoff["catalog"] != promotion["assets"] or len(handoff["catalog"]) != 1
+            or guid(handoff["scope"]["tenant"]) != guid(manifest["tenant_id"])):
+        raise ValueError("the reviewed team handoff differs from the catalog promotion or tenant")
+    resource = handoff["apim_api_id"] + "/policies/policy"
+    evidence = policy_plan["release_evidence"]
+    observed = publication["observed"]
+    if (evidence["handoff_sha256"] != handoff_sha
+            or evidence["team_submission_review"] != handoff["team_submission_review"]
+            or publication["release_evidence"] != evidence or publication["outcome"] != "applied"
+            or publication.get("refusal_stage") is not None or publication["plan_sha256"] != policy_plan_sha
+            or any(item["resource"].lower() != resource.lower() for item in (policy_plan, publication, snapshot))
+            or publication["expected_etag"] != policy_plan["expected_etag"]
+            or publication["expected_live_sha256"] != policy_plan["expected_live_sha256"]
+            or sha256(policy_plan["proposed_xml"].encode()).hexdigest() != handoff["policy_sha256"]):
+        raise ValueError("the applied policy receipt does not match this team release")
+    applied = policy(snapshot["xml"])
+    digest = sha256(snapshot["xml"].encode()).hexdigest()
+    if (observed["etag"] != etag(snapshot["etag"]) or observed["policy_sha256"] != digest
+            or tree(applied) != tree(policy(policy_plan["publish_xml"]))):
+        raise ValueError("the published policy readback differs from the applied receipt or reviewed XML")
+    if publication["preserved_server_blocks"] != 0 or any(block(node) for node in applied.iter("return-response")):
+        raise ValueError("the source API has an active security hold")
+    target_fields = {"apim_revision", "environment", "deployment", "version", "definition"}
+    if not target_fields <= target.keys() <= target_fields | {"unrelated_assets"}:
+        raise ValueError("catalog target must identify the reviewed version and deployment references")
+    asset, = handoff["catalog"]
+    workspace = rg_scope(manifest) + (f"/providers/Microsoft.ApiCenter/services/{manifest['run']}-inventory/workspaces/default")
+    release = {"run": manifest["run"], "tenant_id": manifest["tenant_id"], "workspace_id": workspace,
+               "promotion_sha256": promotion["promotion_sha256"], "unrelated_assets": target.get("unrelated_assets", []),
+               "routes": {asset: {key: target[key] for key in target_fields} | {
+                   "apim_api_id": handoff["apim_api_id"], "backend_id": handoff["terraform_inputs"]["route"]["backend"],
+                   "policy_sha256": digest, "version_lifecycle": plan["lifecycle"]}},
+               "release_evidence": evidence | {"policy_plan_sha256": policy_plan_sha,
+                                              "policy_publication_sha256": publication_sha}}
+    binding(manifest, plan, release)
+    return release
+
+
 def arm_get(scope, resource, version, fetch, **params):
     query = f"?api-version={version}"
     if params:
@@ -161,7 +207,10 @@ def verify(manifest, plan, release, fetch=az):
     unrelated = sorted(asset["key"] for asset in assets if asset["key"] not in reviewed)
     if unrelated != sorted(release.get("unrelated_assets", [])):
         raise ValueError("API Center inventory contains missing, duplicate or unexpected unrelated assets")
-    return {"run": manifest["run"], "utc": datetime.now(timezone.utc).isoformat(),
-            "release_sha256": document_hash(release),
-            "workspace": workspace, "verified": rows, "unreviewed_assets": unrelated,
-            "runtime_evidence": "requires_separate_reader_and_invocation_proof"}
+    receipt = {"run": manifest["run"], "utc": datetime.now(timezone.utc).isoformat(),
+               "release_sha256": document_hash(release),
+               "workspace": workspace, "verified": rows, "unreviewed_assets": unrelated,
+               "runtime_evidence": "requires_separate_reader_and_invocation_proof"}
+    if "release_evidence" in release:
+        receipt["release_evidence"] = release["release_evidence"]
+    return receipt

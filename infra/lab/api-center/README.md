@@ -60,6 +60,20 @@ Verification reads API Center and each exact APIM source within the same approve
 
 Azure can return a deployment with `isDefault` and omit `state`, even when it was written as active. Verification treats every such deployment as potentially advertised and rejects a second deployment even if its `isDefault` is false. The receipt compares control-plane metadata. It uses the stored tool digest as approval metadata. Verify the actual tool schema, gateway policy inheritance, reader discovery, protected invocation through the published host, and route withdrawal in their own tests. This verifier does not grant access or change catalog state.
 
+### Prepare verification for a team-owned release
+
+Use the team handoff, guarded policy plan, applied publication receipt and post-apply raw policy snapshot. Supply the approved API revision, catalog environment, deployment, version and definition in `catalog-target.json` as `apim_revision`, `environment`, `deployment`, `version` and `definition`. Add `unrelated_assets` if the workspace already has unrelated entries. The command derives the source API, backend, policy digest, catalog workspace and version lifecycle from the approved inputs.
+
+```sh
+python3 scripts/catalog.py plan-release --binding "$PRIVATE_RUN_BINDING" --plan "$PROMOTION_JSON" \
+  --handoff "$PRIVATE_MCP_HANDOFF" --reviewed-handoff-sha256 "$REVIEWED_HANDOFF_SHA256" \
+  --policy-plan "$PRIVATE_POLICY_PLAN" --policy-publication "$PRIVATE_POLICY_PUBLICATION" \
+  --reviewed-policy-publication-sha256 "$REVIEWED_POLICY_PUBLICATION_SHA256" \
+  --policy-readback "$PRIVATE_POLICY_READBACK" --catalog-target "$PRIVATE_CATALOG_TARGET" --out "$RELEASE_JSON"
+```
+
+This command reads local files and prepares a verification binding. It refuses an active whole-server security hold, an applied receipt from another handoff, or a readback with a different ETag or policy. After reviewing the binding, use the printed release digest with `catalog.py verify --reviewed-sha256 "$REVIEWED_RELEASE_SHA256"` alongside the run, promotion, release and output arguments above. The local Service Desk rehearsal refused the held policy and prepared the binding from a separate simulated publication after release. Live catalog publication and authorized invocation still need their own evidence.
+
 ## Rehearse deployment readback and withdrawal
 
 Use a fresh, disposable Free catalog under the checked budget. This fixture writes three metadata schemas, one test environment and one asset. It creates and verifies two successive version and definition references and withdraws each deployment. The URL uses the reserved `.invalid` domain. The fixture never contacts it. It preserves the catalog's original sample and checks that it can no longer see each deployment after withdrawal.
