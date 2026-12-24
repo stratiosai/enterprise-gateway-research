@@ -16,7 +16,8 @@ from azure.identity import AzureCliCredential
 import requests
 
 from protected_stage import cloud_preflight, cost_check, protected_profile
-from scenario import ROOT, RUNS, checkpoint_once, provider_override, read, rg_scope, run_lock, utc
+from receipt_signatures import bounded_file, unique_json
+from scenario import ROOT, RUNS, checkpoint_once, digest, provider_override, read, rg_scope, run_lock, utc
 
 sys.path.insert(0, str(ROOT))
 from services.shared.suspension import state, table
@@ -120,6 +121,23 @@ def draft(resource, baseline, current, proposed, *, profile="inherited"):
             "expected_live_sha256": sha256(current["xml"]),
             "baseline_xml": baseline, "proposed_xml": proposed,
             "publish_xml": merged, "preserved_server_blocks": count}
+
+
+def draft_from_handoff(handoff, reviewed_sha, baseline, baseline_sha, current):
+    from catalog_release import APIM_ROUTE, document_hash
+
+    if document_hash(handoff) != reviewed_sha or handoff.get("deployment_performed") is not False:
+        raise ValueError("the MCP handoff differs from the reviewed artifact")
+    api_id = handoff["apim_api_id"]
+    if not APIM_ROUTE.fullmatch(api_id):
+        raise ValueError("the MCP handoff does not identify an existing APIM API")
+    resource = api_id + "/policies/policy"
+    if current["resource"].lower() != resource.lower():
+        raise ValueError("the saved policy snapshot belongs to a different API")
+    proposed = handoff["policy_xml"]
+    if sha256(baseline) != baseline_sha or sha256(proposed) != handoff["policy_sha256"]:
+        raise ValueError("the baseline or proposed XML differs from its reviewed digest")
+    return draft(current["resource"], baseline, current, proposed)
 
 
 def apply_reviewed(client, plan, *, hold=None):
@@ -240,6 +258,14 @@ def main():
     actions = parser.add_subparsers(dest="action", required=True)
     offline = actions.add_parser("check")
     offline.add_argument("--proposed", type=Path, required=True)
+    handoff_action = actions.add_parser("plan-from-handoff")
+    handoff_action.add_argument("--handoff", type=Path, required=True)
+    handoff_action.add_argument("--reviewed-handoff-sha256", required=True)
+    handoff_action.add_argument("--baseline", type=Path, required=True)
+    handoff_action.add_argument("--baseline-sha256", required=True)
+    handoff_action.add_argument("--snapshot", type=Path, required=True)
+    handoff_action.add_argument("--snapshot-sha256", required=True)
+    handoff_action.add_argument("--plan", type=Path, required=True)
     plan_action = actions.add_parser("plan")
     plan_action.add_argument("--baseline", type=Path, required=True)
     plan_action.add_argument("--proposed", type=Path, required=True)
@@ -261,6 +287,19 @@ def main():
             source = args.proposed.read_text()
             check_inheritance(policy(source))
             print(json.dumps({"policy_sha256": sha256(source), "inherited_sections": SECTIONS}))
+            return
+        if args.action == "plan-from-handoff":
+            handoff = unique_json(bounded_file(args.handoff, 512 * 1024))
+            baseline = bounded_file(args.baseline, MAX_XML).decode("utf-8")
+            snapshot = bounded_file(args.snapshot, 512 * 1024)
+            if hashlib.sha256(snapshot).hexdigest() != args.snapshot_sha256:
+                raise ValueError("the saved policy snapshot differs from its reviewed digest")
+            result = draft_from_handoff(handoff, args.reviewed_handoff_sha256, baseline,
+                                        args.baseline_sha256, unique_json(snapshot))
+            checkpoint_once(args.plan, result)
+            print(json.dumps({"plan_sha256": digest(args.plan), "handoff_sha256": args.reviewed_handoff_sha256,
+                              "snapshot_sha256": args.snapshot_sha256,
+                              "preserved_server_blocks": result["preserved_server_blocks"]}))
             return
         if not re.fullmatch(r"eg-[a-f0-9]{12}", args.run) or provider_override():
             parser.error("use a disposable run alias and the scoped Azure CLI context")

@@ -142,6 +142,20 @@ The verifier checks the approved APIM service, API name, transport, route path, 
 
 Keep the binary Terraform plan under the pipeline's normal approval. The receipt covers the API definition stage. The calling root must keep access closed until the reviewed policy is attached and the effective policy has passed live validation.
 
+### Prepare the APIM policy update from the reviewed handoff
+
+For an existing API, capture its scoped snapshot with `guard_policy.py snapshot`. Keep the last approved team XML as the baseline. Use the SHA-256 of the exact snapshot and baseline files, plus the handoff digest printed by `publish.py render-mcp`.
+
+```sh
+python3 scripts/guard_policy.py plan-from-handoff --handoff "$PRIVATE_MCP_HANDOFF" \
+  --reviewed-handoff-sha256 "$REVIEWED_HANDOFF_SHA256" \
+  --baseline "$APPROVED_BASELINE_XML" --baseline-sha256 "$BASELINE_SHA256" \
+  --snapshot "$PRIVATE_POLICY_SNAPSHOT" --snapshot-sha256 "$SNAPSHOT_SHA256" \
+  --plan "$PRIVATE_POLICY_PLAN"
+```
+
+The offline command binds the approved XML to the exact API and its captured ETag. It preserves a recognized security-owned whole-server block and stops on unexpected policy drift. The lab's existing conditional publisher accepts the resulting plan format, rechecks the current revision and hold, and verifies the readback after an authorized apply. A local rehearsal exercised the same publisher against a simulated APIM policy. Initial policy attachment and live effective authorization remain separate release checks.
+
 ## Verify live tool discovery against a reviewed plan
 
 Review the canonical `promotion_sha256` returned by `publish.py plan`. Pin the SHA-256 of each tool's input JSON Schema in `schema_sha256` and use `output_schema_sha256` when the approved tool declares an output schema. The hashes use sorted JSON object keys and compact separators. The tool's declared effect and approval control still come from the reviewed registry. [MCP tool discovery specification](https://github.com/modelcontextprotocol/modelcontextprotocol/blob/main/docs/specification/2025-06-18/server/tools.mdx)

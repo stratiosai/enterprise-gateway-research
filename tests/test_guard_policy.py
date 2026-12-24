@@ -38,6 +38,32 @@ class FakePolicy:
 
 
 class PolicyGuardTest(unittest.TestCase):
+    def test_builds_guarded_plan_from_reviewed_handoff_and_bound_snapshot(self):
+        from catalog_release import document_hash
+
+        api = (f"/subscriptions/{uuid4()}/resourceGroups/lab/providers/"
+               "Microsoft.ApiManagement/service/gateway/apis/catalog-tools")
+        handoff = {"apim_api_id": api, "deployment_performed": False,
+                   "policy_xml": PROPOSED, "policy_sha256": guard.sha256(PROPOSED)}
+        reviewed = document_hash(handoff)
+        client = FakePolicy(BLOCKED)
+        client.resource = api + "/policies/policy"
+        snapshot = client.snapshot() | {"resource": client.resource}
+        baseline_sha = guard.sha256(BASELINE)
+        plan = guard.draft_from_handoff(handoff, reviewed, BASELINE, baseline_sha, snapshot)
+        self.assertEqual(plan["preserved_server_blocks"], 1)
+        self.assertEqual(plan["expected_etag"], snapshot["etag"])
+        self.assertTrue(guard.block(guard.policy(guard.apply_reviewed(client, plan)["xml"])[0][0]))
+
+        with self.assertRaisesRegex(ValueError, "different API"):
+            guard.draft_from_handoff(handoff, reviewed, BASELINE, baseline_sha,
+                                     snapshot | {"resource": client.resource.replace("catalog-tools", "peer")})
+        with self.assertRaisesRegex(ValueError, "reviewed digest"):
+            guard.draft_from_handoff(handoff, reviewed, BASELINE, "0" * 64, snapshot)
+        with self.assertRaisesRegex(ValueError, "unrecognized live policy drift"):
+            guard.draft_from_handoff(handoff, reviewed, BASELINE, baseline_sha,
+                                     snapshot | {"xml": BLOCKED.replace("<backend>", "<backend><forward-request />")})
+
     def test_block_arriving_between_review_and_put_is_preserved_on_retry(self):
         client = FakePolicy(BASELINE)
         saved = guard.draft(client.resource, BASELINE, client.snapshot(), PROPOSED)
