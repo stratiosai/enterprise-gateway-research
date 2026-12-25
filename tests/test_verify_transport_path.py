@@ -2,10 +2,11 @@ from datetime import timedelta
 import unittest
 from uuid import uuid4
 
+from lab_cost import timestamp
 from scenario import utc
 import test_verify_sse_path
 from transport import VERSION, marked_stream_path
-from verify_transport_path import verify
+from verify_transport_path import edge_observations, verify
 from verify_transport_runtime import ATTEMPTS
 
 
@@ -98,6 +99,20 @@ class TransportPathTest(unittest.TestCase):
         del self.records["edge_access"]
         with self.assertRaisesRegex(ValueError, "requires exact WAF access evidence"):
             self.verify()
+
+    def test_uses_waf_second_precision_without_accepting_a_prior_second(self):
+        self.enable_edge_projection()
+        case = self.records["probe"]["client_disconnect"]
+        original = timestamp(case["started_utc"])
+        case["started_utc"] = original.replace(microsecond=150000).isoformat()
+        row = self.records["edge_access"][1]
+        row["event_utc"] = (original.replace(microsecond=0) - timedelta(seconds=1)).isoformat()
+        with self.assertRaisesRegex(ValueError, "private backend or request"):
+            edge_observations(self.binding, self.records["configuration_binding"]["routes"][0],
+                              self.records["configuration"], self.records["probe"], self.records)
+        row["event_utc"] = original.replace(microsecond=0).isoformat()
+        self.assertEqual(len(edge_observations(self.binding, self.records["configuration_binding"]["routes"][0],
+                                               self.records["configuration"], self.records["probe"], self.records)), 3)
 
     def test_rejects_shadow_listener_reused_marker_wrong_ip_and_wrong_apim_url(self):
         self.enable_edge_projection()

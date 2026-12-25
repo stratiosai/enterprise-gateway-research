@@ -186,6 +186,31 @@ Private receipts are in `.local/private-stream-identity-eg-748903f3e925/`.
 | `recovery-request.json` | `5774ca4349660cdf12e42ac1ef6185c4267885d422601366b2196253b0f5c207` |
 | `independent-cleanup-inventory.json` | `bc791b89f4a6054e4b0fcfa2328b964f5db41439e23a2113b49a1396985e10f3` |
 
+### Live private SSE proof in one lease
+
+East US run `eg-21d2340d0905` used the private WAF_v2 listener, one Standard v2 APIM unit, outbound VNet integration, an internal Container Apps Consumption app and the Bastion runner. Azure showed public APIM access disabled, and the outside control returned 403. The operator independently read the approved resource-specific APIM GatewayLogs setting while WAF was provisioning, before the tool route existed.
+
+The signed caller baseline timed out before response headers. On the same deployment the runner temporarily allowed TCP 443 from the APIM integration `/27` to `AzureActiveDirectory` while keeping the Internet deny rule. On the first retry, caller validation, APIM managed identity acquisition and APIM-to-Container Apps health each returned 204 from their scoped preflight. The signed client then received the JSON tool list with the reviewed tool and an APIM request ID. GatewayLogs contained the exact caller canary. The client completed both timed profiles through the private WAF and APIM. The runner removed the temporary Entra rule and independently read the disabled canary state. [AzureActiveDirectory service tag](https://learn.microsoft.com/en-us/azure/virtual-network/service-tags-overview)
+
+| Profile | First progress for the two completed calls | Maximum gap | Completed calls | Runtime cancellation |
+| --- | --- | --- | --- | --- |
+| Short | 23 ms and 42 ms | 4.022 s | 16.023 s and 16.043 s | Observed after the client closed following progress |
+| Extended | 35 ms and 38 ms | 12.011 s | 48.045 s and 48.037 s | Observed after the client closed following progress |
+
+Every completed call delivered two progress events and two heartbeats. The evidence matched six distinct request IDs across the client, WAF, APIM and Container Apps, including two `stream_closed_before_result` terminal events. The first collection saw incomplete short-profile rows and rejected the extended WAF timestamps because Azure reported whole seconds. The corrected verifier rounds only the lower WAF time bound down to the start of that second. It still checks the exact marker, listener, approved private APIM address, transaction ID, outcome and upper bound. The same-lease collection reused the original six requests and the unchanged ARM readback. The two final packets also passed independent offline replay against their recorded source hashes. The original batch summary remains intact alongside the reconciled evidence index.
+
+This proves the synthetic Azure private SSE path. Native clients and their reconnect matrix remain open, as does the separate M04.02 forwarded-peer assertion.
+
+| Private evidence | SHA-256 |
+| --- | --- |
+| `gateway-early-diagnostic-readback.json` | `7a5e018af0e80d89a732634f86f979a75d1840e5d72c7c222186d7a0bb2440fd` |
+| `stream-batch/baseline_preflight.json` | `ee6121aa9ddeaa7d4a74f1dfcb14c4fe3c3df767b7069e41a82923797faefa9c` |
+| `stream-batch/entra_preflight_1.json` | `c224774b7288f9f6c109ed5d3dcbd901c61863ed6307327df5e880b6868837b7` |
+| `stream-batch/egress-rolled-back.json` | `b0e18b01c04410e7f8d6268674913bf221ee3cc66973980cc7ce5811d6375f7f` |
+| `reconciled-batch-evidence.json` | `0b17811a4e0f0aa0670b033636b964b56718e7bdef939057fade4c80aceee42f` |
+| Short `path-verified.json` | `a075b04416ebc9ae259698919def906187e2d6a8ab40fd267d450f379d9c13a0` |
+| Extended `path-verified.json` | `df681b0b6d858826d3349e004b3fb75eba3728e51b0ca6ee0f551f3655b67920` |
+
 ### Private streaming join contract
 
 The direct Developer lab used unmarked calls. For the employee path, the probe adds a single `edge_stream` query parameter to each of the three read-only tool calls. The value is the same random JSON-RPC request ID used in that call's body. APIM's backend rewrite must drop unmatched query strings, as it does on the disposable operation. The anonymous challenge and tool listing stay unmarked.

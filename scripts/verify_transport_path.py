@@ -72,7 +72,8 @@ def edge_observations(binding, route, configuration, probe, records):
         require(uri in by_uri, "a WAF access row has a different or duplicated stream marker")
         row = by_uri[uri]
         tx = guid(row["transaction_id"])
-        first = timestamp(case["started_utc"])
+        # Application Gateway emits access-log timestamps at whole-second precision.
+        first = timestamp(case["started_utc"]).replace(microsecond=0)
         last = timestamp(case["finished_utc"]) + timedelta(seconds=60)
         statuses = {200, 499} if attempt == "client_disconnect" else {200}
         require(tx not in used and first <= timestamp(row["event_utc"]) <= last

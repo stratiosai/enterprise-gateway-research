@@ -78,9 +78,17 @@ def batch(args, token, *, invoke, pause=time.sleep):
                 completed[label] = target, timing
         run("apim_canary_log", "collect_transport_path.py", ("preflight-logs", *collect, "--probe", preflight,
                                                           "--polls", "5"))
+        delayed = {}
         for label, (target, timing) in completed.items():
-            run(f"joined_{label}", "collect_transport_path.py", ("logs", *collect, "--probe", target,
-                "--timing-targets", timing, "--reviewed-timing-sha256", digest(timing), "--polls", "8"))
+            name = f"joined_{label}"
+            options = ("logs", *collect, "--probe", target, "--timing-targets", timing,
+                       "--reviewed-timing-sha256", digest(timing), "--polls", "8")
+            if not run(name, "collect_transport_path.py", options):
+                result = read_probe(directory / f"step-{name}.json")
+                if any(message in result.get("stderr", "") for message in ("logs are still incomplete", "query still unavailable")):
+                    delayed[name] = options
+        for name, options in delayed.items():
+            run(f"retry_{name}", "collect_transport_path.py", options)
     finally:
         if canary_selected:
             run("rollback_entra_egress", "private_stream_entra_canary.py",
@@ -123,9 +131,9 @@ def main():
         return result.returncode == 0
 
     receipts = batch(args, token, invoke=invoke)
-    required = {"azure_configuration", "signed_tool_list", "stream_short", "stream_extended",
-                "apim_canary_log", "joined_short", "joined_extended"}
-    success = all(receipts.get(name) is True for name in required) and receipts.get("rollback_entra_egress", True)
+    required = {"azure_configuration", "signed_tool_list", "stream_short", "stream_extended", "apim_canary_log"}
+    joined = all(receipts.get(f"joined_{label}") or receipts.get(f"retry_joined_{label}") for label in ("short", "extended"))
+    success = all(receipts.get(name) is True for name in required) and joined and receipts.get("rollback_entra_egress", True)
     summary = args.out / "batch-summary.json"
     checkpoint_once(summary, {"run": args.run, "utc": utc().isoformat(), "batch_verified": success, "steps": receipts})
     print(summary)
