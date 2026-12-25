@@ -124,6 +124,24 @@ The same lease deployed the internal Consumption environment and Basic registry,
 
 Azure left the empty Container Apps environment in `ScheduledForDelete` after removing its managed infrastructure group. The operator verified that its lab VNet had no endpoints or subnet associations, removed the empty VNet and retried the environment deletion. The scoped Terraform cleanup then refreshed and reconciled the stale subnet state and verified that the main resource group was absent and managed state was empty at 00:37:12 UTC on December 25. Entra confirmed both synthetic users were inactive and removed their local credential files at 00:34:34 UTC. The independent 00:37:27 UTC inventory found both groups absent, zero tagged lab resources across both approved Azure subscriptions, and zero active run-owned app registrations or service principals. Azure reported $8.69 posted before tax across the campaign and $0 in active estimates. [Azure Container Apps deletion recovery](../infra/lab/network/README.md#prepare-the-private-streaming-runtime)
 
+### Live private diagnostic validation
+
+East US run `eg-d6376266164f` published the protected stream and corrected API diagnostic on one Standard v2 APIM unit on December 25 at 17:55 UTC. A separate ARM readback verified that the diagnostic uses the built-in Azure Monitor logger, samples 100% of requests, disables client IP capture, and records zero body bytes and no message headers. The gateway setting sends resource-specific `GatewayLogs` to the approved Log Analytics workspace.
+
+The pre-probe readback halted before issuing a streaming request. Azure's `2025-01-01` managed-environment API omitted `publicNetworkAccess`. The independent comparison against the exact same environment using `2025-07-01` returned `Disabled` and confirmed its internal VNet setting. The private collector now uses that version and still refuses a missing or enabled public-access field. The direct Developer evidence path retains its prior API version. [Managed Environments ARM readback](https://learn.microsoft.com/en-us/rest/api/resource-manager/containerapps/managed-environments/get?view=rest-resource-manager-containerapps-2025-07-01)
+
+The same lease confirmed outside APIM access returned 403. Two employee reads returned 200 through WAF and APIM. Both readings reported forwarding bits `011`. The host and protocol comparisons passed, and the `X-Forwarded-For` equality comparison failed. The marked WAF control returned 403 before APIM. Azure Monitor matched the two origin reads, the block and its terminal WAF firewall event. The employee peer-header assertion remains open under M04.02.
+
+The disposable environment stayed in `ScheduledForDelete` after its managed infrastructure group disappeared. The scoped recovery removed the verified empty lab VNet and retried the environment deletion. Terraform reconciled the stale network state and recorded the main group absent at 18:35:00 UTC. The independent inventory verified both resource groups absent, no tagged lab resources across the two subscriptions, and no active run-owned applications or service principals. Entra retired both synthetic callers. The 18:35 UTC billing read reported $14.11 posted before tax across the project, no posted charge for this lease, and $0 in active lab estimates. [Container Apps cleanup recovery](../infra/lab/network/README.md#prepare-the-private-streaming-runtime)
+
+The private evidence directory for this lease is `.local/private-stream-identity-eg-d6376266164f/`. The retained projections are:
+
+| Receipt | SHA-256 |
+| --- | --- |
+| `private-diagnostic-arm-readback.json` | `2c738235fb207e58941eb5ea2ef287da3ccbf7ecbdc6c4a2a71a7c83aa21a8c6` |
+| `post-publish-network-readback.json` | `446b777cae8ddb6829778246655be3dbf2b898621a041cca1797710a65251b37` |
+| `perimeter-diagnostic-retry-logs.json` | `7901fe7a9681f3bcd8e9b323cff6c95f7470b99541230bdd66e3eec0a1edea91` |
+
 [Private streaming evidence diagram](../diagrams/milestones/M04.06-private-streaming-evidence.png)
 
 The direct Developer lab used unmarked calls. For the employee path, the probe adds a single `edge_stream` query parameter to each of the three read-only tool calls. The value is the same random JSON-RPC request ID used in that call's body. APIM's backend rewrite must drop unmatched query strings, as it does on the disposable operation. The anonymous challenge and tool listing stay unmarked.
