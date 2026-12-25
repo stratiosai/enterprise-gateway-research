@@ -22,6 +22,12 @@ def caller_timed_out(receipt):
             and "status" not in rows[0])
 
 
+def caller_retryable_after_egress(receipt):
+    rows = receipt.get("preflight", [])
+    return caller_timed_out(receipt) or (len(rows) == 1 and rows[0].get("phase") == "caller"
+                                          and rows[0].get("status") == 401)
+
+
 def batch(args, token, *, invoke, pause=time.sleep):
     directory = args.out
     config = directory / "configuration"
@@ -49,10 +55,12 @@ def batch(args, token, *, invoke, pause=time.sleep):
             canary_selected = True
             if run("enable_entra_egress", "private_stream_entra_canary.py",
                    ("enable", "--run", args.run, "--out", directory / "egress-enabled.json")):
-                for index, delay in enumerate((5, 30, 60), 1):
+                # APIM can back off a failed JWKS fetch for five minutes. Allow
+                # that interval to pass with finitely many calls in this lease.
+                for index, delay in enumerate((5, 35, 60, 60, 60, 60, 35), 1):
                     pause(delay)
                     ready, preflight = probe(f"entra_preflight_{index}")
-                    if ready or not caller_timed_out(read_probe(preflight)):
+                    if ready or not caller_retryable_after_egress(read_probe(preflight)):
                         break
 
         if not ready:

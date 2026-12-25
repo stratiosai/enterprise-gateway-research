@@ -4,7 +4,7 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest import TestCase
 
-from private_stream_batch import batch
+from private_stream_batch import batch, caller_retryable_after_egress, caller_timed_out
 
 
 class PrivateStreamBatchTest(TestCase):
@@ -49,6 +49,13 @@ class PrivateStreamBatchTest(TestCase):
     def test_definite_denial_does_not_open_egress(self):
         calls, _ = self.run_batch(baseline_status=401)
         self.assertEqual(calls, ["azure_configuration", "baseline_preflight"])
+
+    def test_retry_after_existing_egress_can_tolerate_an_identity_provider_backoff(self):
+        rejected = {"resource_metadata_verified": True, "preflight": [{"phase": "caller", "status": 401}]}
+        self.assertFalse(caller_timed_out(rejected))
+        self.assertTrue(caller_retryable_after_egress(rejected))
+        rejected["preflight"].append({"phase": "identity", "status": 401})
+        self.assertFalse(caller_retryable_after_egress(rejected))
 
     def test_signed_json_failure_rolls_back_without_sending_stream_requests(self):
         calls, _ = self.run_batch(baseline_status=None, signed_tool_list=False)
