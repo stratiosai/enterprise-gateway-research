@@ -173,6 +173,8 @@ Run `eg-748903f3e925` used the same single-unit Standard v2 private service path
 
 The simultaneous Container Apps readback showed a provisioned, active revision with one replica, still `Activating`. Managed identity, origin health, signed JSON listing and both timed profiles remain open. The running APIM integration NSG allowed outbound TCP 443 to Key Vault and the private endpoint subnet and denied Internet egress. Test whether the gateway can reach the tenant OpenID configuration and signing keys under those effective rules. Compare the current rules with a narrowly scoped, approved Entra HTTPS egress allowance in the same lease. Keep the signed caller policy and WAF path identical for both observations, and preserve the original deny rule, rollback and negative controls. [Standard v2 outbound integration](https://learn.microsoft.com/en-us/azure/api-management/integrate-vnet-outbound) · [APIM JWT metadata configuration](https://learn.microsoft.com/en-us/azure/api-management/validate-jwt-policy) · [Azure network service tags](https://learn.microsoft.com/en-us/azure/virtual-network/service-tags-overview)
 
+The original runner entered teardown when the signed caller preflight failed. The new bounded batch holds the deployment through the planned retry and rollback window. The checked recovery script removed the empty VNet after the Azure-managed group disappeared and retried the stalled Container Apps deletion. Terraform refreshed the stale subnet state and verified empty state at 21:48:22 UTC. Independent Azure and Entra inventory confirmed both groups absent, zero tagged lab resources in the two subscriptions and no active synthetic subjects, applications or service principals. Azure showed $14.11 posted project-wide before tax at 21:48 UTC, no posted charge for this lease, and $0 in active estimates. [Same-lease runbook](../infra/lab/network/README.md#run-the-private-proofs-in-one-lease)
+
 Private receipts are in `.local/private-stream-identity-eg-748903f3e925/`.
 
 | Receipt | SHA-256 |
@@ -181,6 +183,8 @@ Private receipts are in `.local/private-stream-identity-eg-748903f3e925/`.
 | `failed-caller-origin-binding.json` | `6b874a7f523af183ecf46eb7a04f291ea8438bb0bc8cb871c3a7fe55e589cfc8` |
 | `apim-outbound-rules.json` | `631d027a2c49f3c447f20652b3824971e71afff28eab2d33951ecace4c172b0c` |
 | `runtime-revision-readback.json` | `c4ddfee35d49590ac0dc8ac90d62344c8cfb133f75cd481e859ff13491eecf54` |
+| `recovery-request.json` | `5774ca4349660cdf12e42ac1ef6185c4267885d422601366b2196253b0f5c207` |
+| `independent-cleanup-inventory.json` | `bc791b89f4a6054e4b0fcfa2328b964f5db41439e23a2113b49a1396985e10f3` |
 
 ### Private streaming join contract
 
