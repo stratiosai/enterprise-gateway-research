@@ -150,6 +150,8 @@ The private client received 200 from OAuth resource metadata and 401 from the un
 
 The delayed runtime projection showed two probe warnings at 19:27:51 UTC, one identified as readiness. Gunicorn started and listened at 19:27:52 UTC, about 14 seconds before the WAF request. The APIM-to-runtime exchange and replica readiness at the instant of the signed call remain unverified. The delayed APIM query still returned no matching GatewayLogs.
 
+Azure removed the Container Apps-managed infrastructure group while leaving the empty environment in `ScheduledForDelete`. The scoped recovery removed the verified empty lab VNet and retried the environment deletion. Terraform refreshed the stale subnet state and verified the main group absent with empty state at 20:09:43 UTC. The independent Azure and Entra inventory verified both groups absent, zero tagged lab resources across both approved subscriptions, and no active app registrations, service principals or synthetic users belonging to the run. [Container Apps deletion recovery](https://learn.microsoft.com/en-us/azure/container-apps/troubleshooting#manually-delete-the-vnet-being-used-by-the-azure-container-apps-environment)
+
 For the next lease, collect a signed JSON readiness result and an explicit APIM log canary before the two timed profiles. Use separate checks for Entra signing metadata, the managed identity token, Container Apps DNS and TLS, and replica readiness. Give the readiness client longer than APIM's 45-second forward timeout so it can record a gateway failure response. Keep the stricter timing profiles for actual stream delivery. Enable gateway diagnostics early or use an approved existing workspace with proven ingestion where available. A diagnostic setting can take up to 90 minutes to begin delivering data. Keep metadata-only capture and avoid holding paid compute solely to await delayed ingestion. [Azure Monitor diagnostic latency](https://learn.microsoft.com/en-us/azure/azure-monitor/data-collection/diagnostic-settings#expected-latency-after-creating-a-diagnostic-setting)
 
 The private receipts are in `.local/private-stream-identity-eg-d68a92950431/`.
@@ -161,6 +163,7 @@ The private receipts are in `.local/private-stream-identity-eg-d68a92950431/`.
 | `private-failure-evidence-3.json` | `69ff7fa2a4f0c494940ed29a0e04af16a0e09a59a47ddfb943ff252815eb980c` |
 | `runtime-system-late.json` | `eddf0a74d805933dc5510de8f8c4ca5e29df83c446b510e496517969a9d9bbc4` |
 | `runtime-console-late.json` | `4543311e74dfb718a43c66324d2faebaa96f06bfcb2ac56ddee8b1252148cc0e` |
+| `independent-cleanup-inventory.json` | `12f10401ca2670cfb2b1b93266042b156659ee906b18e3adc822e23731b1fb04` |
 
 [Private streaming evidence diagram](../diagrams/milestones/M04.06-private-streaming-evidence.png)
 
