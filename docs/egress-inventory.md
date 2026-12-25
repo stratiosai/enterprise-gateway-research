@@ -48,6 +48,14 @@ The reviewer includes unchanged collections from Terraform's planned state. It c
 
 The collector and Terraform plan review have local fixtures for wrong tenant, out-of-scope rows, result caps and overlapping allows. Completing M04.04 requires a real scoped firewall export, dependency ownership review and SCR replay and rollback receipts.
 
+## Prepare the disposable classic-rules replay
+
+Use Stryker's existing firewall for the approved corporate replay. In the personal Azure lab, use one East US Azure Firewall Standard with classic rules and a dedicated Standard IPv4 address. Basic requires Firewall Policy, so it cannot exercise the Terraform module's classic collections. The December 24, 2026 East US retail read returned $1.25 per firewall deployment hour and $0.016 per GB processed. Three hours plus a 1 GB traffic allowance is $3.77 for the firewall meters. Bind a complete estimate including the address, runners, disks, diagnostics, any private endpoints and teardown time before applying a separate lease. [Classic rules and SKU support](https://learn.microsoft.com/en-us/azure/firewall/change-sku) · [Azure Firewall meters](https://azure.microsoft.com/en-us/pricing/details/azure-firewall/) · [Azure retail prices API](https://learn.microsoft.com/en-us/rest/api/cost-management/retail-prices/azure-retail-prices)
+
+Prepare distinct canary and control subnets with a default route through the firewall, private runner NICs and no inbound DNAT. Use an approved HTTPS endpoint for the allow case and a separate approved synthetic endpoint for the exclusion case. Verify both from the baseline, narrow the canary's broad network scope and confirm the control's rule still applies. Then restore the exact baseline revision and replay both cases. Read back the effective routes and rule revision in every phase. Collect the fresh source socket, TLS peer and result from each runner and verify the matched firewall rows in the same workspace. Keep the probe telemetry path available in all phases without adding a competing web allow for the canary. [Classic-rule deployment and route association](https://learn.microsoft.com/en-us/azure/firewall/tutorial-firewall-deploy-portal)
+
+The disposable replay can establish rule precedence, scoped rollback and the evidence join. Stryker service owners provide the existing dependency inventory and approved certificate, telemetry, Entra, model and Private Link workloads for corporate acceptance.
+
 ## Verify the canary and rollback packet offline
 
 The [service-level diagram](../diagrams/milestones/M04.04-egress-canary-rollback.png) shows the three phase windows and the independent firewall and Private Link paths. Use the Private Link projection when the approved flow bypasses the firewall.

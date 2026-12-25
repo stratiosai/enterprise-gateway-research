@@ -160,6 +160,8 @@ The readback binds the exact lab subnet, private VIP, DNS record and link, appro
 
 Normal `protected_stage.py cleanup` removes the runtime through the network state. A successful closeout also requires Azure to remove the dedicated infrastructure group it creates for the internal environment. Leave that provider-managed group under Azure's control while the environment is deleting.
 
+If the environment stays in `ScheduledForDelete`, inspect the bound environment, its infrastructure subnet and VNet in ARM. Verify the exact run tags, the absence of other workloads, endpoints and subnet associations, and the removal of the Azure-managed infrastructure resource group. The documented recovery deletes the empty disposable VNet and retries the environment deletion if it remains. Re-run the scoped Terraform cleanup to reconcile any stale subnet or VNet state, then verify that both resource groups are absent. [Azure Container Apps deletion recovery](https://learn.microsoft.com/en-us/azure/container-apps/troubleshooting#manually-delete-the-vnet-being-used-by-the-azure-container-apps-environment)
+
 ### Prepare the isolated employee client
 
 Reuse an approved inside host if it can reach the private listener and has the scoped DNS and trust configuration. Otherwise, reserve a single Linux VM with a private NIC, the Standard Bastion native tunnel and its management IP. The runner's firewall accepts SSH only from the Bastion subnet, and its HTTPS egress is pinned to the private WAF address. The DNS zone and listener certificate stay inside the lab. Allow HTTPS into Bastion only from the approved operator IPv4 address. [Bastion network rules](https://learn.microsoft.com/en-us/azure/bastion/bastion-nsg)
