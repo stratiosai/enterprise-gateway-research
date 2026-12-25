@@ -113,6 +113,7 @@ run "plans_a_single_developer_sse_fixture" {
       strcontains(azurerm_api_management_api_operation_policy.invoke.xml_content, "buffer-response=\"false\"") &&
       strcontains(azurerm_api_management_api_operation_policy.invoke.xml_content, "X-Transport-Gateway-Request-Id") &&
       strcontains(azurerm_api_management_api_operation_policy.invoke.xml_content, "X-MCP-Request-Id") &&
+      !strcontains(azurerm_api_management_api_operation_policy.invoke.xml_content, "X-Lab-Transport-Preflight") &&
       strcontains(azurerm_api_management_api_operation_policy.metadata.xml_content, "authorization_servers")
     )
     error_message = "Expose only synthetic metadata and a protected, unbuffered operation with exact correlation."
@@ -226,6 +227,8 @@ run "plans_private_standard_v2_stream" {
       output.transport.url == "https://employee.lab.example/transport/mcp" &&
       strcontains(azurerm_api_management_api_operation_policy.metadata.xml_content, "https://employee.lab.example/transport/mcp") &&
       azurerm_api_management_api.transport.api_management_name == "eg-123456789abc-network-apim" &&
+      strcontains(azurerm_api_management_api_operation_policy.invoke.xml_content, "X-Lab-Transport-Preflight") &&
+      strcontains(azurerm_api_management_api_operation_policy.invoke.xml_content, "${output.transport.origin}/healthz") &&
       length(azurerm_api_management_api_diagnostic.transport) == 0 &&
       one(azapi_resource.edge_api_diagnostic).name == "azuremonitor" &&
       one(azapi_resource.edge_api_diagnostic).body.properties.loggerId == data.azapi_resource.edge_logger[0].id &&
