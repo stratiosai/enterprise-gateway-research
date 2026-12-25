@@ -1,5 +1,6 @@
 from datetime import datetime, timedelta, timezone
 import json
+from http.client import RemoteDisconnected
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import ssl
@@ -94,6 +95,20 @@ class TransportTests(unittest.TestCase):
         self.addCleanup(server.shutdown)
         return transport.target(f"http://127.0.0.1:{server.server_port}/mcp", True), server
 
+    def test_no_headers_identifies_the_failed_request_phase_without_transport_details(self):
+        parts = transport.target("https://employee.example.test/mcp")
+        for method, token, phase in (
+            ("tools/list", "", "unauthenticated challenge"),
+            ("tools/list", "synthetic-token", "authorized tool list"),
+            ("tools/call", "synthetic-token", "stream request"),
+        ):
+            with self.subTest(phase=phase), patch("transport.connection_for") as connection:
+                connection.return_value.getresponse.side_effect = RemoteDisconnected("unapproved detail")
+                with self.assertRaisesRegex(transport.ProbeError, f"^{phase} failed before response headers$"):
+                    with transport.post(parts, method, {}, token, 1):
+                        self.fail("the fixture unexpectedly returned headers")
+                connection.return_value.close.assert_called_once()
+
     def test_stream_disconnect_and_fresh_retry(self):
         parts, server = self.start(challenge=True)
         receipt = transport.verify(parts, "test", 4, .2, 1, 1, True)
@@ -127,8 +142,10 @@ class TransportTests(unittest.TestCase):
             thread.start()
             try:
                 parts = transport.target(f"http://127.0.0.1:{server.server_port}/mcp", True)
-                with self.assertLogs("services.transport_mcp.app", "INFO") as logs:
+                with (self.assertLogs("services.transport_mcp.app", "INFO") as logs,
+                      patch.object(transport, "post", wraps=transport.post) as post):
                     receipt = transport.verify(parts, "", 4, .2, 1, 1, False, require_gateway_id=True, mark_edge=True)
+                self.assertEqual([call.args[4] for call in post.call_args_list], [65, 4, 4, 4])
                 self.assertTrue(receipt["edge_marked"])
                 self.assertEqual(marks, ["", *(f"edge_stream={receipt[case]['request_id']}"
                                                for case in ("first", "client_disconnect", "fresh_request"))])

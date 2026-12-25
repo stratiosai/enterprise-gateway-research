@@ -142,6 +142,22 @@ The private evidence directory for this lease is `.local/private-stream-identity
 | `post-publish-network-readback.json` | `446b777cae8ddb6829778246655be3dbf2b898621a041cca1797710a65251b37` |
 | `perimeter-diagnostic-retry-logs.json` | `7901fe7a9681f3bcd8e9b323cff6c95f7470b99541230bdd66e3eec0a1edea91` |
 
+### Live private streaming retry
+
+East US run `eg-d68a92950431` used one Standard v2 APIM unit, one private WAF_v2 gateway, an internal Consumption Container Apps environment and a Basic registry. Azure verified the live actual-spend notifications before apply. The corrected ARM collector verified the exact WAF listener and APIM origin, the private access settings, the approved workspace and the metadata-only API diagnostic. The outside APIM access control returned 403. The separate employee forwarding check again reported `011`, leaving the peer-header assertion open under M04.02.
+
+The private client received 200 from OAuth resource metadata and 401 from the unauthenticated Bearer challenge. Both routes were answered by APIM policies. The next request was the signed JSON `tools/list` readiness call. The client saw no response headers and closed its connection at the 45-second deadline. WAF reported 499 after 44.999 seconds with `ERRORINFO_CLIENT_CLOSED_REQUEST` and an empty backend status. The WAF firewall projection showed matches without a terminal block for this window. The scoped collection returned no matching APIM GatewayLogs or Container Apps console/system records during the sampled window. This leaves the first failing hop undetermined. The tool listing failed before the client sent any SSE calls. [Application Gateway 499 behavior](https://learn.microsoft.com/en-us/azure/application-gateway/http-response-codes#499--client-closed-the-connection)
+
+For the next lease, collect a signed JSON readiness result and an explicit APIM log canary before the two timed profiles. Use separate checks for Entra signing metadata, the managed identity token, Container Apps DNS and TLS, and replica readiness. Give the readiness client longer than APIM's 45-second forward timeout so it can record a gateway failure response. Keep the stricter timing profiles for actual stream delivery. Enable gateway diagnostics early or use an approved existing workspace with proven ingestion where available. A diagnostic setting can take up to 90 minutes to begin delivering data. Keep metadata-only capture and avoid holding paid compute solely to await delayed ingestion. [Azure Monitor diagnostic latency](https://learn.microsoft.com/en-us/azure/azure-monitor/data-collection/diagnostic-settings#expected-latency-after-creating-a-diagnostic-setting)
+
+The private receipts are in `.local/private-stream-identity-eg-d68a92950431/`.
+
+| Receipt | SHA-256 |
+| --- | --- |
+| `capture-short/configuration.json` | `6a03bd5b2986f2f7b7ddcb4dcaf2fa86c5e161efe54d0f2419896cf459944cc5` |
+| `outside.json` | `777762bc9102a80a9594763ac9ac7cc7f930d380a1fba79ff7886981472379f7` |
+| `private-failure-evidence-3.json` | `69ff7fa2a4f0c494940ed29a0e04af16a0e09a59a47ddfb943ff252815eb980c` |
+
 [Private streaming evidence diagram](../diagrams/milestones/M04.06-private-streaming-evidence.png)
 
 The direct Developer lab used unmarked calls. For the employee path, the probe adds a single `edge_stream` query parameter to each of the three read-only tool calls. The value is the same random JSON-RPC request ID used in that call's body. APIM's backend rewrite must drop unmatched query strings, as it does on the disposable operation. The anonymous challenge and tool listing stay unmarked.

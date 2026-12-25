@@ -22,6 +22,7 @@ from protected_login import sign_in, verify_subject
 from protected_stage import EDGE_CLIENT_STAGE, EDGE_IDENTITY_STAGE, EDGE_PROFILE, EDGE_TRANSPORT_STAGE, cloud_preflight, cost_check, outputs
 from receipt_signatures import bounded_file, unique_json
 from scenario import RUNS, az, checkpoint_once, command, digest, read, rg_scope, run_lock, utc
+from transport import PRIVATE_TOOL_LIST_TIMEOUT
 from transport_live import load_targets
 from verify_edge_lab import edge_binding
 
@@ -216,7 +217,8 @@ def main():
             token = verify_subject(caller, args.as_subject, encoded.decode("ascii").strip(), transport=True)
         else:
             token = sign_in(caller, args.as_subject, transport=True)
-        timeout = 5 * timing["timeout"] / 1000 + 40
+        stream_timeout = timing["timeout"] / 1000
+        timeout = 4 * stream_timeout + max(stream_timeout, PRIVATE_TOOL_LIST_TIMEOUT) + 40
         packet = {"run": args.run, "url": endpoint["url"], "listener_ipv4": edge["listener_ip"],
                   "apim_ipv4": edge["gateway_private_ip"], "public_certificate_pem": certificate["public_certificate_pem"],
                   "metadata_url": endpoint["metadata"], "transport_source": Path(__file__).with_name("transport.py").read_text(),

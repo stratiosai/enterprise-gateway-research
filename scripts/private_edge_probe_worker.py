@@ -13,6 +13,9 @@ from urllib.parse import urlsplit
 
 
 STREAM_FAILURES = {
+    "unauthenticated challenge failed before response headers": "challenge returned no headers",
+    "authorized tool list failed before response headers": "authorized tool list returned no headers",
+    "stream request failed before response headers": "stream request returned no headers",
     "expected unauthenticated Bearer resource metadata challenge": "Bearer challenge was missing",
     "Bearer challenge advertises a different resource metadata endpoint": "Bearer metadata URL differed",
     "expected HTTP 200 with a JSON response": "authorized JSON response was missing",

@@ -18,6 +18,7 @@ from uuid import UUID, uuid4
 VERSION = "2026-07-28"
 TOOL = "transport_probe"
 LIMIT = 65536
+PRIVATE_TOOL_LIST_TIMEOUT = 65
 
 
 class ProbeError(ValueError):
@@ -87,8 +88,16 @@ def post(parts, method, params, credential, timeout, *, mark_edge=False):
         deadline.start()
         try:
             path = marked_stream_path(parts.path, request_id) if mark_edge else parts.path
-            connection.request("POST", path, json.dumps(body), headers)
-            with connection.getresponse() as response:
+            try:
+                connection.request("POST", path, json.dumps(body), headers)
+                response = connection.getresponse()
+            except (OSError, http.client.HTTPException) as error:
+                if method == "tools/call":
+                    phase = "stream request"
+                else:
+                    phase = "authorized tool list" if credential else "unauthenticated challenge"
+                raise ProbeError(f"{phase} failed before response headers") from error
+            with response:
                 yield response, wire, request_id, started
         finally:
             deadline.cancel()
@@ -218,7 +227,10 @@ def verify(parts, credential, timeout, hold, first_max, gap_max, require_challen
                     "expected unauthenticated Bearer resource metadata challenge")
             require(expected_metadata is None or metadata[0] == expected_metadata,
                     "Bearer challenge advertises a different resource metadata endpoint")
-    with post(parts, "tools/list", {}, credential, timeout) as (response, _, request_id, _):
+    # The private lab's gateway has a 45-second backend forward timeout. Give
+    # its JSON readiness call time to record a gateway error without relaxing SSE.
+    list_timeout = max(timeout, PRIVATE_TOOL_LIST_TIMEOUT) if mark_edge else timeout
+    with post(parts, "tools/list", {}, credential, list_timeout) as (response, _, request_id, _):
         result = json_response(response, request_id)
         tools = result.get("tools")
         require(isinstance(tools, list) and len(tools) == 1 and tools[0].get("name") == TOOL
