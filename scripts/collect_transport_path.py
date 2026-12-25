@@ -337,7 +337,7 @@ def collect_preflight_canary(manifest, recaptured, probe, *, attempts, pause=tim
     caller = probe["preflight"][0]
     marker = caller["marker"]
     start, end = (timestamp(caller[key]) for key in ("started_utc", "finished_utc"))
-    require(caller["phase"] == "caller" and caller["status"] == 204 and re.fullmatch(r"[a-f0-9]{32}", marker)
+    require(caller["phase"] == "caller" and caller.get("status") == 204 and re.fullmatch(r"[a-f0-9]{32}", marker)
             and timedelta() < end - start <= timedelta(minutes=2) and timedelta() <= utc() - end <= timedelta(hours=4),
             "the signed caller phase has no recent successful canary")
     request_id = guid(caller["gateway_request_id"])

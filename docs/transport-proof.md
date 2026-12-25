@@ -167,6 +167,23 @@ The private receipts are in `.local/private-stream-identity-eg-d68a92950431/`.
 
 [Private streaming evidence diagram](../diagrams/milestones/M04.06-private-streaming-evidence.png)
 
+### Live signed caller isolation
+
+Run `eg-748903f3e925` used the same single-unit Standard v2 private service path. The configuration readback, outside 403 and private resource metadata passed. The signed `caller` preflight was the first request that needed Entra JWT validation. The Terraform policy returns 204 immediately after that check, before managed identity acquisition or any Container Apps request. The client received no HTTP response headers before its 20-second limit. The exact WAF marker joined to a 499 with a 20.015-second duration, the expected APIM private endpoint as the routed origin, and a rule match without a terminal block. The APIM query returned no matching GatewayLogs in the observed window. That isolates the first failing scenario to the signed caller path through APIM. The APIM policy step responsible for the timeout remains unconfirmed.
+
+The simultaneous Container Apps readback showed a provisioned, active revision with one replica, still `Activating`. Managed identity, origin health, signed JSON listing and both timed profiles remain open. The running APIM integration NSG allowed outbound TCP 443 to Key Vault and the private endpoint subnet and denied Internet egress. Test whether the gateway can reach the tenant OpenID configuration and signing keys under those effective rules. Compare the current rules with a narrowly scoped, approved Entra HTTPS egress allowance in the same lease. Keep the signed caller policy and WAF path identical for both observations, and preserve the original deny rule, rollback and negative controls. [Standard v2 outbound integration](https://learn.microsoft.com/en-us/azure/api-management/integrate-vnet-outbound) · [APIM JWT metadata configuration](https://learn.microsoft.com/en-us/azure/api-management/validate-jwt-policy) · [Azure network service tags](https://learn.microsoft.com/en-us/azure/virtual-network/service-tags-overview)
+
+Private receipts are in `.local/private-stream-identity-eg-748903f3e925/`.
+
+| Receipt | SHA-256 |
+| --- | --- |
+| `private-dependency-preflight.json` | `ca0d2719d7d5eb24ea9f7f9e10431a47b2dae504759fe27b32cd9429defb5b3c` |
+| `failed-caller-origin-binding.json` | `6b874a7f523af183ecf46eb7a04f291ea8438bb0bc8cb871c3a7fe55e589cfc8` |
+| `apim-outbound-rules.json` | `631d027a2c49f3c447f20652b3824971e71afff28eab2d33951ecace4c172b0c` |
+| `runtime-revision-readback.json` | `c4ddfee35d49590ac0dc8ac90d62344c8cfb133f75cd481e859ff13491eecf54` |
+
+### Private streaming join contract
+
 The direct Developer lab used unmarked calls. For the employee path, the probe adds a single `edge_stream` query parameter to each of the three read-only tool calls. The value is the same random JSON-RPC request ID used in that call's body. APIM's backend rewrite must drop unmatched query strings, as it does on the disposable operation. The anonymous challenge and tool listing stay unmarked.
 
 | Source | Exact join and policy checks |

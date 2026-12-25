@@ -37,6 +37,9 @@ class CollectorTest(TestCase):
                                   ([], "no matching")):
                 with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
                     collector.collect_preflight_canary(self.manifest, binding, probe, attempts=1, fetch=lambda *_: rows)
+            del probe["preflight"][0]["status"]
+            with self.assertRaisesRegex(ValueError, "no recent successful canary"):
+                collector.collect_preflight_canary(self.manifest, binding, probe, attempts=1, fetch=lambda *_: self.fail())
 
     def setUp(self):
         self.manifest = {"run": "eg-123456789abc", "subscription_id": str(uuid4()),
