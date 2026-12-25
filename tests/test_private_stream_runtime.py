@@ -10,6 +10,7 @@ from protected_stage import (
     stage_inputs, verify_stream_runtime_reservation,
 )
 from scenario import checkpoint_once, rg_scope, run_tags
+from recover_private_stream_teardown import teardown_target
 import verify_private_stream_runtime as readback
 
 
@@ -120,3 +121,35 @@ class PrivateStreamRuntimeTest(TestCase):
             with self.assertRaisesRegex(ValueError, "infrastructure group still exists"):
                 check_stream_managed_group_absent(self.manifest)
             az.assert_called_once_with(self.manifest, "group", "exists", "--name", f"rg-{self.manifest['run']}-stream-infra")
+
+    def test_delete_recovery_scopes_the_empty_vnet_and_rejects_remaining_dependencies(self):
+        env_props = self.resources[self.env]["properties"]
+        env_props["provisioningState"] = "ScheduledForDelete"
+        subnet = env_props["vnetConfiguration"]["infrastructureSubnetId"]
+        vnet = subnet.split("/subnets/")[0]
+        self.resources[vnet] = {"tags": run_tags(self.manifest), "properties": {
+            "subnets": [{"id": subnet, "properties": {}}], "virtualNetworkPeerings": [],
+        }}
+        resources = [{"type": "Microsoft.App/managedEnvironments"}, {"type": "Microsoft.Network/virtualNetworks"}]
+        managed_group_exists = False
+
+        def fetch(_manifest, *args):
+            if args[:2] == ("group", "exists"):
+                return managed_group_exists
+            if args[:2] == ("resource", "list"):
+                return resources
+            return self.resources[args[3]] | {"id": args[3]}
+
+        self.assertEqual(teardown_target(self.manifest, fetch=fetch)["vnet_id"], vnet)
+        subnets = self.resources[vnet]["properties"]["subnets"]
+        subnets[0]["properties"]["serviceAssociationLinks"] = [{"name": "managed runtime"}]
+        with self.assertRaisesRegex(ValueError, "must be empty"):
+            teardown_target(self.manifest, fetch=fetch)
+        subnets[0]["properties"].clear()
+        resources.append({"type": "Microsoft.App/containerApps"})
+        with self.assertRaisesRegex(ValueError, "active workload"):
+            teardown_target(self.manifest, fetch=fetch)
+        resources.pop()
+        managed_group_exists = True
+        with self.assertRaisesRegex(ValueError, "still removing"):
+            teardown_target(self.manifest, fetch=fetch)
