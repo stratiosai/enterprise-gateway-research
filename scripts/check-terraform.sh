@@ -11,6 +11,7 @@ roots=(
   infra/lab/network
   infra/lab/protected
   infra/lab/runtime
+  infra/lab/transport
   infra/modules/api-center
   infra/modules/api-center-portal-identity
   infra/modules/api-center-source

@@ -88,12 +88,13 @@ AGENT365_ROUTE_CREATES = CATALOG_ROUTE_CREATES | {
     "azapi_resource.agent365_control[0]", "azurerm_api_management_api_policy.agent365_control[0]",
 }
 TRANSPORT_STAGE = "transport"
+TRANSPORT_INSIGHTS_DIAGNOSTIC = "azurerm_api_management_api_diagnostic.transport[0]"
 TRANSPORT_CREATES = {
     "azuread_app_role_assignment.gateway", "azurerm_user_assigned_identity.pull",
     "azurerm_role_assignment.pull", "module.transport.azurerm_container_app.service",
     "azurerm_api_management_api.transport", "azurerm_api_management_api_operation.invoke",
     "azurerm_api_management_api_operation.metadata", "azurerm_api_management_api_operation_policy.invoke",
-    "azurerm_api_management_api_operation_policy.metadata", "azurerm_api_management_api_diagnostic.transport",
+    "azurerm_api_management_api_operation_policy.metadata", TRANSPORT_INSIGHTS_DIAGNOSTIC,
 }
 STAGES[TRANSPORT_STAGE] = "infra/lab/transport"
 CLOUD_PREREQUISITE[TRANSPORT_STAGE] = "runtime"
@@ -217,8 +218,9 @@ STAGES[EDGE_RUNTIME_STAGE] = STAGES[EDGE_STAGE]
 CLOUD_PREREQUISITE[EDGE_RUNTIME_STAGE] = EDGE_STAGE
 ROOT_FIELDS[EDGE_RUNTIME_STAGE] = {"image_publisher_id"}
 TYPES[EDGE_RUNTIME_STAGE] = REQUIRED_TYPES[EDGE_RUNTIME_STAGE] = {address.split(".")[0] for address in EDGE_RUNTIME_CREATES}
-EDGE_TRANSPORT_EXTRA = {
-    "azapi_resource.edge_logger[0]", "azurerm_monitor_diagnostic_setting.edge_transport[0]",
+EDGE_TRANSPORT_CREATES = TRANSPORT_CREATES - {TRANSPORT_INSIGHTS_DIAGNOSTIC} | {
+    "azapi_resource.edge_api_diagnostic[0]",
+    "azurerm_monitor_diagnostic_setting.edge_transport[0]",
 }
 STAGES[EDGE_IDENTITY_STAGE] = STAGES["identity"]
 CLOUD_PREREQUISITE[EDGE_IDENTITY_STAGE] = None
@@ -227,8 +229,8 @@ TYPES[EDGE_IDENTITY_STAGE], REQUIRED_TYPES[EDGE_IDENTITY_STAGE] = TYPES["identit
 STAGES[EDGE_TRANSPORT_STAGE] = STAGES[TRANSPORT_STAGE]
 CLOUD_PREREQUISITE[EDGE_TRANSPORT_STAGE] = EDGE_RUNTIME_STAGE
 ROOT_FIELDS[EDGE_TRANSPORT_STAGE] = set()
-TYPES[EDGE_TRANSPORT_STAGE] = REQUIRED_TYPES[EDGE_TRANSPORT_STAGE] = TYPES[TRANSPORT_STAGE] | {
-    address.split(".")[0] for address in EDGE_TRANSPORT_EXTRA
+TYPES[EDGE_TRANSPORT_STAGE] = REQUIRED_TYPES[EDGE_TRANSPORT_STAGE] = {
+    address.rsplit(".", 2)[-2] for address in EDGE_TRANSPORT_CREATES
 }
 EDGE_SUPPORT_CREATES = {
     "azurerm_key_vault.edge", "azurerm_user_assigned_identity.edge",
@@ -471,11 +473,6 @@ def review_transport_stage(address, attrs, parameters, manifest):
                     or env_values.get("TRANSPORT_RESOURCE_METADATA") !=
                     f"https://{private['listener_host']}/transport/oauth-protected-resource/mcp"):
                 raise ValueError("bind the app to the internal environment and the employee metadata URL")
-    if private and address == "azapi_resource.edge_logger[0]" and (
-        attrs["parent_id"].lower() != gateway or attrs["name"] != "azuremonitor"
-        or attrs["body"] != {"properties": {"loggerType": "azureMonitor", "isBuffered": True}}
-    ):
-        raise ValueError("the streaming logger must target Azure Monitor on the private gateway")
     if private and address == "azurerm_monitor_diagnostic_setting.edge_transport[0]" and (
         attrs["target_resource_id"].lower() != gateway
         or attrs["log_analytics_workspace_id"].lower() != private["workspace_id"].lower()
@@ -483,12 +480,18 @@ def review_transport_stage(address, attrs, parameters, manifest):
         or {item["category"] for item in attrs["enabled_log"]} != {"GatewayLogs"}
     ):
         raise ValueError("streaming gateway logs must use the approved resource-specific workspace")
-    if private and address == "azurerm_api_management_api_diagnostic.transport":
-        if (attrs["identifier"] != "azuremonitor" or attrs["sampling_percentage"] != 100
-                or attrs["log_client_ip"] is not False
-                or any(row["body_bytes"] or row.get("headers_to_log") for phase in (
-                    "frontend_request", "frontend_response", "backend_request", "backend_response",
-                ) for row in attrs[phase])):
+    if private and address == "azapi_resource.edge_api_diagnostic[0]":
+        message = {"headers": [], "body": {"bytes": 0}}
+        pipeline = {"request": message, "response": message}
+        properties = attrs["body"]["properties"]
+        logger = properties.get("loggerId", "")
+        expected = {"loggerId": logger, "sampling": {"samplingType": "fixed", "percentage": 100},
+                    "alwaysLog": "allErrors", "logClientIp": False, "verbosity": "information",
+                    "frontend": pipeline, "backend": pipeline}
+        if (attrs["type"] != "Microsoft.ApiManagement/service/apis/diagnostics@2024-05-01"
+                or attrs["name"] != "azuremonitor" or attrs["parent_id"].lower() != gateway + "/apis/transport"
+                or logger.lower() != gateway + "/loggers/azuremonitor"
+                or attrs["body"] != {"properties": expected}):
             raise ValueError("the private transport diagnostic must sample metadata only")
     if address == "azurerm_api_management_api.transport" and (
         attrs["name"] != "transport" or attrs["path"] != "transport" or attrs["revision"] != "1"
@@ -684,14 +687,14 @@ def review(plan, stage, manifest, parameters):
             "publish-gateway": {"Microsoft.ApiManagement/service/apis"},
             "federation-publish-gateway": {"Microsoft.ApiManagement/service/apis"},
             "network-foundation": {"Microsoft.Storage/storageAccounts/blobServices/containers"},
+            EDGE_TRANSPORT_STAGE: {"Microsoft.ApiManagement/service/apis/diagnostics"},
         }
         regionless_extension = (item["type"] == "azapi_resource" and attrs.get("location") is None
                                 and attrs.get("type", "").partition("@")[0] in regionless_types.get(stage, set()))
         inherited_transport_region = (stage in {TRANSPORT_STAGE, EDGE_TRANSPORT_STAGE} and item["address"] == "module.transport.azurerm_container_app.service"
                                       and attrs.get("location") is None and change.get("after_unknown", {}).get("location") is True)
-        private_logger = stage == EDGE_TRANSPORT_STAGE and item["address"] == "azapi_resource.edge_logger[0]"
         if ("location" in attrs and attrs["location"] != manifest["region"]
-                and not regionless_extension and not inherited_transport_region and not (private_logger and attrs["location"] is None)):
+                and not regionless_extension and not inherited_transport_region):
             raise ValueError("resource targets a different Azure region")
         if stage in {TRANSPORT_STAGE, EDGE_TRANSPORT_STAGE}:
             review_transport_stage(item["address"], attrs, parameters, manifest)
@@ -847,7 +850,7 @@ def review(plan, stage, manifest, parameters):
         raise ValueError("streaming runtime stage differs from the approved private foundation")
     if stage in {TRANSPORT_STAGE, EDGE_TRANSPORT_STAGE}:
         private = stage == EDGE_TRANSPORT_STAGE
-        expected = TRANSPORT_CREATES | EDGE_TRANSPORT_EXTRA if private else TRANSPORT_CREATES
+        expected = EDGE_TRANSPORT_CREATES if private else TRANSPORT_CREATES
         if set(added) != expected or bool(parameters.get("private_edge")) != private:
             raise ValueError("transport stage differs from the approved one-app route and identity resources")
     if stage == FOUNDATION_STAGE and set(added) != FOUNDATION_CREATES:
@@ -1401,7 +1404,8 @@ def review_removal(plan, manifest, stage, identity_ids, *, federation=False, tra
     if stage == "identity" and not applications <= application_names(manifest, federation=federation):
         raise ValueError("identity cleanup would remove a non-lab application")
     if stage in {TRANSPORT_STAGE, EDGE_TRANSPORT_STAGE}:
-        transport_addresses = TRANSPORT_CREATES | (EDGE_TRANSPORT_EXTRA if stage == EDGE_TRANSPORT_STAGE else set())
+        transport_addresses = (EDGE_TRANSPORT_CREATES if stage == EDGE_TRANSPORT_STAGE else
+                               TRANSPORT_CREATES | {"azurerm_api_management_api_diagnostic.transport"})
         if not {row["address"] for row in rows} <= transport_addresses:
             raise ValueError("transport cleanup refuses a resource outside the reviewed stage")
     if federation and stage == "detach" and not {row["address"] for row in rows} <= FEDERATION_CREATES[publish_gateway]:

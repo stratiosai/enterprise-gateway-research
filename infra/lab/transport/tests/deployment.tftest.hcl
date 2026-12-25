@@ -123,10 +123,10 @@ run "plans_a_single_developer_sse_fixture" {
       azurerm_role_assignment.pull.role_definition_name == "AcrPull" &&
       azuread_app_role_assignment.gateway.app_role_id == var.transport.gateway_role_id &&
       azuread_app_role_assignment.gateway.principal_object_id == data.azurerm_user_assigned_identity.gateway.principal_id &&
-      one(azurerm_api_management_api_diagnostic.transport.frontend_request).body_bytes == 0 &&
-      one(azurerm_api_management_api_diagnostic.transport.frontend_response).body_bytes == 0 &&
-      one(azurerm_api_management_api_diagnostic.transport.backend_request).body_bytes == 0 &&
-      one(azurerm_api_management_api_diagnostic.transport.backend_response).body_bytes == 0
+      one(azurerm_api_management_api_diagnostic.transport[0].frontend_request).body_bytes == 0 &&
+      one(azurerm_api_management_api_diagnostic.transport[0].frontend_response).body_bytes == 0 &&
+      one(azurerm_api_management_api_diagnostic.transport[0].backend_request).body_bytes == 0 &&
+      one(azurerm_api_management_api_diagnostic.transport[0].backend_response).body_bytes == 0
     )
     error_message = "Use the isolated pull identity and Gateway.Forward grant without body logging."
   }
@@ -167,6 +167,14 @@ run "plans_private_standard_v2_stream" {
       environment_id     = "/subscriptions/22222222-2222-4222-8222-222222222222/resourceGroups/rg-eg-123456789abc/providers/Microsoft.App/managedEnvironments/eg-123456789abc-stream-apps"
       environment_domain = "mock.eastus.azurecontainerapps.io"
       integration_id     = "/subscriptions/22222222-2222-4222-8222-222222222222/resourceGroups/rg-eg-123456789abc/providers/Microsoft.Network/virtualNetworks/eg-123456789abc-network/subnets/apim-integration"
+    }
+  }
+
+  override_data {
+    target = data.azapi_resource.edge_logger[0]
+    values = {
+      id     = "/subscriptions/22222222-2222-4222-8222-222222222222/resourceGroups/rg-eg-123456789abc/providers/Microsoft.ApiManagement/service/eg-123456789abc-network-apim/loggers/azuremonitor"
+      output = { properties = { loggerType = "azureMonitor" } }
     }
   }
 
@@ -218,7 +226,12 @@ run "plans_private_standard_v2_stream" {
       output.transport.url == "https://employee.lab.example/transport/mcp" &&
       strcontains(azurerm_api_management_api_operation_policy.metadata.xml_content, "https://employee.lab.example/transport/mcp") &&
       azurerm_api_management_api.transport.api_management_name == "eg-123456789abc-network-apim" &&
-      azurerm_api_management_api_diagnostic.transport.identifier == "azuremonitor" &&
+      length(azurerm_api_management_api_diagnostic.transport) == 0 &&
+      one(azapi_resource.edge_api_diagnostic).name == "azuremonitor" &&
+      one(azapi_resource.edge_api_diagnostic).body.properties.loggerId == data.azapi_resource.edge_logger[0].id &&
+      !contains(keys(one(azapi_resource.edge_api_diagnostic).body.properties), "operationNameFormat") &&
+      one(azapi_resource.edge_api_diagnostic).body.properties.sampling.percentage == 100 &&
+      one(azapi_resource.edge_api_diagnostic).body.properties.frontend.request.body.bytes == 0 &&
       one(azurerm_monitor_diagnostic_setting.edge_transport).log_analytics_workspace_id == var.private_edge.workspace_id &&
       one(one(azurerm_monitor_diagnostic_setting.edge_transport).enabled_log).category == "GatewayLogs"
     )
