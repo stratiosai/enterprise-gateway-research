@@ -74,15 +74,3 @@ data "azapi_resource" "edge_logger" {
     }
   }
 }
-
-resource "azurerm_monitor_diagnostic_setting" "edge_transport" {
-  count                          = local.private ? 1 : 0
-  name                           = "employee-stream-gateway"
-  target_resource_id             = data.azapi_resource.gateway.id
-  log_analytics_workspace_id     = try(var.private_edge.workspace_id, null)
-  log_analytics_destination_type = "Dedicated"
-
-  enabled_log {
-    category = "GatewayLogs"
-  }
-}

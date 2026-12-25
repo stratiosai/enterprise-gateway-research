@@ -234,9 +234,7 @@ run "plans_private_standard_v2_stream" {
       one(azapi_resource.edge_api_diagnostic).body.properties.loggerId == data.azapi_resource.edge_logger[0].id &&
       !contains(keys(one(azapi_resource.edge_api_diagnostic).body.properties), "operationNameFormat") &&
       one(azapi_resource.edge_api_diagnostic).body.properties.sampling.percentage == 100 &&
-      one(azapi_resource.edge_api_diagnostic).body.properties.frontend.request.body.bytes == 0 &&
-      one(azurerm_monitor_diagnostic_setting.edge_transport).log_analytics_workspace_id == var.private_edge.workspace_id &&
-      one(one(azurerm_monitor_diagnostic_setting.edge_transport).enabled_log).category == "GatewayLogs"
+      one(azapi_resource.edge_api_diagnostic).body.properties.frontend.request.body.bytes == 0
     )
     error_message = "Bind consumer metadata to the employee listener and record metadata-only GatewayLogs in the reviewed workspace."
   }

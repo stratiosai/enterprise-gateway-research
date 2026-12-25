@@ -20,6 +20,18 @@ locals {
   edge_ip   = cidrhost(local.edge_cidr, -2)
 }
 
+resource "azurerm_monitor_diagnostic_setting" "employee_apim" {
+  count                          = var.employee_edge == null ? 0 : 1
+  name                           = "employee-stream-gateway"
+  target_resource_id             = azapi_resource.gateway.id
+  log_analytics_workspace_id     = try(var.employee_edge.workspace_id, null)
+  log_analytics_destination_type = "Dedicated"
+
+  enabled_log {
+    category = "GatewayLogs"
+  }
+}
+
 resource "azurerm_subnet" "edge" {
   count                = var.edge_perimeter ? 1 : 0
   name                 = "employee-edge"

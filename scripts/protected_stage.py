@@ -171,6 +171,7 @@ EDGE_STAGE_CREATES = {
     "module.employee_edge[0].azurerm_application_gateway.employee",
     "module.employee_edge[0].azurerm_web_application_firewall_policy.employee",
     "module.employee_edge[0].azurerm_monitor_diagnostic_setting.employee",
+    "azurerm_monitor_diagnostic_setting.employee_apim[0]",
 }
 DEFAULT_NETWORK_VM = "Standard_B2ats_v2"
 ALTERNATE_NETWORK_VM = "Standard_D2ls_v6"
@@ -207,7 +208,7 @@ for name, (prior, fields, addresses) in NETWORK_STAGES.items():
 STAGES[EDGE_STAGE] = STAGES["network-foundation"]
 CLOUD_PREREQUISITE[EDGE_STAGE] = "network-publish-probe"
 ROOT_FIELDS[EDGE_STAGE] = {"hostname", "certificate_secret_id", "identity_id", "workspace_id"}
-TYPES[EDGE_STAGE] = REQUIRED_TYPES[EDGE_STAGE] = {address.split(".")[2] for address in EDGE_STAGE_CREATES}
+TYPES[EDGE_STAGE] = REQUIRED_TYPES[EDGE_STAGE] = {address.rsplit(".", 2)[-2] for address in EDGE_STAGE_CREATES}
 EDGE_RUNTIME_CREATES = {
     "azurerm_subnet.stream_runtime[0]", "azurerm_container_app_environment.stream_runtime[0]",
     "azurerm_private_dns_zone.stream_runtime[0]", "azurerm_private_dns_zone_virtual_network_link.stream_runtime[0]",
@@ -220,8 +221,8 @@ ROOT_FIELDS[EDGE_RUNTIME_STAGE] = {"image_publisher_id"}
 TYPES[EDGE_RUNTIME_STAGE] = REQUIRED_TYPES[EDGE_RUNTIME_STAGE] = {address.split(".")[0] for address in EDGE_RUNTIME_CREATES}
 EDGE_TRANSPORT_CREATES = TRANSPORT_CREATES - {TRANSPORT_INSIGHTS_DIAGNOSTIC} | {
     "azapi_resource.edge_api_diagnostic[0]",
-    "azurerm_monitor_diagnostic_setting.edge_transport[0]",
 }
+LEGACY_TRANSPORT_LOGS = "azurerm_monitor_diagnostic_setting.edge_transport[0]"
 STAGES[EDGE_IDENTITY_STAGE] = STAGES["identity"]
 CLOUD_PREREQUISITE[EDGE_IDENTITY_STAGE] = None
 ROOT_FIELDS[EDGE_IDENTITY_STAGE] = {"subjects"}
@@ -229,9 +230,10 @@ TYPES[EDGE_IDENTITY_STAGE], REQUIRED_TYPES[EDGE_IDENTITY_STAGE] = TYPES["identit
 STAGES[EDGE_TRANSPORT_STAGE] = STAGES[TRANSPORT_STAGE]
 CLOUD_PREREQUISITE[EDGE_TRANSPORT_STAGE] = EDGE_RUNTIME_STAGE
 ROOT_FIELDS[EDGE_TRANSPORT_STAGE] = set()
-TYPES[EDGE_TRANSPORT_STAGE] = REQUIRED_TYPES[EDGE_TRANSPORT_STAGE] = {
+REQUIRED_TYPES[EDGE_TRANSPORT_STAGE] = {
     address.rsplit(".", 2)[-2] for address in EDGE_TRANSPORT_CREATES
 }
+TYPES[EDGE_TRANSPORT_STAGE] = REQUIRED_TYPES[EDGE_TRANSPORT_STAGE] | {"azurerm_monitor_diagnostic_setting"}
 EDGE_SUPPORT_CREATES = {
     "azurerm_key_vault.edge", "azurerm_user_assigned_identity.edge",
     "azurerm_log_analytics_workspace.edge", "azurerm_role_assignment.issue", "azurerm_role_assignment.read",
@@ -473,13 +475,8 @@ def review_transport_stage(address, attrs, parameters, manifest):
                     or env_values.get("TRANSPORT_RESOURCE_METADATA") !=
                     f"https://{private['listener_host']}/transport/oauth-protected-resource/mcp"):
                 raise ValueError("bind the app to the internal environment and the employee metadata URL")
-    if private and address == "azurerm_monitor_diagnostic_setting.edge_transport[0]" and (
-        attrs["target_resource_id"].lower() != gateway
-        or attrs["log_analytics_workspace_id"].lower() != private["workspace_id"].lower()
-        or attrs["log_analytics_destination_type"] != "Dedicated"
-        or {item["category"] for item in attrs["enabled_log"]} != {"GatewayLogs"}
-    ):
-        raise ValueError("streaming gateway logs must use the approved resource-specific workspace")
+    if private and address == LEGACY_TRANSPORT_LOGS:
+        review_private_gateway_logs(attrs, gateway, private["workspace_id"])
     if private and address == "azapi_resource.edge_api_diagnostic[0]":
         message = {"headers": [], "body": {"bytes": 0}}
         pipeline = {"request": message, "response": message}
@@ -749,7 +746,11 @@ def review(plan, stage, manifest, parameters):
         if stage == EDGE_RUNTIME_STAGE:
             review_edge_stream_runtime(item["address"], attrs, manifest, parameters)
         if stage == EDGE_STAGE:
-            review_employee_edge(item["type"], attrs, parameters, manifest["run"])
+            if item["address"] == "azurerm_monitor_diagnostic_setting.employee_apim[0]":
+                gateway = rg_scope(manifest) + f"/providers/Microsoft.ApiManagement/service/{manifest['run']}-network-apim"
+                review_private_gateway_logs(attrs, gateway, parameters["employee_edge"]["workspace_id"])
+            else:
+                review_employee_edge(item["type"], attrs, parameters, manifest["run"])
         if stage == "network-client":
             runner_size = network_vm_size(parameters["runner"])
             if item["type"] == "azurerm_linux_virtual_machine" and (
@@ -844,13 +845,21 @@ def review(plan, stage, manifest, parameters):
             "azurerm_user_assigned_identity.edge.principal_id", "azurerm_user_assigned_identity.edge",
         }:
             raise ValueError("secret retrieval must bind the new edge identity")
-    if stage == EDGE_STAGE and set(added) != EDGE_STAGE_CREATES:
-        raise ValueError("employee edge stage differs from the three approved resources")
+    if stage == EDGE_STAGE:
+        early_logs = "azurerm_monitor_diagnostic_setting.employee_apim"
+        configured = plan.get("configuration", {}).get("root_module", {}).get("resources", [])
+        expected = EDGE_STAGE_CREATES
+        if not any(row["address"] == early_logs for row in configured):
+            expected = expected - {early_logs + "[0]"}
+        if set(added) != expected:
+            raise ValueError("employee edge stage differs from the approved edge and gateway diagnostic resources")
     if stage == EDGE_RUNTIME_STAGE and set(added) != EDGE_RUNTIME_CREATES:
         raise ValueError("streaming runtime stage differs from the approved private foundation")
     if stage in {TRANSPORT_STAGE, EDGE_TRANSPORT_STAGE}:
         private = stage == EDGE_TRANSPORT_STAGE
         expected = EDGE_TRANSPORT_CREATES if private else TRANSPORT_CREATES
+        if private and LEGACY_TRANSPORT_LOGS in added:
+            expected |= {LEGACY_TRANSPORT_LOGS}
         if set(added) != expected or bool(parameters.get("private_edge")) != private:
             raise ValueError("transport stage differs from the approved one-app route and identity resources")
     if stage == FOUNDATION_STAGE and set(added) != FOUNDATION_CREATES:
@@ -906,6 +915,15 @@ def network_profile_for_stage(directory, stage):
     if profile not in {NETWORK_PROFILE, EDGE_PROFILE}:
         raise ValueError("network stages require an approved network cost reservation")
     return profile
+
+
+def review_private_gateway_logs(attrs, gateway, workspace):
+    if (attrs["target_resource_id"].lower() != gateway.lower()
+            or attrs["log_analytics_workspace_id"].lower() != workspace.lower()
+            or attrs["log_analytics_destination_type"] != "Dedicated"
+            or attrs.get("enabled_metric")
+            or {item["category"] for item in attrs["enabled_log"]} != {"GatewayLogs"}):
+        raise ValueError("streaming gateway logs must use the approved resource-specific workspace")
 
 
 def review_employee_edge(kind, attrs, parameters, run):
@@ -1404,7 +1422,7 @@ def review_removal(plan, manifest, stage, identity_ids, *, federation=False, tra
     if stage == "identity" and not applications <= application_names(manifest, federation=federation):
         raise ValueError("identity cleanup would remove a non-lab application")
     if stage in {TRANSPORT_STAGE, EDGE_TRANSPORT_STAGE}:
-        transport_addresses = (EDGE_TRANSPORT_CREATES if stage == EDGE_TRANSPORT_STAGE else
+        transport_addresses = (EDGE_TRANSPORT_CREATES | {LEGACY_TRANSPORT_LOGS} if stage == EDGE_TRANSPORT_STAGE else
                                TRANSPORT_CREATES | {"azurerm_api_management_api_diagnostic.transport"})
         if not {row["address"] for row in rows} <= transport_addresses:
             raise ValueError("transport cleanup refuses a resource outside the reviewed stage")

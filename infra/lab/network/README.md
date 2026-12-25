@@ -198,6 +198,8 @@ python3 scripts/transport_live.py --run "$RUN" --private-edge --identity-only \
 
 After applying the network foundation, closing public APIM access, applying the employee edge and runtime, and pushing the reviewed image, plan and apply the route. The stage reads the original receipts and the current ARM resources at plan and apply. It rejects changes to the private runtime, workspace, APIM integration subnet or image binding.
 
+The employee edge stage enables resource-specific APIM GatewayLogs in the approved workspace while WAF is provisioning. The later stream publication adds the per-API metadata-only diagnostic. App runtime and runner provisioning give Azure Monitor time to begin ingesting gateway records before the signed canary. [Azure Monitor diagnostic startup latency](https://learn.microsoft.com/en-us/azure/azure-monitor/data-collection/diagnostic-settings#expected-latency-after-creating-a-diagnostic-setting)
+
 ```bash
 python3 scripts/protected_stage.py plan --run "$RUN" --stage network-stream-publish
 python3 scripts/protected_stage.py apply --run "$RUN" --stage network-stream-publish \

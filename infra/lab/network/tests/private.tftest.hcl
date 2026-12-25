@@ -86,6 +86,12 @@ run "edge_foundation_isolates_private_endpoint_ingress" {
 run "employee_edge_attaches_to_closed_gateway" {
   command = plan
 
+  override_resource {
+    override_during = plan
+    target          = azapi_resource.gateway
+    values          = { id = "/subscriptions/cccccccc-cccc-cccc-cccc-cccccccccccc/resourceGroups/rg-eg-123456789abc/providers/Microsoft.ApiManagement/service/eg-123456789abc-network-apim" }
+  }
+
   variables {
     edge_perimeter = true
     private_only   = true
@@ -101,6 +107,10 @@ run "employee_edge_attaches_to_closed_gateway" {
   assert {
     condition = (
       length(module.employee_edge) == 1 &&
+      one(azurerm_monitor_diagnostic_setting.employee_apim).name == "employee-stream-gateway" &&
+      one(azurerm_monitor_diagnostic_setting.employee_apim).target_resource_id == azapi_resource.gateway.id &&
+      one(azurerm_monitor_diagnostic_setting.employee_apim).log_analytics_workspace_id == var.employee_edge.workspace_id &&
+      one(one(azurerm_monitor_diagnostic_setting.employee_apim).enabled_log).category == "GatewayLogs" &&
       length(data.azapi_resource.closed_gateway) == 1 &&
       length(data.azapi_resource.approved_endpoint) == 2 &&
       output.employee_edge_proof.listener_ip == "10.84.25.126" &&
