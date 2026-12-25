@@ -62,14 +62,14 @@ resource "azurerm_api_management_api_policy" "probe" {
       <inbound>
         <choose>
           <when condition="@(System.Text.RegularExpressions.Regex.IsMatch(context.Request.Url.Query.GetValueOrDefault(&quot;edge_proof&quot;, &quot;&quot;), &quot;^[a-f0-9]{32}$&quot;))">
-            <set-variable name="edgeForwardingMatches" value="@{
+            <set-variable name="edgeForwardingChecks" value="@{
               var headers = context.Request.Headers;
               var peer = headers.GetValueOrDefault(&quot;x-edge-proof-expected-peer&quot;, &quot;&quot;);
               var host = headers.GetValueOrDefault(&quot;x-edge-proof-expected-host&quot;, &quot;&quot;);
-              return peer.Length > 0 &amp;&amp; host.Length > 0
-                &amp;&amp; headers.GetValueOrDefault(&quot;X-Forwarded-For&quot;, &quot;&quot;) == peer
-                &amp;&amp; headers.GetValueOrDefault(&quot;X-Forwarded-Host&quot;, &quot;&quot;) == host
-                &amp;&amp; headers.GetValueOrDefault(&quot;X-Forwarded-Proto&quot;, &quot;&quot;) == &quot;https&quot;;
+              var peerMatches = peer.Length > 0 &amp;&amp; headers.GetValueOrDefault(&quot;X-Forwarded-For&quot;, &quot;&quot;) == peer;
+              var hostMatches = host.Length > 0 &amp;&amp; headers.GetValueOrDefault(&quot;X-Forwarded-Host&quot;, &quot;&quot;) == host;
+              var protocolMatches = headers.GetValueOrDefault(&quot;X-Forwarded-Proto&quot;, &quot;&quot;) == &quot;https&quot;;
+              return (peerMatches ? &quot;1&quot; : &quot;0&quot;) + (hostMatches ? &quot;1&quot; : &quot;0&quot;) + (protocolMatches ? &quot;1&quot; : &quot;0&quot;);
             }" />
           </when>
         </choose>
@@ -87,8 +87,16 @@ resource "azurerm_api_management_api_policy" "probe" {
         <set-header name="Cache-Control" exists-action="override"><value>no-store</value></set-header>
         <set-header name="x-network-proof-request" exists-action="override"><value>@(context.RequestId.ToString())</value></set-header>
         <set-header name="x-network-proof-forwarding" exists-action="delete" />
+        <set-header name="x-network-proof-forwarding-checks" exists-action="delete" />
         <choose>
-          <when condition="@(context.Variables.ContainsKey(&quot;edgeForwardingMatches&quot;) &amp;&amp; (bool)context.Variables[&quot;edgeForwardingMatches&quot;])">
+          <when condition="@(context.Variables.ContainsKey(&quot;edgeForwardingChecks&quot;))">
+            <set-header name="x-network-proof-forwarding-checks" exists-action="override">
+              <value>@((string)context.Variables[&quot;edgeForwardingChecks&quot;])</value>
+            </set-header>
+          </when>
+        </choose>
+        <choose>
+          <when condition="@(context.Variables.ContainsKey(&quot;edgeForwardingChecks&quot;) &amp;&amp; (string)context.Variables[&quot;edgeForwardingChecks&quot;] == &quot;111&quot;)">
             <set-header name="x-network-proof-forwarding" exists-action="override"><value>matched</value></set-header>
           </when>
         </choose>

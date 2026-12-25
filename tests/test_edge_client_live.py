@@ -3,7 +3,7 @@ from unittest.mock import MagicMock, patch
 from urllib.parse import urlsplit
 from uuid import uuid4
 
-from edge_client_live import trusted_host_key
+from edge_client_live import read_serial_log, trusted_host_key
 from private_edge_probe_worker import perimeter, probe
 
 
@@ -17,6 +17,23 @@ class PrivateEdgeClientTest(unittest.TestCase):
             trusted_host_key(matched + f"LABHOSTKEY {run} ssh-ed25519 AAAAOTHER\n", run)
         with self.assertRaisesRegex(ValueError, "one stable SSH host key"):
             trusted_host_key(matched, "eg-deadbeef1234")
+
+    @patch("edge_client_live.requests.get")
+    def test_accepts_ascii_marker_in_an_azure_serial_log_with_invalid_utf8(self, get):
+        run = "eg-123456789abc"
+        uri = "https://managed-boot.z28.blob.storage.azure.net/log/vm.serialconsole.log?sig=fixture"
+        response = get.return_value.__enter__.return_value
+        response.status_code = 200
+        response.iter_content.return_value = [
+            b"console startup \xe2\n",
+            f"LABHOSTKEY {run} ssh-ed25519 AAAAKEY fixture\r\n".encode(),
+        ]
+        self.assertEqual(trusted_host_key(read_serial_log(uri), run), "ssh-ed25519 AAAAKEY")
+        self.assertFalse(get.call_args.kwargs["allow_redirects"])
+        get.reset_mock()
+        with self.assertRaisesRegex(ValueError, "unexpected serial diagnostics URL"):
+            read_serial_log("https://other.example/vm.serialconsole.log?sig=fixture")
+        get.assert_not_called()
 
     def test_rejects_resolver_substitution_and_direct_apim_access(self):
         packet = {"url": "https://employee.test/transport/mcp", "listener_ipv4": "10.40.1.4", "apim_ipv4": "10.40.2.4"}
@@ -60,3 +77,17 @@ class PrivateEdgeClientTest(unittest.TestCase):
         self.assertNotIn("X-Forwarded-For", requests[0])
         self.assertIn("X-Forwarded-For", requests[1])
         self.assertEqual(requests[2], {"x-enterprise-edge-proof": "deny-synthetic"})
+
+    def test_forwarding_mismatch_reports_only_the_three_comparison_bits(self):
+        target = urlsplit("https://employee.test")
+        connect = MagicMock()
+        response = connect.return_value.getresponse.return_value.__enter__.return_value
+        response.status = 200
+        response.read.return_value = b"synthetic"
+        packet = {"client_ipv4": "10.40.1.5", "path": "/network-proof/probe"}
+        response.headers = {"x-network-proof-forwarding-checks": "101"}
+        with self.assertRaisesRegex(ValueError, "^forwarding checks 101$"):
+            perimeter(packet, target, connect)
+        response.headers = {"x-network-proof-forwarding-checks": "unapproved content"}
+        with self.assertRaisesRegex(ValueError, "^forwarding or synthetic read$"):
+            perimeter(packet, target, connect)

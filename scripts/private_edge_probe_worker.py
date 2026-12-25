@@ -2,6 +2,7 @@
 
 import http.client
 import json
+import re
 import socket
 import ssl
 import sys
@@ -77,7 +78,12 @@ def perimeter(packet, target, connect):
 
     def check_read(headers):
         marker, status, response, body = request(headers)
-        if status != 200 or b"<!DOCTYPE" in body.upper() or response.get("x-network-proof-forwarding") != "matched":
+        if status != 200 or b"<!DOCTYPE" in body.upper():
+            raise ValueError("forwarding or synthetic read")
+        if response.get("x-network-proof-forwarding") != "matched":
+            checks = response.get("x-network-proof-forwarding-checks", "")
+            if re.fullmatch(r"[01]{3}", checks):
+                raise ValueError(f"forwarding checks {checks}")
             raise ValueError("forwarding or synthetic read")
         root = ElementTree.fromstring(body)
         blobs = root.find("Blobs")
@@ -90,7 +96,8 @@ def perimeter(packet, target, connect):
     synthetic = check_read(expected | {"X-Forwarded-For": "192.0.2.99", "X-Forwarded-Host": "synthetic.invalid",
                                          "X-Forwarded-Proto": "http"})
     blocked, status, response, _ = request({"x-enterprise-edge-proof": "deny-synthetic"})
-    if status != 403 or "x-network-proof-request" in response or "x-network-proof-forwarding" in response:
+    if status != 403 or any(header in response for header in ("x-network-proof-request",
+                             "x-network-proof-forwarding", "x-network-proof-forwarding-checks")):
         raise ValueError("WAF deny did not stop the request")
     return clean | {"run": packet["run"], "block_marker": blocked, "block_status": status,
                     "listener_dns": packet["listener_ipv4"], "direct_apim_timeout": True,
@@ -108,5 +115,7 @@ if __name__ == "__main__":
         safe = {"employee DNS", "private APIM bypass", "listener scope", "protected resource metadata",
                 "protected resource metadata binding", "large probe response", "forwarding or synthetic read",
                 "synthetic private container", "WAF deny did not stop the request", "probe packet exceeds limit"}
-        details = str(error) if isinstance(error, ValueError) and str(error) in safe else type(error).__name__
+        text = str(error)
+        known = text in safe or re.fullmatch(r"forwarding checks [01]{3}", text)
+        details = text if isinstance(error, ValueError) and known else type(error).__name__
         sys.exit(f"Isolated employee probe failed ({details})")

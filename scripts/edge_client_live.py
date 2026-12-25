@@ -9,15 +9,19 @@ import re
 import shlex
 import socket
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
 import time
+from urllib.parse import urlsplit
+
+import requests
 
 from collect_transport_path import private_binding
 from lab_cost import timestamp
-from protected_login import sign_in
+from protected_login import sign_in, verify_subject
 from protected_stage import EDGE_CLIENT_STAGE, EDGE_IDENTITY_STAGE, EDGE_PROFILE, EDGE_TRANSPORT_STAGE, cloud_preflight, cost_check, outputs
 from receipt_signatures import bounded_file, unique_json
-from scenario import RUNS, az, checkpoint_once, digest, read, rg_scope, run_lock, utc
+from scenario import RUNS, az, checkpoint_once, command, digest, read, rg_scope, run_lock, utc
 from transport_live import load_targets
 from verify_edge_lab import edge_binding
 
@@ -29,18 +33,40 @@ def trusted_host_key(serial_log, run):
     return keys[0]
 
 
+def read_serial_log(uri):
+    target = urlsplit(uri)
+    storage_host = r"[a-z0-9][a-z0-9-]{0,62}\.(?:blob\.core\.windows\.net|z[0-9]+\.blob\.storage\.azure\.net)"
+    if (target.scheme != "https" or not re.fullmatch(storage_host, target.hostname or "")
+            or target.username is not None or target.password is not None or target.port not in (None, 443) or target.fragment
+            or not target.path.endswith(".serialconsole.log") or not target.query):
+        raise ValueError("unexpected serial diagnostics URL")
+    limit = 4 * 1024 * 1024
+    data = bytearray()
+    with requests.get(uri, headers={"Accept-Encoding": "identity"}, stream=True,
+                      allow_redirects=False, timeout=(5, 10)) as response:
+        if response.status_code != 200:
+            raise ValueError("serial diagnostics are unavailable")
+        for chunk in response.iter_content(chunk_size=65536):
+            data.extend(chunk)
+            if len(data) > limit:
+                raise ValueError("serial diagnostics exceed the approved read limit")
+    # The boot console may contain truncated UTF-8. The host-key marker is ASCII.
+    return data.decode("ascii", errors="replace")
+
+
 def ssh_host_key(manifest, name):
-    command = ["az", "vm", "boot-diagnostics", "get-boot-log", "--name", name,
-               "--resource-group", "rg-" + manifest["run"], "--subscription", manifest["subscription_id"],
-               "--only-show-errors"]
+    vm_id = f"{rg_scope(manifest)}/providers/Microsoft.Compute/virtualMachines/{name}"
+    endpoint = ("https://management.azure.com" + vm_id + "/retrieveBootDiagnosticsData"
+                "?api-version=2025-11-01&sasUriExpirationTimeInMinutes=5")
     deadline = time.monotonic() + 90
     while time.monotonic() < deadline:
-        result = subprocess.run(command, capture_output=True, text=True, timeout=30)
-        if result.returncode == 0:
-            try:
-                return trusted_host_key(result.stdout, manifest["run"])
-            except ValueError:
-                pass
+        try:
+            diagnostics = json.loads(command("az", "rest", "--method", "post", "--url", endpoint,
+                                             "--subscription", manifest["subscription_id"],
+                                             "--only-show-errors", "-o", "json", timeout=15))
+            return trusted_host_key(read_serial_log(diagnostics["serialConsoleLogBlobUri"]), manifest["run"])
+        except (KeyError, ValueError, OSError, requests.RequestException, subprocess.TimeoutExpired):
+            pass
         time.sleep(5)
     raise ValueError("the approved VM did not publish its SSH host key")
 
@@ -115,6 +141,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run", required=True)
     parser.add_argument("--as-subject", choices=("A", "B"))
+    parser.add_argument("--token-from-stdin", action="store_true", help="Read one delegated token from a private controller pipe")
     parser.add_argument("--timing-targets", type=Path)
     parser.add_argument("--perimeter-snapshot", type=Path)
     for option in ("certificate", "ssh-key", "out"):
@@ -124,6 +151,8 @@ def main():
         parser.error("use a bound run alias")
     if args.perimeter_snapshot is None and not (args.as_subject and args.timing_targets):
         parser.error("provide a perimeter snapshot or the subject and reviewed streaming timing targets")
+    if args.token_from_stdin and args.perimeter_snapshot is not None:
+        parser.error("the perimeter control has no delegated token")
     directory = RUNS / args.run
     try:
         timing = load_targets(args.timing_targets) if args.perimeter_snapshot is None else None
@@ -176,9 +205,17 @@ def main():
                 raise ValueError("employee certificate, resource metadata or route differs from the deployed listener")
 
         host_key = ssh_host_key(manifest, args.run + "-employee-client")
-        token = sign_in({"tenant_id": manifest["tenant_id"], "subject": args.as_subject,
-                         "transport_app_id": identity["app_id"], "public_client_id": identity["public_client"],
-                         "subjects": subjects}, args.as_subject, transport=True)
+        caller = {"tenant_id": manifest["tenant_id"], "transport_app_id": identity["app_id"],
+                  "public_client_id": identity["public_client"], "subjects": subjects}
+        if args.token_from_stdin:
+            if sys.stdin.isatty():
+                raise ValueError("pipe the token from the approved controller")
+            encoded = sys.stdin.buffer.read(32769)
+            if len(encoded) > 32768:
+                raise ValueError("delegated token exceeds its allowed size")
+            token = verify_subject(caller, args.as_subject, encoded.decode("ascii").strip(), transport=True)
+        else:
+            token = sign_in(caller, args.as_subject, transport=True)
         timeout = 5 * timing["timeout"] / 1000 + 40
         packet = {"run": args.run, "url": endpoint["url"], "listener_ipv4": edge["listener_ip"],
                   "apim_ipv4": edge["gateway_private_ip"], "public_certificate_pem": certificate["public_certificate_pem"],

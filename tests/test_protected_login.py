@@ -32,6 +32,22 @@ class ProtectedLoginTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "did not match"):
             protected_login.sign_in(self.config, "B", client_factory=factory)
 
+    @patch("protected_login.DelegatedTokens")
+    def test_preflight_token_is_revalidated_for_transport_and_exact_subject(self, validator):
+        config = {**self.config, "transport_app_id": self.config["records_app_id"]}
+        validator.return_value.verify.return_value = (config["subjects"]["A"], "delegated-test")
+        self.assertEqual(
+            protected_login.verify_subject(config, "A", "delegated-test", transport=True),
+            "delegated-test",
+        )
+        validator.assert_called_once_with(
+            config["tenant_id"], config["transport_app_id"], config["public_client_id"],
+            "Transport.Probe", role="Lab.Caller",
+        )
+        validator.return_value.verify.assert_called_once_with("Bearer delegated-test")
+        with self.assertRaisesRegex(ValueError, "did not match"):
+            protected_login.verify_subject(config, "B", "delegated-test", transport=True)
+
     def test_failed_interactive_sign_in_does_not_return_token(self):
         factory = Mock()
         factory.return_value.acquire_token_interactive.return_value = {"error": "interaction_required"}
