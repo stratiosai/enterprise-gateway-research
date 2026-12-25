@@ -4,10 +4,15 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 
 from edge_client_live import read_serial_log, trusted_host_key
-from private_edge_probe_worker import perimeter, probe
+from private_edge_probe_worker import failure_detail, perimeter, probe
 
 
 class PrivateEdgeClientTest(unittest.TestCase):
+    def test_stream_failure_reports_a_fixed_label_and_hides_arbitrary_details(self):
+        self.assertEqual(failure_detail(ValueError("expected HTTP 200 with an SSE response")),
+                         "successful SSE response was missing")
+        self.assertEqual(failure_detail(ValueError("payload with unapproved detail")), "ValueError")
+
     def test_binds_boot_host_key_to_the_run(self):
         run = "eg-123456789abc"
         key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAoY"

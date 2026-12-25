@@ -12,6 +12,35 @@ from types import ModuleType
 from urllib.parse import urlsplit
 
 
+STREAM_FAILURES = {
+    "expected unauthenticated Bearer resource metadata challenge": "Bearer challenge was missing",
+    "Bearer challenge advertises a different resource metadata endpoint": "Bearer metadata URL differed",
+    "expected HTTP 200 with a JSON response": "authorized JSON response was missing",
+    "missing successful JSON-RPC response for request": "JSON RPC result was missing",
+    "expected an isolated route exposing only the synthetic read-only probe": "synthetic tool listing differed",
+    "expected one APIM request ID on the SSE response": "stream gateway request ID was missing",
+    "expected HTTP 200 with an SSE response": "successful SSE response was missing",
+    "expected unencoded SSE response": "stream response was encoded",
+    "first progress missed latency target": "first progress exceeded the latency target",
+    "events arrived too close together to prove incremental forwarding": "stream events arrived together",
+    "stream exceeded maximum idle gap": "stream exceeded the idle gap",
+    "SSE ended without a correlated tool result": "correlated stream result was missing",
+}
+
+
+def failure_detail(error):
+    safe = {"employee DNS", "private APIM bypass", "listener scope", "protected resource metadata",
+            "protected resource metadata binding", "large probe response", "forwarding or synthetic read",
+            "synthetic private container", "WAF deny did not stop the request", "probe packet exceeds limit"}
+    text = str(error)
+    if isinstance(error, ValueError):
+        if text in safe or re.fullmatch(r"forwarding checks [01]{3}", text):
+            return text
+        if text in STREAM_FAILURES:
+            return STREAM_FAILURES[text]
+    return type(error).__name__
+
+
 def probe(packet):
     target = urlsplit(packet["url"])
     resolved = {row[4][0] for row in socket.getaddrinfo(target.hostname, 443, socket.AF_INET, socket.SOCK_STREAM)}
@@ -112,10 +141,4 @@ if __name__ == "__main__":
         print(json.dumps(probe(json.loads(raw))))
     except Exception as error:
         # Never print exception arguments, command input or HTTP payloads.
-        safe = {"employee DNS", "private APIM bypass", "listener scope", "protected resource metadata",
-                "protected resource metadata binding", "large probe response", "forwarding or synthetic read",
-                "synthetic private container", "WAF deny did not stop the request", "probe packet exceeds limit"}
-        text = str(error)
-        known = text in safe or re.fullmatch(r"forwarding checks [01]{3}", text)
-        details = text if isinstance(error, ValueError) and known else type(error).__name__
-        sys.exit(f"Isolated employee probe failed ({details})")
+        sys.exit(f"Isolated employee probe failed ({failure_detail(error)})")
