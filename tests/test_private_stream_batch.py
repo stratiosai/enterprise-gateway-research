@@ -8,7 +8,7 @@ from private_stream_batch import batch, caller_retryable_after_egress, caller_ti
 
 
 class PrivateStreamBatchTest(TestCase):
-    def run_batch(self, *, baseline_status, canary_log=True, signed_tool_list=True):
+    def run_batch(self, *, baseline_status, canary_log=True, signed_tool_list=True, delayed_log=False):
         calls = []
         with TemporaryDirectory() as temp:
             out = Path(temp)
@@ -33,6 +33,9 @@ class PrivateStreamBatchTest(TestCase):
                     return canary_log
                 if name == "signed_tool_list":
                     return signed_tool_list
+                if name == "joined_short" and delayed_log:
+                    (out / f"step-{name}.json").write_text(json.dumps({"stderr": "gateway or runtime logs are still incomplete"}))
+                    return False
                 return True
 
             receipts = batch(args, b"scoped-fixture", invoke=invoke, pause=lambda _: None)
@@ -61,3 +64,10 @@ class PrivateStreamBatchTest(TestCase):
         calls, _ = self.run_batch(baseline_status=None, signed_tool_list=False)
         self.assertEqual(calls[-2:], ["signed_tool_list", "rollback_entra_egress"])
         self.assertNotIn("stream_short", calls)
+
+    def test_delayed_log_retries_collection_without_repeating_streaming(self):
+        calls, receipts = self.run_batch(baseline_status=204, delayed_log=True)
+        self.assertFalse(receipts["joined_short"])
+        self.assertTrue(receipts["retry_joined_short"])
+        self.assertEqual(calls.count("stream_short"), 1)
+        self.assertEqual(calls.count("stream_extended"), 1)

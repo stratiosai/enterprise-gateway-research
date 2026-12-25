@@ -201,6 +201,8 @@ Every completed call delivered two progress events and two heartbeats. The evide
 
 This proves the synthetic Azure private SSE path. Native clients and their reconnect matrix remain open, as does the separate M04.02 forwarded-peer assertion.
 
+Azure finished removing the managed infrastructure group, and the recovery script verified the empty VNet against the saved Terraform destroy plan before removing it. Terraform reconciled the stale subnet reference and verified the lab group absent with empty state at 23:31:26 UTC. The independent 23:31:34 Azure and Entra inventory confirmed both groups absent, zero tagged lab resources in either approved subscription and zero active run-owned Entra subjects, app registrations or service principals. Azure reported $14.11 posted before tax across the project, no posted charge yet for this lease, and $0 in active estimates. The five spend notifications were verified before apply, and no new lease started after teardown.
+
 | Private evidence | SHA-256 |
 | --- | --- |
 | `gateway-early-diagnostic-readback.json` | `7a5e018af0e80d89a732634f86f979a75d1840e5d72c7c222186d7a0bb2440fd` |
@@ -210,6 +212,8 @@ This proves the synthetic Azure private SSE path. Native clients and their recon
 | `reconciled-batch-evidence.json` | `0b17811a4e0f0aa0670b033636b964b56718e7bdef939057fade4c80aceee42f` |
 | Short `path-verified.json` | `a075b04416ebc9ae259698919def906187e2d6a8ab40fd267d450f379d9c13a0` |
 | Extended `path-verified.json` | `df681b0b6d858826d3349e004b3fb75eba3728e51b0ca6ee0f551f3655b67920` |
+| `recovery-request.json` | `4b5c24fad00cc3d4c9b59fc8276807ddd909fd2c283fef3397ae0bc63dc003ba` |
+| `independent-cleanup-inventory.json` | `35460f841d76d264dbc459398740ca91171576710ac075f443b73752a7670503` |
 
 ### Private streaming join contract
 
