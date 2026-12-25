@@ -237,6 +237,21 @@ python3 scripts/collect_transport_path.py logs --run "$RUN" --private-edge --out
 
 The result joins three exact WAF transaction IDs, APIM correlation IDs and Container Apps terminal events. It includes the hashes of each source projection. Run the separate [inside, outside and WAF denial controls](#verify-the-employee-edge) to prove the perimeter. The streaming collector checks the three allowed invocations, including the timed client disconnect. Live verification of both sequences remains open.
 
+### Run the private proofs in one lease
+
+Before applying, prepare the reviewed short and extended timing files, the disposable identities, the VM image and quota, the output locations, and the exact log joins. Run the mock Terraform plans and transport tests while Azure is empty. Quote enough time for deployment, a bounded troubleshooting window, and teardown. Verify the five budget notifications and the campaign's remaining headroom before starting paid stages.
+
+Within the same lease, collect the inside and outside perimeter controls and run `scripts/private_stream_batch.py` against the completed private deployment. Pipe a freshly verified subject token from the controller. The batch runs the dependency probes, signed tool list and both stream profiles. The log joins follow the requests, allowing fresh logs time to arrive. Each attempt gets a separate receipt. A time limit stops the batch, and the enclosing deployment runner handles Terraform teardown when the proof batch is complete or the remaining lease cannot support another diagnostic.
+
+```bash
+python3 scripts/private_stream_batch.py --run "$RUN" --as-subject A \
+  --certificate "$EDGE_CERTIFICATE" --ssh-key "$EMPLOYEE_SSH_KEY" \
+  --short "$PRIVATE_SHORT_TIMING" --extended "$PRIVATE_EXTENDED_TIMING" \
+  --work-minutes 15 --try-entra-egress --out "$PRIVATE_BATCH" <&"$DELEGATED_TOKEN_FD"
+```
+
+Use `--try-entra-egress` when the approved batch includes the Entra egress comparison. After a caller response timeout, it temporarily adds TCP 443 from the exact APIM integration subnet to `AzureActiveDirectory`, preserves the Internet deny rule, and retries in the existing deployment. A signed caller refusal keeps the original network rules. The script reads the rule back and removes it in its final step. Keep Terraform applies to the shared NSG outside that brief comparison window. The baseline and retry receipts report which egress configuration was active. [Azure service tag definition](https://learn.microsoft.com/en-us/azure/virtual-network/service-tags-overview) · [Azure NSG rule API](https://learn.microsoft.com/en-us/rest/api/virtualnetwork/security-rules/create-or-update)
+
 Run `python3 scripts/protected_stage.py cleanup --run "$RUN"` after collection or on any error. It removes the route, its gateway role and app before the network state, and removes the run-owned Entra registrations. Verify the disposable users from their separately scoped cleanup and preserve the original receipts. Leave the borrowed workspace and certificate untouched.
 
 ### Verify the employee edge

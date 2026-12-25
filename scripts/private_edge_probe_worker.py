@@ -50,6 +50,8 @@ def preflight(packet, target, connect):
                 ids = response.headers.get_all("X-MCP-Request-Id", [])
                 if len(ids) == 1 and re.fullmatch(r"[0-9a-f-]{36}", ids[0], re.I):
                     row["gateway_request_id"] = str(UUID(ids[0]))
+        except TimeoutError:
+            row["outcome"] = "response_timeout"
         except (OSError, http.client.HTTPException, ValueError):
             row["outcome"] = "response_unverified"
         finally:
