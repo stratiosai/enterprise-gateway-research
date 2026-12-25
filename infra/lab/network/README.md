@@ -211,17 +211,22 @@ python3 scripts/protected_stage.py apply --run "$RUN" --stage network-stream-pub
 
 Run the configuration collector before the probe. It reads Azure Resource Manager to verify WAF Prevention, buffering, the TLS origin, Standard v2 private access, the internal Container Apps environment and APIM diagnostics. Run the probe from the approved inside host with the bound lab state and supported Entra sign-in, using the [private stream evidence procedure](../../../docs/transport-proof.md#join-the-private-waf-path). The collector runs again after the probe and checks the same configuration. Keep both commands in the same lease.
 
-When using the disposable Bastion client, use its readiness-only mode immediately after configuration readback. It checks private DNS, the direct-APIM refusal, the HTTPS metadata, the anonymous challenge and the signed JSON tool list. It saves the exact APIM response ID so the operator can confirm metadata-only log delivery before making SSE calls. The readiness receipt has no timed stream outcomes.
+When using the disposable Bastion client, first collect the ARM configuration, then run the dependency preflight. It exits after the first failing phase and saves any responses from earlier phases. A 204 from `caller` verifies the policy accepted the signed delegated caller. A 204 from `identity` verifies APIM obtained the backend token from its managed identity. A 204 from `origin` verifies APIM reached the lease-owned Container Apps health endpoint over HTTPS. The health request carries no bearer credential. Confirm that the signed caller canary reached GatewayLogs using its exact response ID and request marker. The signed JSON tool list then exercises both tokens against the actual backend handler. The timed SSE profiles follow successful readiness and log checks. [APIM managed identity policy](https://learn.microsoft.com/en-us/azure/api-management/authentication-managed-identity-policy) · [APIM bounded outbound request](https://learn.microsoft.com/en-us/azure/api-management/send-request-policy)
 
 ```bash
+python3 scripts/collect_transport_path.py configuration --run "$RUN" --private-edge \
+  --out "$PRIVATE_CONFIG"
+python3 scripts/edge_client_live.py --run "$RUN" --as-subject A \
+  --certificate "$EDGE_CERTIFICATE" --ssh-key "$EMPLOYEE_SSH_KEY" \
+  --preflight-only --out "$PRIVATE_PREFLIGHT"
+python3 scripts/collect_transport_path.py preflight-logs --run "$RUN" --private-edge \
+  --out "$PRIVATE_CONFIG" --probe "$PRIVATE_PREFLIGHT"
 python3 scripts/edge_client_live.py --run "$RUN" --as-subject A \
   --certificate "$EDGE_CERTIFICATE" --ssh-key "$EMPLOYEE_SSH_KEY" \
   --timing-targets "$PRIVATE_TIMING" --readiness-only --out "$PRIVATE_READY"
 ```
 
 ```bash
-python3 scripts/collect_transport_path.py configuration --run "$RUN" --private-edge \
-  --out "$PRIVATE_CONFIG"
 python3 scripts/transport_live.py --run "$RUN" --private-edge --as-subject A \
   --timing-targets "$PRIVATE_TIMING" --out "$PRIVATE_PROBE"
 python3 scripts/collect_transport_path.py logs --run "$RUN" --private-edge --out "$PRIVATE_CONFIG" \

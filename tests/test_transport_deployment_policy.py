@@ -14,7 +14,7 @@ class TransportDeploymentPolicyTest(unittest.TestCase):
         template = Template((root / "infra/lab/transport/invoke.xml.tftpl").read_text())
         xml = template.substitute(tenant_id="tenant", transport_app_id="app", public_client="client",
                                   gateway_client_id="gateway", metadata_url="https://apim.example.com/metadata",
-                                  backend_url="https://runtime.example.com")
+                                  backend_url="https://runtime.example.com", caller_preflight="", origin_preflight="")
         verify_policy(xml)
         policy = ElementTree.fromstring(xml)
         inbound = policy.find("inbound")
@@ -28,6 +28,24 @@ class TransportDeploymentPolicyTest(unittest.TestCase):
         self.assertIn("transport-gateway-token", gateway.text)
         self.assertEqual(inbound.find('set-header[@name="X-Transport-Gateway-Request-Id"]/value').text,
                          outbound.find('set-header[@name="X-MCP-Request-Id"]/value').text)
+
+        transport_path = root / "infra/lab/transport"
+        caller = (transport_path / "caller-preflight.xml").read_text()
+        origin = Template((transport_path / "origin-preflight.xml.tftpl").read_text()).substitute(
+            origin_health_url="https://runtime.example.com/healthz")
+        private_xml = template.substitute(tenant_id="tenant", transport_app_id="app", public_client="client",
+                                          gateway_client_id="gateway", metadata_url="https://apim.example.com/metadata",
+                                          backend_url="https://runtime.example.com", caller_preflight=caller,
+                                          origin_preflight=origin)
+        verify_policy(private_xml)
+        steps = list(ElementTree.fromstring(private_xml).find("inbound"))
+        self.assertEqual([node.tag for node in steps][:8], ["choose", "validate-jwt", "choose", "set-variable",
+                         "set-backend-service", "rewrite-uri", "authentication-managed-identity", "choose"])
+        check = steps[7].find("when/send-request")
+        self.assertEqual(check.get("mode"), "new")
+        self.assertEqual(check.findtext("set-url"), "https://runtime.example.com/healthz")
+        self.assertEqual(check.findtext("set-method"), "GET")
+        self.assertIsNone(check.find("set-header"))
 
     def test_plan_refuses_overprovisioning_or_a_different_image(self):
         run = "eg-123456789abc"

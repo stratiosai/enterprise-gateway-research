@@ -259,6 +259,10 @@ resource "azurerm_api_management_api_operation_policy" "invoke" {
     gateway_client_id = data.azurerm_user_assigned_identity.gateway.client_id
     metadata_url      = local.metadata_url
     backend_url       = "https://${module.transport.fqdn}"
+    caller_preflight  = local.private ? file("${path.module}/caller-preflight.xml") : ""
+    origin_preflight = local.private ? templatefile("${path.module}/origin-preflight.xml.tftpl", {
+      origin_health_url = "https://${module.transport.fqdn}/healthz"
+    }) : ""
   })
   depends_on = [azuread_app_role_assignment.gateway]
 }

@@ -1,0 +1,22 @@
+    <choose>
+      <when condition='@(context.Request.Headers.GetValueOrDefault("X-Lab-Transport-Preflight", "") == "identity")'>
+        <return-response>
+          <set-status code="204" reason="No Content" />
+          <set-header name="X-MCP-Request-Id" exists-action="override"><value>@(context.RequestId.ToString())</value></set-header>
+        </return-response>
+      </when>
+      <when condition='@(context.Request.Headers.GetValueOrDefault("X-Lab-Transport-Preflight", "") == "origin")'>
+        <send-request mode="new" response-variable-name="transport-origin-health" timeout="12" ignore-error="true">
+          <set-url>${origin_health_url}</set-url>
+          <set-method>GET</set-method>
+        </send-request>
+        <return-response>
+          <set-status code='@{
+            var health = context.Variables.GetValueOrDefault&lt;IResponse&gt;("transport-origin-health", null);
+            return health != null &amp;&amp; health.StatusCode == 200 ? 204 : 502;
+          }' reason="Origin preflight" />
+          <set-header name="X-MCP-Request-Id" exists-action="override"><value>@(context.RequestId.ToString())</value></set-header>
+        </return-response>
+      </when>
+    </choose>
+    <set-header name="X-Lab-Transport-Preflight" exists-action="delete" />

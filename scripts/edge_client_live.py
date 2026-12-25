@@ -145,21 +145,23 @@ def main():
     parser.add_argument("--token-from-stdin", action="store_true", help="Read one delegated token from a private controller pipe")
     parser.add_argument("--timing-targets", type=Path)
     parser.add_argument("--perimeter-snapshot", type=Path)
-    parser.add_argument("--readiness-only", action="store_true", help="Stop after the signed JSON tool list")
+    checks = parser.add_mutually_exclusive_group()
+    checks.add_argument("--readiness-only", action="store_true", help="Stop after the signed JSON tool list")
+    checks.add_argument("--preflight-only", action="store_true", help="Measure the three private APIM dependency checks")
     for option in ("certificate", "ssh-key", "out"):
         parser.add_argument("--" + option, type=Path, required=True)
     args = parser.parse_args()
     if not re.fullmatch(r"eg-[0-9a-f]{12}", args.run):
         parser.error("use a bound run alias")
-    if args.perimeter_snapshot is None and not (args.as_subject and args.timing_targets):
+    if args.perimeter_snapshot is None and not (args.as_subject and (args.timing_targets or args.preflight_only)):
         parser.error("provide a perimeter snapshot or the subject and reviewed streaming timing targets")
     if args.token_from_stdin and args.perimeter_snapshot is not None:
         parser.error("the perimeter control has no delegated token")
-    if args.readiness_only and args.perimeter_snapshot is not None:
+    if (args.readiness_only or args.preflight_only) and args.perimeter_snapshot is not None:
         parser.error("readiness requires the authenticated streaming route")
     directory = RUNS / args.run
     try:
-        timing = load_targets(args.timing_targets) if args.perimeter_snapshot is None else None
+        timing = load_targets(args.timing_targets) if args.timing_targets else None
         certificate = unique_json(bounded_file(args.certificate, 65536, private=True))
         private_key = args.ssh_key.resolve(strict=True)
         if private_key.stat().st_mode & 0o077 or args.out.exists() or args.out.is_symlink():
@@ -220,16 +222,20 @@ def main():
             token = verify_subject(caller, args.as_subject, encoded.decode("ascii").strip(), transport=True)
         else:
             token = sign_in(caller, args.as_subject, transport=True)
-        stream_timeout = timing["timeout"] / 1000
-        timed_requests = 1 if args.readiness_only else 4
-        timeout = timed_requests * stream_timeout + max(stream_timeout, PRIVATE_TOOL_LIST_TIMEOUT) + 40
+        if args.preflight_only:
+            timeout = 100
+        else:
+            stream_timeout = timing["timeout"] / 1000
+            timed_requests = 1 if args.readiness_only else 4
+            timeout = timed_requests * stream_timeout + max(stream_timeout, PRIVATE_TOOL_LIST_TIMEOUT) + 40
         packet = {"run": args.run, "url": endpoint["url"], "listener_ipv4": edge["listener_ip"],
                   "apim_ipv4": edge["gateway_private_ip"], "public_certificate_pem": certificate["public_certificate_pem"],
                   "metadata_url": endpoint["metadata"], "transport_source": Path(__file__).with_name("transport.py").read_text(),
                   "metadata": {"resource": endpoint["url"], "authorization_servers": [
                       f"https://login.microsoftonline.com/{manifest['tenant_id']}/v2.0"],
                       "scopes_supported": [f"api://{identity['app_id']}/Transport.Probe"], "bearer_methods_supported": ["header"]},
-                  "token": token, "timing": timing, "readiness_only": args.readiness_only}
+                  "token": token, "timing": timing, "readiness_only": args.readiness_only,
+                  "preflight_only": args.preflight_only}
         with run_lock(directory):
             if ((directory / "cleanup.json").exists() or timestamp(manifest["expires_at"]) - utc() < timedelta(seconds=timeout + 200)
                     or outputs(directory, EDGE_TRANSPORT_STAGE)["transport"] != endpoint):
@@ -238,10 +244,13 @@ def main():
                 receipt = invoke_worker(port, host_key, private_key, packet, timeout)
             if (receipt.get("run") != args.run or receipt.get("url") != endpoint["url"]
                     or receipt.get("private_dns_verified") is not True or receipt.get("direct_apim_timeout") is not True
-                    or (receipt.get("readiness_verified") is True) != args.readiness_only):
+                    or (receipt.get("readiness_verified") is True) != args.readiness_only
+                    or ("preflight_passed" in receipt) != args.preflight_only):
                 raise ValueError("isolated employee probe returned an unexpected receipt")
             checkpoint_once(args.out, receipt)
         print(args.out)
+        if args.preflight_only and receipt["preflight_passed"] is not True:
+            return 2
     except (KeyError, OSError, TypeError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
         message = str(error)
         if not re.fullmatch(r"the pinned SSH worker did not complete the employee probe(?: \([A-Za-z0-9 ]{1,50}\))?", message):
@@ -250,4 +259,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

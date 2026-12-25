@@ -317,7 +317,7 @@ def poll_logs(manifest, readback, probe, *, attempts, pause=time.sleep, fetch=az
     raise ValueError("gateway or runtime logs are still incomplete")
 
 
-def finish(folder, manifest, recaptured, probe_file, timing_file, reviewed_timing_sha, polls):
+def unchanged_capture(folder, recaptured):
     capture_file = folder / "capture.json"
     before, _ = load_private(capture_file)
     require({key: value for key, value in before.items() if key != "configuration_hashes"} == recaptured,
@@ -326,6 +326,51 @@ def finish(folder, manifest, recaptured, probe_file, timing_file, reviewed_timin
     require(set(configuration_hashes) == {"configuration.json", "configuration-binding.json", "configuration-packet.json"}
             and all(digest(folder / name) == checksum for name, checksum in configuration_hashes.items()),
             "prior configuration evidence has changed")
+
+
+def collect_preflight_canary(manifest, recaptured, probe, *, attempts, pause=time.sleep, fetch=az):
+    ids = recaptured["ids"]
+    require("edge" in recaptured and 1 <= attempts <= 12 and probe["run"] == manifest["run"]
+            and probe["url"] == ids["url"] and probe["resource_metadata_verified"] is True
+            and probe["private_dns_verified"] is True and probe["direct_apim_timeout"] is True,
+            "preflight receipt does not bind the private route")
+    caller = probe["preflight"][0]
+    marker = caller["marker"]
+    start, end = (timestamp(caller[key]) for key in ("started_utc", "finished_utc"))
+    require(caller["phase"] == "caller" and caller["status"] == 204 and re.fullmatch(r"[a-f0-9]{32}", marker)
+            and timedelta() < end - start <= timedelta(minutes=2) and timedelta() <= utc() - end <= timedelta(hours=4),
+            "the signed caller phase has no recent successful canary")
+    request_id = guid(caller["gateway_request_id"])
+    end += LOG_DELAY
+    url = ids["gateway_url"] + "?edge_preflight=" + marker
+    query = f"""ApiManagementGatewayLogs
+| where TimeGenerated between (datetime({start.isoformat()}) .. datetime({end.isoformat()}))
+| where _ResourceId =~ '{ids['gateway']}' and CorrelationId =~ '{request_id}'
+| project event_utc=TimeGenerated, resource_id=_ResourceId, request_id=CorrelationId,
+          api_id=ApiId, operation=OperationId, revision=ApiRevision, method=Method, url=Url, status=ResponseCode
+| take 2"""
+    for index in range(attempts):
+        try:
+            rows = fetch(manifest, "monitor", "log-analytics", "query", "-w", recaptured["workspace_customer_id"],
+                         "--analytics-query", query, "--timespan", "P1D")
+        except ValueError:
+            rows = []
+        if rows:
+            require(isinstance(rows, list) and len(rows) == 1, "ambiguous preflight canary log")
+            row = rows[0]
+            require(row["resource_id"].lower() == ids["gateway"].lower() and guid(row["request_id"]) == request_id
+                    and start <= timestamp(row["event_utc"]) <= end and row["api_id"] == "transport"
+                    and row["operation"] == "invoke" and row["revision"] == "1" and row["method"] == "POST"
+                    and row["url"] == url and row["status"] in (204, "204"), "preflight canary log differs from its receipt")
+            return {"run": manifest["run"], "phase": "caller", "gateway_request_id": request_id,
+                    "gateway_log_verified": True, "event_utc": row["event_utc"]}
+        if index + 1 < attempts:
+            pause(15)
+    raise ValueError("the signed caller canary has no matching APIM GatewayLogs row")
+
+
+def finish(folder, manifest, recaptured, probe_file, timing_file, reviewed_timing_sha, polls):
+    unchanged_capture(folder, recaptured)
     probe, probe_sha = load_private(probe_file)
     timing, timing_sha = load_private(timing_file)
     require(timing_sha == reviewed_timing_sha, "timing targets differ from the approved file")
@@ -365,7 +410,7 @@ def finish(folder, manifest, recaptured, probe_file, timing_file, reviewed_timin
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("phase", choices=("configuration", "logs"))
+    parser.add_argument("phase", choices=("configuration", "preflight-logs", "logs"))
     parser.add_argument("--run", required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--probe", type=Path)
@@ -379,6 +424,8 @@ def main():
     if args.phase == "logs" and not (args.probe and args.timing_targets
                                      and re.fullmatch(r"[0-9a-f]{64}", args.reviewed_timing_sha256 or "")):
         parser.error("the logs phase requires the probe and independently reviewed timing targets")
+    if args.phase == "preflight-logs" and not (args.private_edge and args.probe):
+        parser.error("preflight logs require a private-edge probe receipt")
     try:
         directory = RUNS / args.run
         with run_lock(directory):
@@ -394,7 +441,7 @@ def main():
                 stage = TRANSPORT_STAGE
             cloud_preflight(binding)
             started = utc()
-            if private and args.phase == "logs":
+            if private and args.phase != "configuration":
                 require(timestamp(binding["expires_at"]) - started > timedelta(seconds=30 * args.polls + 120),
                         "the lease does not leave enough time to collect private logs and start teardown")
             readback = capture(binding, outputs(directory, stage)["transport"], private=private)
@@ -402,11 +449,18 @@ def main():
                 args.out.mkdir(mode=0o700)
                 save_configuration(args.out, binding, readback, started)
                 result = args.out / "configuration.json"
+            elif args.phase == "preflight-logs":
+                unchanged_capture(args.out, readback)
+                probe, probe_sha = load_private(args.probe)
+                receipt = collect_preflight_canary(binding, readback, probe, attempts=args.polls)
+                result = args.out / f"preflight-verified-{probe_sha[:16]}.json"
+                checkpoint_once(result, receipt | {"source_sha256": probe_sha,
+                                                   "configuration_sha256": digest(args.out / "capture.json")})
             else:
                 result = finish(args.out, binding, readback, args.probe, args.timing_targets,
                                 args.reviewed_timing_sha256, args.polls)
         print(result)
-    except (OSError, KeyError, TypeError, ValueError, AttributeError, ElementTree.ParseError) as error:
+    except (OSError, KeyError, IndexError, TypeError, ValueError, AttributeError, ElementTree.ParseError) as error:
         parser.exit(2, f"Transport evidence collection stopped: {error}. Check the private run before teardown.\n")
 
 

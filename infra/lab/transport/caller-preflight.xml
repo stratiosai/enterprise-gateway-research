@@ -1,0 +1,8 @@
+    <choose>
+      <when condition='@(context.Request.Headers.GetValueOrDefault("X-Lab-Transport-Preflight", "") == "caller")'>
+        <return-response>
+          <set-status code="204" reason="No Content" />
+          <set-header name="X-MCP-Request-Id" exists-action="override"><value>@(context.RequestId.ToString())</value></set-header>
+        </return-response>
+      </when>
+    </choose>

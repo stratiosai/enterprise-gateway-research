@@ -17,6 +17,27 @@ import test_verify_transport_path
 
 
 class CollectorTest(TestCase):
+    def test_private_canary_requires_one_exact_signed_caller_log(self):
+        now = utc()
+        marker, request_id = uuid4().hex, str(uuid4())
+        ids = self.ids | {"gateway_url": self.ids["url"]}
+        binding = {"edge": {}, "ids": ids, "workspace_customer_id": str(uuid4())}
+        probe = {"run": self.manifest["run"], "url": ids["url"], "resource_metadata_verified": True,
+                 "private_dns_verified": True, "direct_apim_timeout": True,
+                 "preflight": [{"phase": "caller", "status": 204, "marker": marker, "gateway_request_id": request_id,
+                                "started_utc": (now - timedelta(seconds=2)).isoformat(), "finished_utc": now.isoformat()}]}
+        row = {"resource_id": ids["gateway"], "request_id": request_id, "event_utc": now.isoformat(),
+               "api_id": "transport", "operation": "invoke", "revision": "1", "method": "POST", "status": "204",
+               "url": ids["gateway_url"] + "?edge_preflight=" + marker}
+        with patch.object(collector, "utc", return_value=now):
+            result = collector.collect_preflight_canary(self.manifest, binding, probe, attempts=1,
+                                                       fetch=lambda *_: [row])
+            self.assertEqual(result["gateway_request_id"], request_id)
+            for rows, message in (([row, row], "ambiguous"), ([row | {"url": ids["url"]}], "differs"),
+                                  ([], "no matching")):
+                with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
+                    collector.collect_preflight_canary(self.manifest, binding, probe, attempts=1, fetch=lambda *_: rows)
+
     def setUp(self):
         self.manifest = {"run": "eg-123456789abc", "subscription_id": str(uuid4()),
                          "tenant_id": str(uuid4()), "expires_at": "2099-01-01T00:00:00+00:00"}

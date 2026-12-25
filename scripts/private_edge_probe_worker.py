@@ -6,6 +6,7 @@ import re
 import socket
 import ssl
 import sys
+from datetime import datetime, timezone
 from uuid import UUID, uuid4
 from xml.etree import ElementTree
 from types import ModuleType
@@ -30,6 +31,35 @@ STREAM_FAILURES = {
     "stream exceeded maximum idle gap": "stream exceeded the idle gap",
     "SSE ended without a correlated tool result": "correlated stream result was missing",
 }
+
+PREFLIGHT_PHASES = ("caller", "identity", "origin")
+
+
+def preflight(packet, target, connect):
+    rows = []
+    for phase in PREFLIGHT_PHASES:
+        marker = uuid4().hex
+        row = {"phase": phase, "marker": marker, "started_utc": datetime.now(timezone.utc).isoformat()}
+        conn = connect(target, 20)
+        try:
+            conn.request("POST", target.path + "?edge_preflight=" + marker, headers={
+                "Authorization": "Bearer " + packet["token"], "X-Lab-Transport-Preflight": phase,
+            })
+            with conn.getresponse() as response:
+                row["status"] = response.status
+                ids = response.headers.get_all("X-MCP-Request-Id", [])
+                if len(ids) == 1 and re.fullmatch(r"[0-9a-f-]{36}", ids[0], re.I):
+                    row["gateway_request_id"] = str(UUID(ids[0]))
+        except (OSError, http.client.HTTPException, ValueError):
+            row["outcome"] = "response_unverified"
+        finally:
+            conn.close()
+        row["finished_utc"] = datetime.now(timezone.utc).isoformat()
+        rows.append(row)
+        if row.get("status") != 204 or "gateway_request_id" not in row:
+            break
+    return {"preflight": rows, "preflight_passed": len(rows) == len(PREFLIGHT_PHASES)
+            and rows[-1].get("status") == 204 and "gateway_request_id" in rows[-1]}
 
 
 def failure_detail(error):
@@ -82,6 +112,11 @@ def probe(packet):
     finally:
         conn.close()
 
+    binding = {"fixture_scope": "remote", "run": packet["run"], "url": target.geturl(),
+               "resource_metadata_verified": True, "private_dns_verified": True, "direct_apim_timeout": True}
+    if packet.get("preflight_only") is True:
+        return binding | preflight(packet, target, connect)
+
     transport = ModuleType("transport")
     exec(compile(packet["transport_source"], "transport.py", "exec"), transport.__dict__)
     transport.connection_for = connect
@@ -89,8 +124,7 @@ def probe(packet):
     observed = transport.verify(target, packet["token"], timeout, hold, first, gap, True,
                                 expected_metadata=packet["metadata_url"], mark_edge=True, require_gateway_id=True,
                                 readiness_only=packet.get("readiness_only") is True)
-    return observed | {"fixture_scope": "remote", "run": packet["run"], "resource_metadata_verified": True,
-                       "private_dns_verified": True, "direct_apim_timeout": True,
+    return observed | binding | {
                        "threshold_ms": {key: packet["timing"][key] for key in ("hold", "first_max", "gap_max", "timeout")}}
 
 

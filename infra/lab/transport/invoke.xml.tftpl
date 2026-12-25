@@ -21,12 +21,14 @@
         <claim name="roles" match="any"><value>Lab.Caller</value></claim>
       </required-claims>
     </validate-jwt>
+${caller_preflight}
     <set-variable name="transport-caller-authorization"
         value='@(context.Request.Headers.GetValueOrDefault("Authorization", ""))' />
     <set-backend-service base-url="${backend_url}" />
     <rewrite-uri template="/mcp" copy-unmatched-params="false" />
     <authentication-managed-identity resource="api://${transport_app_id}" client-id="${gateway_client_id}"
         output-token-variable-name="transport-gateway-token" ignore-error="false" />
+${origin_preflight}
     <set-header name="Authorization" exists-action="override">
       <value>@((string)context.Variables["transport-caller-authorization"])</value>
     </set-header>

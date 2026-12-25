@@ -4,10 +4,30 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 
 from edge_client_live import read_serial_log, trusted_host_key
-from private_edge_probe_worker import failure_detail, perimeter, probe
+from private_edge_probe_worker import failure_detail, perimeter, preflight, probe
 
 
 class PrivateEdgeClientTest(unittest.TestCase):
+    def test_dependency_preflight_stops_at_first_failure_and_keeps_prior_receipt(self):
+        target = urlsplit("https://employee.test/transport/mcp")
+        calls = []
+
+        def connect(_target, _timeout):
+            connection = MagicMock()
+            connection.request.side_effect = lambda _method, path, headers: calls.append(
+                (path, headers["X-Lab-Transport-Preflight"]))
+            result = connection.getresponse.return_value.__enter__.return_value
+            result.status = 204 if not calls else 502
+            result.headers.get_all.return_value = [str(uuid4())]
+            return connection
+
+        receipt = preflight({"token": "fixture-secret"}, target, connect)
+        self.assertFalse(receipt["preflight_passed"])
+        self.assertEqual([row["phase"] for row in receipt["preflight"]], ["caller", "identity"])
+        self.assertEqual([row["status"] for row in receipt["preflight"]], [204, 502])
+        self.assertEqual([path for path, _ in calls], [
+            "/transport/mcp?edge_preflight=" + row["marker"] for row in receipt["preflight"]])
+        self.assertNotIn("fixture-secret", repr(receipt))
     def test_stream_failure_reports_a_fixed_label_and_hides_arbitrary_details(self):
         self.assertEqual(failure_detail(ValueError("expected HTTP 200 with an SSE response")),
                          "successful SSE response was missing")
