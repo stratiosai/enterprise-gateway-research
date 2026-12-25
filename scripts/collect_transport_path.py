@@ -109,7 +109,8 @@ def capture(manifest, deployed, *, private=None, fetch=az):
     api = read_id("api")
     operation = read_id("operation")
     app = read_id("app", "2025-01-01")
-    environment = read_id("environment", "2025-01-01")
+    # The older managed-environment API omits publicNetworkAccess for the private runtime.
+    environment = read_id("environment", "2025-07-01" if private else "2025-01-01")
     workspace = read_id("workspace", "2023-09-01")
     require(all(gateway["tags"].get(key) == expected and app["tags"].get(key) == expected
                 and environment["tags"].get(key) == expected and (private or workspace["tags"].get(key) == expected)
@@ -134,7 +135,7 @@ def capture(manifest, deployed, *, private=None, fetch=az):
                 and props["virtualNetworkType"] == "External"
                 and props["virtualNetworkConfiguration"]["subnetResourceId"].lower() == runtime["integration_id"].lower()
                 and environment["id"].lower() == runtime["environment_id"].lower()
-                and env["publicNetworkAccess"] == "Disabled" and env["vnetConfiguration"]["internal"] is True
+                and env.get("publicNetworkAccess") == "Disabled" and env["vnetConfiguration"]["internal"] is True
                 and env["defaultDomain"] == runtime["environment_domain"]
                 and ingress["fqdn"] == f"{manifest['run']}-transport.{env['defaultDomain']}",
                 "the employee stream no longer uses closed Standard v2 and internal Container Apps")

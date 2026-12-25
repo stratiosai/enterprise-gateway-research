@@ -198,8 +198,16 @@ class CollectorTest(TestCase):
         self.arm.update(json.loads(readback))
         deployed = self.deployed | {"gateway_id": gateway_id, "api_id": ids["api"], "url": ids["url"]}
 
+        def read_versioned_arm(manifest, *args):
+            item = self.arm_get(manifest, *args)
+            url = args[args.index("--url") + 1]
+            if url.endswith(environment_id + "?api-version=2025-01-01"):
+                return item | {"properties": {key: value for key, value in item["properties"].items()
+                                              if key != "publicNetworkAccess"}}
+            return item
+
         def capture():
-            return collector.capture(self.manifest, deployed, private=private, fetch=self.arm_get)
+            return collector.capture(self.manifest, deployed, private=private, fetch=read_versioned_arm)
 
         captured = capture()
         sample = test_verify_transport_path.TransportPathTest()
@@ -231,6 +239,11 @@ class CollectorTest(TestCase):
             result, _ = collector.load_private(receipt)
             self.assertTrue(result["private_edge_verified_in_packet"])
             self.assertIn("edge_access", result["source_sha256"])
+        environment = self.arm[environment_id]["properties"]
+        environment.pop("publicNetworkAccess")
+        with self.assertRaisesRegex(ValueError, "closed Standard v2"):
+            capture()
+        environment["publicNetworkAccess"] = "Disabled"
         gateway["properties"]["publicNetworkAccess"] = "Enabled"
         with self.assertRaisesRegex(ValueError, "closed Standard v2"):
             capture()
