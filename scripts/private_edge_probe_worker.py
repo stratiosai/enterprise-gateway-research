@@ -22,6 +22,7 @@ STREAM_FAILURES = {
     "missing successful JSON-RPC response for request": "JSON RPC result was missing",
     "expected an isolated route exposing only the synthetic read-only probe": "synthetic tool listing differed",
     "expected one APIM request ID on the SSE response": "stream gateway request ID was missing",
+    "expected one APIM request ID on the tool list": "tool list gateway request ID was missing",
     "expected HTTP 200 with an SSE response": "successful SSE response was missing",
     "expected unencoded SSE response": "stream response was encoded",
     "first progress missed latency target": "first progress exceeded the latency target",
@@ -86,7 +87,8 @@ def probe(packet):
     transport.connection_for = connect
     hold, first, gap, timeout = (packet["timing"][key] / 1000 for key in ("hold", "first_max", "gap_max", "timeout"))
     observed = transport.verify(target, packet["token"], timeout, hold, first, gap, True,
-                                expected_metadata=packet["metadata_url"], mark_edge=True, require_gateway_id=True)
+                                expected_metadata=packet["metadata_url"], mark_edge=True, require_gateway_id=True,
+                                readiness_only=packet.get("readiness_only") is True)
     return observed | {"fixture_scope": "remote", "run": packet["run"], "resource_metadata_verified": True,
                        "private_dns_verified": True, "direct_apim_timeout": True,
                        "threshold_ms": {key: packet["timing"][key] for key in ("hold", "first_max", "gap_max", "timeout")}}

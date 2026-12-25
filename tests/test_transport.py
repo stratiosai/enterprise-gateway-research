@@ -149,6 +149,14 @@ class TransportTests(unittest.TestCase):
                 self.assertTrue(receipt["edge_marked"])
                 self.assertEqual(marks, ["", *(f"edge_stream={receipt[case]['request_id']}"
                                                for case in ("first", "client_disconnect", "fresh_request"))])
+                marks.clear()
+                ready = transport.verify(parts, "", 4, .2, 1, 1, False, require_gateway_id=True,
+                                         mark_edge=True, readiness_only=True)
+                self.assertEqual(marks, [""])
+                self.assertTrue(ready["readiness_verified"])
+                self.assertNotIn("client_disconnect", ready)
+                self.assertRegex(ready["request_id"], r"^[0-9a-f]{32}$")
+                self.assertEqual(str(transport.UUID(ready["gateway_request_id"])), ready["gateway_request_id"])
                 self.assertEqual(receipt["first"]["progress_events"], 2)
                 self.assertEqual(receipt["fresh_request"]["heartbeats"], 2)
                 resource = f"/subscriptions/{uuid4()}/resourceGroups/lab/providers/Microsoft.App/containerApps/probe"

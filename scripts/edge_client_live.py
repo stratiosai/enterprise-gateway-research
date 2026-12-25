@@ -145,6 +145,7 @@ def main():
     parser.add_argument("--token-from-stdin", action="store_true", help="Read one delegated token from a private controller pipe")
     parser.add_argument("--timing-targets", type=Path)
     parser.add_argument("--perimeter-snapshot", type=Path)
+    parser.add_argument("--readiness-only", action="store_true", help="Stop after the signed JSON tool list")
     for option in ("certificate", "ssh-key", "out"):
         parser.add_argument("--" + option, type=Path, required=True)
     args = parser.parse_args()
@@ -154,6 +155,8 @@ def main():
         parser.error("provide a perimeter snapshot or the subject and reviewed streaming timing targets")
     if args.token_from_stdin and args.perimeter_snapshot is not None:
         parser.error("the perimeter control has no delegated token")
+    if args.readiness_only and args.perimeter_snapshot is not None:
+        parser.error("readiness requires the authenticated streaming route")
     directory = RUNS / args.run
     try:
         timing = load_targets(args.timing_targets) if args.perimeter_snapshot is None else None
@@ -218,14 +221,15 @@ def main():
         else:
             token = sign_in(caller, args.as_subject, transport=True)
         stream_timeout = timing["timeout"] / 1000
-        timeout = 4 * stream_timeout + max(stream_timeout, PRIVATE_TOOL_LIST_TIMEOUT) + 40
+        timed_requests = 1 if args.readiness_only else 4
+        timeout = timed_requests * stream_timeout + max(stream_timeout, PRIVATE_TOOL_LIST_TIMEOUT) + 40
         packet = {"run": args.run, "url": endpoint["url"], "listener_ipv4": edge["listener_ip"],
                   "apim_ipv4": edge["gateway_private_ip"], "public_certificate_pem": certificate["public_certificate_pem"],
                   "metadata_url": endpoint["metadata"], "transport_source": Path(__file__).with_name("transport.py").read_text(),
                   "metadata": {"resource": endpoint["url"], "authorization_servers": [
                       f"https://login.microsoftonline.com/{manifest['tenant_id']}/v2.0"],
                       "scopes_supported": [f"api://{identity['app_id']}/Transport.Probe"], "bearer_methods_supported": ["header"]},
-                  "token": token, "timing": timing}
+                  "token": token, "timing": timing, "readiness_only": args.readiness_only}
         with run_lock(directory):
             if ((directory / "cleanup.json").exists() or timestamp(manifest["expires_at"]) - utc() < timedelta(seconds=timeout + 200)
                     or outputs(directory, EDGE_TRANSPORT_STAGE)["transport"] != endpoint):
@@ -233,7 +237,8 @@ def main():
             with bastion_tunnel(manifest, client["vm_id"], client["bastion_name"]) as port:
                 receipt = invoke_worker(port, host_key, private_key, packet, timeout)
             if (receipt.get("run") != args.run or receipt.get("url") != endpoint["url"]
-                    or receipt.get("private_dns_verified") is not True or receipt.get("direct_apim_timeout") is not True):
+                    or receipt.get("private_dns_verified") is not True or receipt.get("direct_apim_timeout") is not True
+                    or (receipt.get("readiness_verified") is True) != args.readiness_only):
                 raise ValueError("isolated employee probe returned an unexpected receipt")
             checkpoint_once(args.out, receipt)
         print(args.out)

@@ -211,6 +211,14 @@ python3 scripts/protected_stage.py apply --run "$RUN" --stage network-stream-pub
 
 Run the configuration collector before the probe. It reads Azure Resource Manager to verify WAF Prevention, buffering, the TLS origin, Standard v2 private access, the internal Container Apps environment and APIM diagnostics. Run the probe from the approved inside host with the bound lab state and supported Entra sign-in, using the [private stream evidence procedure](../../../docs/transport-proof.md#join-the-private-waf-path). The collector runs again after the probe and checks the same configuration. Keep both commands in the same lease.
 
+When using the disposable Bastion client, use its readiness-only mode immediately after configuration readback. It checks private DNS, the direct-APIM refusal, the HTTPS metadata, the anonymous challenge and the signed JSON tool list. It saves the exact APIM response ID so the operator can confirm metadata-only log delivery before making SSE calls. The readiness receipt has no timed stream outcomes.
+
+```bash
+python3 scripts/edge_client_live.py --run "$RUN" --as-subject A \
+  --certificate "$EDGE_CERTIFICATE" --ssh-key "$EMPLOYEE_SSH_KEY" \
+  --timing-targets "$PRIVATE_TIMING" --readiness-only --out "$PRIVATE_READY"
+```
+
 ```bash
 python3 scripts/collect_transport_path.py configuration --run "$RUN" --private-edge \
   --out "$PRIVATE_CONFIG"

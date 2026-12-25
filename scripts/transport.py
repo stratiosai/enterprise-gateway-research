@@ -159,6 +159,12 @@ def stream_events(response, wire, started, timeout):
             data.append(line[5:].removeprefix(b" "))
 
 
+def gateway_request_id(response, message):
+    ids = response.headers.get_all("X-MCP-Request-Id", [])
+    require(len(ids) == 1 and re.fullmatch(r"[0-9a-f-]{36}", ids[0], re.I), message)
+    return str(UUID(ids[0]))
+
+
 def stream_call(parts, credential, timeout, hold, first_max, gap_max, *, disconnect=False,
                 require_gateway_id=False, mark_edge=False):
     nonce = uuid4().hex
@@ -170,10 +176,7 @@ def stream_call(parts, credential, timeout, hold, first_max, gap_max, *, disconn
     with post(parts, "tools/call", params, credential, timeout, mark_edge=mark_edge) as (response, wire, request_id, started):
         observation = {"request_id": request_id, "started_utc": attempt_start.isoformat()}
         if require_gateway_id:
-            ids = response.headers.get_all("X-MCP-Request-Id", [])
-            require(len(ids) == 1 and re.fullmatch(r"[0-9a-f-]{36}", ids[0], re.I),
-                    "expected one APIM request ID on the SSE response")
-            observation["gateway_request_id"] = str(UUID(ids[0]))
+            observation["gateway_request_id"] = gateway_request_id(response, "expected one APIM request ID on the SSE response")
         require("Mcp-Session-Id" not in response.headers, "unexpected legacy session header")
         for kind, arrived, body in stream_events(response, wire, started, timeout):
             if kind == "heartbeat":
@@ -216,8 +219,9 @@ def stream_call(parts, credential, timeout, hold, first_max, gap_max, *, disconn
 
 
 def verify(parts, credential, timeout, hold, first_max, gap_max, require_challenge, *, require_gateway_id=False,
-           expected_metadata=None, mark_edge=False):
+           expected_metadata=None, mark_edge=False, readiness_only=False):
     require(not mark_edge or require_gateway_id, "edge evidence requires gateway request IDs")
+    require(not readiness_only or mark_edge, "readiness evidence requires the private route")
     started = datetime.now(timezone.utc)
     if require_challenge:
         with post(parts, "tools/list", {}, "", timeout) as (response, _, _, _):
@@ -236,6 +240,11 @@ def verify(parts, credential, timeout, hold, first_max, gap_max, require_challen
         require(isinstance(tools, list) and len(tools) == 1 and tools[0].get("name") == TOOL
                 and tools[0].get("annotations", {}).get("readOnlyHint") is True and not result.get("nextCursor"),
                 "expected an isolated route exposing only the synthetic read-only probe")
+        if readiness_only:
+            return {"protocol": VERSION, "url": parts.geturl(), "challenge_verified": require_challenge,
+                    "readiness_verified": True, "request_id": request_id,
+                    "gateway_request_id": gateway_request_id(response, "expected one APIM request ID on the tool list"),
+                    "started_utc": started.isoformat(), "finished_utc": datetime.now(timezone.utc).isoformat()}
     first = stream_call(parts, credential, timeout, hold, first_max, gap_max,
                         require_gateway_id=require_gateway_id, mark_edge=mark_edge)
     cancelled = stream_call(parts, credential, timeout, hold, first_max, gap_max, disconnect=True,
